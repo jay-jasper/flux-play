@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PluginState } from "../bridge/engine";
+import { AppIcon, PLUGIN_ICONS, UI_ICONS } from "../components/AppIcons";
 import { plugins, showToast, togglePlugin } from "../stores/appStore";
 
 export function PluginMarketMode() {
@@ -81,16 +82,19 @@ export function PluginMarketMode() {
                 }}
                 class="bg-card border-border"
               >
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "600" }}>
-                    {`${p.manifest.name} v${p.manifest.version}`}
-                  </Text>
-                  <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                    {p.manifest.description}
-                  </Text>
-                  <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                    {`HostGuard 白名单：${p.manifest.allowed_hosts.join(", ")}`}
-                  </Text>
+                <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 12 }}>
+                  <AppIcon src={PLUGIN_ICONS[p.manifest.id] ?? UI_ICONS.plugins} size={28} />
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "600" }}>
+                      {`${p.manifest.name} v${p.manifest.version}`}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                      {p.manifest.description}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                      {`HostGuard 白名单：${p.manifest.allowed_hosts.join(", ")}`}
+                    </Text>
+                  </View>
                 </View>
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   {p.enabled ? (

@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type LiveRoom } from "../bridge/engine";
+import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
 import { VideoStage } from "../components/VideoStage";
 import {
   activeLiveAudioSlot,
@@ -138,9 +139,12 @@ export function LiveGridMode() {
   return (
     <View style={{ flex: 1, padding: 16, gap: 10 }}>
       <View style={{ gap: 4 }}>
-        <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
-          聚合直播 (MyLive)
-        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <AppIcon src={PLATFORM_ICONS.mylive} size={24} />
+          <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
+            聚合直播 (MyLive)
+          </Text>
+        </View>
         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
           {status()}
         </Text>

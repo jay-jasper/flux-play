@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type BookItem, type ChapterContent, type ChapterItem } from "../bridge/engine";
+import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
 import { recordWatchHistory, showToast, toggleFavoriteItem } from "../stores/appStore";
 
 type PaperTheme = "dark" | "porcelain" | "parchment";
@@ -79,12 +80,15 @@ export function ReaderMode() {
   };
 
   return (
-    <View style={{ flex: 1, padding: 16, gap: 12 }}>
-      <View style={{ gap: 4 }}>
-        <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
-          番茄小说 (MyFanqie)
-        </Text>
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+    <View style={{ flex: 1, padding: 14, gap: 8 }}>
+      <View style={{ gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <AppIcon src={PLATFORM_ICONS.fanqie} size={22} />
+          <Text class="text-foreground" style={{ fontSize: 18, fontWeight: "700" }}>
+            番茄小说 (MyFanqie)
+          </Text>
+        </View>
+        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
           {status()}
         </Text>
       </View>

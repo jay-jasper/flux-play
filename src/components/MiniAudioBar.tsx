@@ -37,10 +37,12 @@ export function MiniAudioBar() {
   return (
     <View
       style={{
+        height: 52,
+        flexShrink: 0,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        paddingVertical: 8,
+        paddingVertical: 6,
         paddingHorizontal: 14,
         borderTopWidth: 1,
         gap: 10,

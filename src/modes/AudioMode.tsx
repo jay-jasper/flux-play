@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type AudioAlbum, type AudioTrack } from "../bridge/engine";
+import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
 import { miniAudio, recordWatchHistory, showToast, toggleFavoriteItem } from "../stores/appStore";
 import { backgroundAudio } from "../utils/audioEngine";
 
@@ -73,9 +74,12 @@ export function AudioMode() {
   return (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
       <View style={{ gap: 4 }}>
-        <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
-          喜马拉雅 (MyXimalaya)
-        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <AppIcon src={PLATFORM_ICONS.ximalaya} size={24} />
+          <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
+            喜马拉雅 (MyXimalaya)
+          </Text>
+        </View>
         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
           {status()}
         </Text>

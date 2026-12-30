@@ -1,6 +1,7 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type CommentItem, type MediaItem, type PlatformKey } from "../bridge/engine";
+import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
 import { VideoStage } from "../components/VideoStage";
 import { triggerLazyWebViewSigner } from "../components/WebViewSignerHost";
 import {
@@ -197,6 +198,7 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
       <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <AppIcon src={PLATFORM_ICONS[props.platform]} size={24} />
             <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
               {meta().name}
             </Text>

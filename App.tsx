@@ -18,10 +18,12 @@ import { VideoFeedMode } from "./src/modes/VideoFeedMode";
 import { VideoStage } from "./src/components/VideoStage";
 import { activeMode, closePipWindow, pipWindow, stealthMode, themeMode, toggleStealthMode } from "./src/stores/appStore";
 import { applyTheme } from "./src/stores/theme";
+import { registerNativeMenus } from "./src/utils/appMenu";
 import { registerGlobalShortcuts } from "./src/utils/shortcuts";
 
 applyTheme(themeMode());
 registerGlobalShortcuts();
+registerNativeMenus();
 
 function ActiveScreen() {
   const mode = activeMode();
@@ -87,8 +89,8 @@ function App() {
       class="bg-background"
     >
       {Sidebar()}
-      <View style={{ flex: 1, minWidth: 0, flexDirection: "column" }}>
-        <View style={{ flex: 1, minWidth: 0 }}>{ActiveScreen()}</View>
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>{ActiveScreen()}</View>
         {MiniAudioBar()}
       </View>
       {CommandPalette()}

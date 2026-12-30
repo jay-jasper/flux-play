@@ -1,8 +1,9 @@
 {
-  "name": "fluxplay",
-  "id": "com.example.fluxplay",
-  "version": "1.0.0",
-  "build": 1,
+  "name": "FluxPlay",
+  "id": "dev.fluxplay.app",
+  "version": "0.2.0",
+  "build": 2,
+  "icon": "assets/icons/fluxplay.svg",
   "dependencies": {
     "fluxplay-native": {
       "path": "ext/fluxplay-native"
