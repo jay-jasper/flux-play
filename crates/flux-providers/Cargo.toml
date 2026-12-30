@@ -1,0 +1,17 @@
+[package]
+name = "flux-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+flux-auth = { path = "../flux-auth" }
+flux-core = { path = "../flux-core" }
+flux-net = { path = "../flux-net" }
+md-5 = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+url.workspace = true
