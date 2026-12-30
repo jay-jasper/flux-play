@@ -9,6 +9,7 @@ import {
   toggleTheaterMode,
   toggleTheme,
 } from "../stores/appStore";
+import { glass } from "../styles/glass";
 
 interface PaletteAction {
   id: string;
@@ -118,6 +119,8 @@ export function CommandPalette() {
     );
   };
 
+  const g = glass();
+
   return (
     <View
       style={{
@@ -129,31 +132,30 @@ export function CommandPalette() {
         alignItems: "center",
         justifyContent: "center",
         padding: 20,
+        ...g.modalBackdrop,
       }}
-      class="bg-background"
     >
       <View
+        macos={{ backdrop: { material: "hudWindow", blending: "withinWindow", state: "active" } }}
         style={{
-          width: 480,
+          width: 500,
           maxWidth: "100%",
-          maxHeight: 440,
-          padding: 16,
-          borderRadius: 16,
-          borderWidth: 1,
-          gap: 10,
+          maxHeight: 460,
+          padding: 18,
+          borderRadius: 24,
+          gap: 12,
+          ...g.modalSheet,
         }}
-        class="bg-card border-border"
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-          <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>
+          <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
             快捷命令面板 (⌘K)
           </Text>
           <Button
             onPress={() => commandPaletteOpen.set(false)}
-            style={{ paddingVertical: 4, paddingHorizontal: 10, borderRadius: 7 }}
-            class="bg-secondary"
+            style={{ paddingVertical: 5, paddingHorizontal: 11, borderRadius: 10, ...g.glassPill }}
           >
-            <Text class="text-foreground" style={{ fontSize: 11 }}>
+            <Text class="text-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
               关闭
             </Text>
           </Button>
@@ -169,31 +171,31 @@ export function CommandPalette() {
             if (first) first.run();
           }}
           style={{
-            paddingVertical: 8,
-            paddingHorizontal: 12,
-            borderRadius: 9,
-            borderWidth: 1,
+            paddingVertical: 10,
+            paddingHorizontal: 14,
+            borderRadius: 13,
             fontSize: 13,
+            ...g.glassPill,
           }}
-          class="bg-input border-border text-foreground"
+          class="text-foreground"
         />
 
         <Scroll style={{ flex: 1 }}>
-          <View style={{ gap: 6 }}>
+          <View style={{ gap: 7 }}>
             {matched().map((item) => (
               <Button
                 onPress={item.run}
                 style={{
-                  paddingVertical: 8,
-                  paddingHorizontal: 10,
-                  borderRadius: 8,
+                  paddingVertical: 9,
+                  paddingHorizontal: 12,
+                  borderRadius: 12,
                   flexDirection: "row",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  ...g.glassPill,
                 }}
-                class="bg-secondary"
               >
-                <Text class="text-foreground" style={{ fontSize: 13 }}>
+                <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "500" }}>
                   {item.title}
                 </Text>
                 <Text class="text-muted-foreground" style={{ fontSize: 11 }}>

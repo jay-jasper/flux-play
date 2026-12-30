@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { shortcutsOpen } from "../stores/appStore";
+import { glass } from "../styles/glass";
 
 const SHORTCUT_ROWS = [
   { key: "⌘P", desc: "呼出 / 关闭十平台悬浮启动器" },
@@ -21,6 +22,8 @@ export function ShortcutModal() {
     return <View />;
   }
 
+  const g = glass();
+
   return (
     <View
       style={{
@@ -32,19 +35,19 @@ export function ShortcutModal() {
         alignItems: "center",
         justifyContent: "center",
         padding: 24,
+        ...g.modalBackdrop,
       }}
-      class="bg-background"
     >
       <View
+        macos={{ backdrop: { material: "hudWindow", blending: "withinWindow", state: "active" } }}
         style={{
-          width: 460,
+          width: 480,
           maxWidth: "100%",
-          padding: 20,
-          borderRadius: 16,
-          borderWidth: 1,
-          gap: 12,
+          padding: 22,
+          borderRadius: 24,
+          gap: 14,
+          ...g.modalSheet,
         }}
-        class="bg-card border-border"
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
           <Text class="text-foreground" style={{ fontSize: 17, fontWeight: "700" }}>
@@ -52,10 +55,9 @@ export function ShortcutModal() {
           </Text>
           <Button
             onPress={() => shortcutsOpen.set(false)}
-            style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 8 }}
-            class="bg-secondary"
+            style={{ paddingVertical: 5, paddingHorizontal: 11, borderRadius: 10, ...g.glassPill }}
           >
-            <Text class="text-foreground" style={{ fontSize: 12 }}>
+            <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
               关闭
             </Text>
           </Button>
@@ -68,11 +70,11 @@ export function ShortcutModal() {
                 flexDirection: "row",
                 justifyContent: "space-between",
                 alignItems: "center",
-                paddingVertical: 6,
-                paddingHorizontal: 10,
-                borderRadius: 8,
+                paddingVertical: 8,
+                paddingHorizontal: 12,
+                borderRadius: 11,
+                ...g.glassPill,
               }}
-              class="bg-secondary"
             >
               <Text class="text-primary" style={{ fontSize: 12, fontWeight: "700" }}>
                 {row.key}

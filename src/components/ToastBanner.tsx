@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { toastMessage } from "../stores/appStore";
+import { glass } from "../styles/glass";
 
 export function ToastBanner() {
   const msg = toastMessage();
@@ -7,20 +8,21 @@ export function ToastBanner() {
     return <View />;
   }
 
+  const g = glass();
+
   return (
     <View
       style={{
         position: "absolute",
-        bottom: 58,
-        right: 20,
-        paddingVertical: 8,
-        paddingHorizontal: 14,
-        borderRadius: 10,
-        borderWidth: 1,
+        top: 18,
+        right: 22,
+        paddingVertical: 9,
+        paddingHorizontal: 16,
+        borderRadius: 14,
+        ...g.floatingDock,
       }}
-      class="bg-popover border-border"
     >
-      <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "500" }}>
+      <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
         {msg}
       </Text>
     </View>

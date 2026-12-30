@@ -19,6 +19,7 @@ import {
   toggleTheaterMode,
 } from "../stores/appStore";
 import { findActiveCue, type SubtitleCue } from "../utils/vtt";
+import { glass } from "../styles/glass";
 
 function fmtTime(secs: number): string {
   const s = Math.max(0, Math.floor(secs));
@@ -68,17 +69,18 @@ export function VideoStage(props: {
     return isHttpStream() ? "AVFoundation 原生硬解 · 零写盘" : "硬解播放就绪 · 零写盘";
   };
 
+  const g = glass();
+
   return (
-    <View style={{ flex: 1, gap: 10 }}>
+    <View style={{ flex: 1, gap: 8 }}>
       <View
         style={{
           flex: 1,
-          minHeight: props.compact ? 70 : 160,
-          borderRadius: 14,
+          minHeight: props.compact ? 64 : 130,
+          borderRadius: 18,
           overflow: "hidden",
-          borderWidth: 1,
+          ...g.glassCard,
         }}
-        class="bg-card border-border"
       >
         {() =>
           isHttpStream() ? (
@@ -167,13 +169,12 @@ export function VideoStage(props: {
 
       <View
         style={{
-          paddingVertical: 8,
-          paddingHorizontal: 12,
-          borderRadius: 12,
-          borderWidth: 1,
-          gap: 8,
+          paddingVertical: 7,
+          paddingHorizontal: 11,
+          borderRadius: 15,
+          gap: 6,
+          ...g.glassCard,
         }}
-        class="bg-card border-border"
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
           <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600", flex: 1 }}>

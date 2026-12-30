@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="120" y1="100" x2="904" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191D2B"/>
+      <stop offset="100%" stop-color="#0A0C12"/>
+    </linearGradient>
+    <linearGradient id="border" x1="100" y1="100" x2="924" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3A4259" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#1C2030" stop-opacity="0.6"/>
+    </linearGradient>
+    <linearGradient id="prism" x1="340" y1="260" x2="760" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#25F4EE"/>
+      <stop offset="48%" stop-color="#FE2C55"/>
+      <stop offset="100%" stop-color="#FF7A45"/>
+    </linearGradient>
+    <filter id="dropShadow" x="50" y="60" width="924" height="924" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+  <!-- macOS HIG 824x824 squircle centered in 1024x1024 canvas (~10% transparent margin) -->
+  <g filter="url(#dropShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)" stroke="url(#border)" stroke-width="10"/>
+  </g>
+  <!-- Primary FluxPlay prism play mark -->
+  <path d="M396 320C396 292 426 275 450 289L738 463C760 477 760 511 738 525L450 699C426 713 396 696 396 668V320Z" fill="url(#prism)"/>
+  <!-- Secondary translucent wave layer -->
+  <path d="M326 397C326 380 344 369 358 378L552 495C566 503 566 523 552 531L358 648C344 657 326 646 326 629V397Z" fill="#FFFFFF" fill-opacity="0.22"/>
+</svg>

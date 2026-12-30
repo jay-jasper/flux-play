@@ -2,6 +2,7 @@ import { signal, Text, View, WebView, type WebViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { bridge, type PlatformKey } from "../bridge/engine";
 import { loginModalPlatform, showToast } from "../stores/appStore";
+import { glass } from "../styles/glass";
 
 const LOGIN_URLS: Partial<Record<PlatformKey, { name: string; url: string; secretKey: string }>> = {
   douyin: {
@@ -64,6 +65,8 @@ export function LoginModal() {
     }
   };
 
+  const g = glass();
+
   return (
     <View
       style={{
@@ -75,21 +78,21 @@ export function LoginModal() {
         alignItems: "center",
         justifyContent: "center",
         padding: 24,
+        ...g.modalBackdrop,
       }}
-      class="bg-background"
     >
       <View
+        macos={{ backdrop: { material: "hudWindow", blending: "withinWindow", state: "active" } }}
         style={{
           width: 780,
           height: 580,
           maxWidth: "100%",
           maxHeight: "100%",
-          padding: 14,
-          borderRadius: 16,
-          borderWidth: 1,
-          gap: 10,
+          padding: 18,
+          borderRadius: 24,
+          gap: 12,
+          ...g.modalSheet,
         }}
-        class="bg-card border-border"
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <View style={{ flex: 1, gap: 2 }}>
@@ -100,29 +103,27 @@ export function LoginModal() {
               {tip()}
             </Text>
           </View>
-          <View style={{ flexDirection: "row", gap: 6 }}>
+          <View style={{ flexDirection: "row", gap: 8 }}>
             <Button
               onPress={() => void captureCookie()}
-              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-              class="bg-primary"
+              style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 11, ...g.prismActive }}
             >
-              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
                 已完成登录，同步会话
               </Text>
             </Button>
             <Button
               onPress={() => loginModalPlatform.set(null)}
-              style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8 }}
-              class="bg-secondary"
+              style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 11, ...g.glassPill }}
             >
-              <Text class="text-foreground" style={{ fontSize: 12 }}>
+              <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
                 关闭
               </Text>
             </Button>
           </View>
         </View>
 
-        <View style={{ flex: 1, borderRadius: 10, overflow: "hidden", borderWidth: 1 }} class="border-border">
+        <View style={{ flex: 1, borderRadius: 14, overflow: "hidden", borderWidth: 1, borderColor: g.hairlineColor }}>
           <WebView
             ref={(r) => {
               wvRef = r;

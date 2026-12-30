@@ -3,7 +3,7 @@
   "id": "dev.fluxplay.app",
   "version": "0.2.0",
   "build": 2,
-  "icon": "assets/icons/fluxplay.svg",
+  "icon": "assets/icons/fluxplay-app.svg",
   "dependencies": {
     "fluxplay-native": {
       "path": "ext/fluxplay-native"

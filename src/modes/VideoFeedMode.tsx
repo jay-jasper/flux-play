@@ -15,6 +15,7 @@ import {
   videoViewMode,
   type DrawerTab,
 } from "../stores/appStore";
+import { glass } from "../styles/glass";
 
 const PLATFORM_META: Record<
   PlatformKey,
@@ -209,40 +210,54 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
   cleanup(() => clearTimeout(autoTimer));
 
   return (
-    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+    <View style={{ flex: 1, padding: 14, gap: 10 }}>
       {/* Header + View Switch */}
-      <View style={{ gap: 4 }}>
+      <View style={{ gap: 6 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <AppIcon src={PLATFORM_ICONS[props.platform]} size={24} />
-            <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <AppIcon src={PLATFORM_ICONS[props.platform]} size={26} />
+            <Text class="text-foreground" style={{ fontSize: 21, fontWeight: "700" }}>
               {meta().name}
             </Text>
-            <View style={{ paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999 }} class="bg-secondary">
-              <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            <View style={{ paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, ...glass().glassPill }}>
+              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
                 {meta().routeNote}
               </Text>
             </View>
           </View>
 
-          <View style={{ flexDirection: "row", gap: 6 }}>
+          <View style={{ flexDirection: "row", gap: 7 }}>
             <Button
               selected={videoViewMode() === "gravity"}
               onPress={() => videoViewMode.set("gravity")}
-              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-              class="bg-secondary selected:bg-primary"
+              style={{
+                paddingVertical: 7,
+                paddingHorizontal: 13,
+                borderRadius: 11,
+                ...(videoViewMode() === "gravity" ? glass().prismActive : glass().glassPill),
+              }}
             >
-              <Text class="text-foreground" style={{ fontSize: 12 }}>
+              <Text
+                class={videoViewMode() === "gravity" ? "text-primary-foreground" : "text-foreground"}
+                style={{ fontSize: 12, fontWeight: "600" }}
+              >
                 引力场视图
               </Text>
             </Button>
             <Button
               selected={videoViewMode() === "immersive"}
               onPress={() => videoViewMode.set("immersive")}
-              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-              class="bg-secondary selected:bg-primary"
+              style={{
+                paddingVertical: 7,
+                paddingHorizontal: 13,
+                borderRadius: 11,
+                ...(videoViewMode() === "immersive" ? glass().prismActive : glass().glassPill),
+              }}
             >
-              <Text class="text-foreground" style={{ fontSize: 12 }}>
+              <Text
+                class={videoViewMode() === "immersive" ? "text-primary-foreground" : "text-foreground"}
+                style={{ fontSize: 12, fontWeight: "600" }}
+              >
                 沉浸播放
               </Text>
             </Button>
@@ -252,20 +267,18 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
             props.platform === "youtube" ? (
               <Button
                 onPress={() => loginModalPlatform.set(props.platform)}
-                style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-                class="bg-secondary"
+                style={{ paddingVertical: 7, paddingHorizontal: 13, borderRadius: 11, ...glass().glassPill }}
               >
-                <Text class="text-foreground" style={{ fontSize: 12 }}>
+                <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
                   扫码登录
                 </Text>
               </Button>
             ) : null}
             <Button
               onPress={loadFeed}
-              style={{ paddingVertical: 6, paddingHorizontal: 14, borderRadius: 8 }}
-              class="bg-primary"
+              style={{ paddingVertical: 7, paddingHorizontal: 15, borderRadius: 11, ...glass().prismActive }}
             >
-              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
                 加载推荐流
               </Text>
             </Button>
@@ -285,21 +298,20 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
             onChange={(e) => searchQuery.set(e.value)}
             onSubmit={() => runSearch()}
             style={{
-              paddingVertical: 7,
-              paddingHorizontal: 12,
-              borderRadius: 9,
-              borderWidth: 1,
+              paddingVertical: 9,
+              paddingHorizontal: 14,
+              borderRadius: 13,
               fontSize: 13,
+              ...glass().glassPill,
             }}
-            class="bg-input border-border text-foreground"
+            class="text-foreground"
           />
         </View>
         <Button
           onPress={runSearch}
-          style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 9 }}
-          class="bg-secondary"
+          style={{ paddingVertical: 9, paddingHorizontal: 15, borderRadius: 13, ...glass().glassPill }}
         >
-          <Text class="text-foreground" style={{ fontSize: 12 }}>
+          <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
             搜索
           </Text>
         </Button>
@@ -311,10 +323,17 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
               activeChannel.set(ch);
               showToast(`${meta().name} · 切换频道：${ch}`);
             }}
-            style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999 }}
-            class="bg-secondary selected:bg-primary"
+            style={{
+              paddingVertical: 7,
+              paddingHorizontal: 12,
+              borderRadius: 999,
+              ...(activeChannel() === ch ? glass().prismActive : glass().glassPill),
+            }}
           >
-            <Text class="text-foreground" style={{ fontSize: 11 }}>
+            <Text
+              class={activeChannel() === ch ? "text-primary-foreground" : "text-foreground"}
+              style={{ fontSize: 11, fontWeight: "600" }}
+            >
               {ch}
             </Text>
           </Button>
@@ -404,35 +423,32 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                     style={{
                       flex: 1,
                       minWidth: 280,
-                      padding: 24,
-                      borderRadius: 14,
-                      borderWidth: 1,
-                      gap: 10,
+                      padding: 26,
+                      borderRadius: 20,
+                      gap: 12,
+                      ...glass().glassCard,
                     }}
-                    class="bg-card border-border"
                   >
-                    <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
+                    <Text class="text-foreground" style={{ fontSize: 17, fontWeight: "700" }}>
                       {`${meta().name} · 引力场已就绪`}
                     </Text>
                     <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
                       点击上方「加载推荐流」或输入关键词回车搜索；也可点击「沉浸播放」直接进入全屏硬解舞台（支持 Space 播停、↑/↓ 切条、S 切画幅、T 影院模式）。
                     </Text>
-                    <View style={{ flexDirection: "row", gap: 8 }}>
+                    <View style={{ flexDirection: "row", gap: 10 }}>
                       <Button
                         onPress={loadFeed}
-                        style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
-                        class="bg-primary"
+                        style={{ paddingVertical: 9, paddingHorizontal: 18, borderRadius: 12, ...glass().prismActive }}
                       >
-                        <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                        <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
                           立即拉取推荐流
                         </Text>
                       </Button>
                       <Button
                         onPress={() => videoViewMode.set("immersive")}
-                        style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
-                        class="bg-secondary"
+                        style={{ paddingVertical: 9, paddingHorizontal: 18, borderRadius: 12, ...glass().glassPill }}
                       >
-                        <Text class="text-foreground" style={{ fontSize: 12 }}>
+                        <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
                           进入沉浸舞台
                         </Text>
                       </Button>
@@ -443,20 +459,19 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                     <Button
                       onPress={() => playAt(idx)}
                       style={{
-                        width: 240,
-                        padding: 10,
-                        borderRadius: 12,
-                        borderWidth: 1,
+                        width: 244,
+                        padding: 11,
+                        borderRadius: 18,
                         alignItems: "flex-start",
                         gap: 8,
+                        ...glass().glassCard,
                       }}
-                      class="bg-card border-border"
                     >
-                      <View style={{ gap: 6, width: 218 }}>
+                      <View style={{ gap: 7, width: 220 }}>
                         {item.cover_url ? (
                           <Image
                             src={item.cover_url}
-                            style={{ width: 218, height: 122, borderRadius: 8 }}
+                            style={{ width: 220, height: 124, borderRadius: 12 }}
                           />
                         ) : null}
                         <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
@@ -466,7 +481,7 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                           {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
                         </Text>
                         {item.episode_count ? (
-                          <Text class="text-primary" style={{ fontSize: 11 }}>
+                          <Text class="text-primary" style={{ fontSize: 11, fontWeight: "600" }}>
                             {`共 ${item.episode_count} 集 · 免登录连播`}
                           </Text>
                         ) : null}
@@ -478,8 +493,8 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
             </View>
           </Scroll>
         ) : (
-          <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 12, minWidth: 0 }}>
-            <View style={{ flex: 2, minWidth: 280 }}>
+          <View style={{ flex: 1, flexDirection: "row", gap: 10, minWidth: 0, minHeight: 0 }}>
+            <View style={{ flex: 2, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
               <VideoStage
                 playerId="main"
                 platformLabel={meta().name}
@@ -518,8 +533,7 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
             {() =>
               drawerOpen() ? (
                 <View
-                  style={{ flex: 1, minWidth: 220, padding: 12, borderRadius: 14, borderWidth: 1, gap: 10 }}
-                  class="bg-card border-border"
+                  style={{ flex: 1, minWidth: 0, maxWidth: 240, minHeight: 0, padding: 12, borderRadius: 18, gap: 10, ...glass().glassCard }}
                 >
                   <View style={{ flexDirection: "row", gap: 4, flexWrap: "wrap" }}>
                     {(

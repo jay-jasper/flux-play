@@ -27,6 +27,7 @@ import {
   toggleStealthMode,
 } from "./src/stores/appStore";
 import { applyTheme } from "./src/stores/theme";
+import { glass } from "./src/styles/glass";
 import { registerNativeMenus } from "./src/utils/appMenu";
 import { registerGlobalShortcuts } from "./src/utils/shortcuts";
 
@@ -71,33 +72,46 @@ function renderActiveScreen() {
 function App() {
   return (
     <View style={{ flex: 1 }} class="bg-background">
-      {() =>
-        stealthMode() ? (
+      {() => {
+        const g = glass();
+        return stealthMode() ? (
           <View
+            macos={{ backdrop: { material: "hudWindow", blending: "behindWindow", state: "active" } }}
             style={{
               flex: 1,
               alignItems: "center",
               justifyContent: "center",
-              gap: 12,
+              gap: 14,
               padding: 24,
+              ...g.canvasBg,
             }}
-            class="bg-background"
           >
-            <Text class="text-muted-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
-              隐身模式已开启 · 播放已自动暂停
-            </Text>
-            <Button
-              onPress={toggleStealthMode}
-              style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
-              class="bg-secondary"
+            <View
+              style={{
+                paddingVertical: 22,
+                paddingHorizontal: 28,
+                borderRadius: 22,
+                alignItems: "center",
+                gap: 12,
+                ...g.modalSheet,
+              }}
             >
-              <Text class="text-foreground" style={{ fontSize: 12 }}>
-                恢复画面
+              <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
+                隐身模式已开启 · 播放已自动暂停
               </Text>
-            </Button>
+              <Button
+                onPress={toggleStealthMode}
+                style={{ paddingVertical: 8, paddingHorizontal: 18, borderRadius: 12, ...g.prismActive }}
+              >
+                <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                  恢复画面
+                </Text>
+              </Button>
+            </View>
           </View>
         ) : (
           <View
+            macos={{ backdrop: { material: "underWindowBackground", blending: "behindWindow", state: "active" } }}
             style={{
               flex: 1,
               flexDirection: "row",
@@ -105,17 +119,25 @@ function App() {
               paddingRight: "env(safe-area-inset-right)",
               paddingBottom: "env(safe-area-inset-bottom)",
               paddingLeft: "env(safe-area-inset-left)",
+              ...g.canvasBg,
             }}
-            class="bg-background"
           >
             {() => Sidebar()}
-            <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
+            <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", paddingRight: 10, paddingBottom: 10 }}>
               <View
                 desktop={{ windowDrag: true }}
-                style={{ height: 10, flexShrink: 0 }}
-                class="bg-background"
+                style={{ height: 12, flexShrink: 0 }}
               />
-              <View style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
+              <View
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflow: "hidden",
+                  borderRadius: 22,
+                  ...g.glassCard,
+                }}
+              >
                 {() => renderActiveScreen()}
               </View>
               {() => MiniAudioBar()}
@@ -127,8 +149,8 @@ function App() {
             {() => WebViewSignerHost()}
             {() => ToastBanner()}
           </View>
-        )
-      }
+        );
+      }}
     </View>
   );
 }
