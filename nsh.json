@@ -1,0 +1,11 @@
+{
+  "name": "fluxplay",
+  "id": "com.example.fluxplay",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "fluxplay-native": {
+      "path": "ext/fluxplay-native"
+    }
+  }
+}
