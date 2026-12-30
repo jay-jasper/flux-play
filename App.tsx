@@ -90,6 +90,11 @@ function App() {
     >
       {Sidebar()}
       <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
+        <View
+          desktop={{ windowDrag: true }}
+          style={{ height: 10, flexShrink: 0 }}
+          class="bg-background"
+        />
         <View style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>{ActiveScreen()}</View>
         {MiniAudioBar()}
       </View>
@@ -133,11 +138,22 @@ function PipStageWindow() {
 
 mount(() => (
   <View style={{ flex: 1 }}>
-    <Window id="main" title="FluxPlay — NSH + Rust 十合一原生媒体客户端">
+    <Window
+      id="main"
+      title="FluxPlay"
+      titleBar={{ style: "hidden", controls: "app" }}
+      defaultSize={{ width: 1220, height: 780 }}
+      minSize={{ width: 760, height: 520 }}
+    >
       {App}
     </Window>
     {pipWindow() ? (
-      <Window id="pip-stage" title={`FluxPlay 副屏 — ${pipWindow()!.title}`}>
+      <Window
+        id="pip-stage"
+        title={`FluxPlay 副屏 — ${pipWindow()!.title}`}
+        titleBar={{ style: "hidden", controls: "system" }}
+        defaultSize={{ width: 560, height: 360 }}
+      >
         {PipStageWindow}
       </Window>
     ) : null}

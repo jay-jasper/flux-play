@@ -167,8 +167,9 @@ impl MediaProvider for BilibiliProvider {
     }
 
     async fn fetch_feed(&self, req: FeedRequest) -> FluxResult<FeedPage> {
-        let ps = if req.count == 0 { 12 } else { req.count.min(30) };
-        let url = format!("https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?ps={ps}");
+        let ps = if req.count == 0 { 16 } else { req.count.min(30) };
+        let pn = req.cursor.unwrap_or_else(|| "1".to_string());
+        let url = format!("https://api.bilibili.com/x/web-interface/popular?ps={ps}&pn={pn}");
         let json: Value = self
             .router
             .get_json(
@@ -292,7 +293,7 @@ impl MediaProvider for BilibiliProvider {
             }
         };
         let url = format!(
-            "https://api.bilibili.com/x/player/playurl?bvid={}&cid={cid}&qn=80&fnval=1",
+            "https://api.bilibili.com/x/player/playurl?bvid={}&cid={cid}&qn=64&fnval=1&platform=html5&high_quality=1",
             req.item_id
         );
         let json: Value = self
@@ -329,23 +330,32 @@ impl MediaProvider for BilibiliProvider {
 
 pub fn parse_bili_feed(json: &Value) -> FeedPage {
     let items = json
-        .pointer("/data/item")
+        .pointer("/data/list")
+        .or_else(|| json.pointer("/data/item"))
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| {
+                    let raw_pic = v.get("pic").and_then(|s| s.as_str()).unwrap_or("");
+                    let cover_url = if raw_pic.starts_with("http://") {
+                        raw_pic.replacen("http://", "https://", 1)
+                    } else if raw_pic.starts_with("//") {
+                        format!("https:{raw_pic}")
+                    } else {
+                        raw_pic.to_string()
+                    };
                     Some(MediaItem {
                         id: v.get("bvid")?.as_str()?.to_string(),
                         platform: PlatformId::Bilibili,
                         title: v.get("title")?.as_str()?.to_string(),
                         author: v.pointer("/owner/name").and_then(|s| s.as_str()).unwrap_or("UP主").to_string(),
                         author_id: v.pointer("/owner/mid").and_then(|n| n.as_i64()).map(|n| n.to_string()).unwrap_or_default(),
-                        cover_url: v.get("pic").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                        cover_url,
                         duration_secs: v.get("duration").and_then(|n| n.as_u64()).unwrap_or(0),
                         like_count: v.pointer("/stat/like").and_then(|n| n.as_u64()).unwrap_or(0),
                         comment_count: v.pointer("/stat/danmaku").and_then(|n| n.as_u64()).unwrap_or(0),
                         tags: vec![],
-                        episode_count: None,
+                        episode_count: v.get("videos").and_then(|n| n.as_u64()).map(|n| n as u32),
                     })
                 })
                 .collect()
@@ -353,7 +363,7 @@ pub fn parse_bili_feed(json: &Value) -> FeedPage {
         .unwrap_or_default();
     FeedPage {
         items,
-        next_cursor: None,
+        next_cursor: Some("2".to_string()),
         has_more: true,
     }
 }

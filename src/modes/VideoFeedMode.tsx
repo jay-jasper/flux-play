@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type CommentItem, type MediaItem, type PlatformKey } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
@@ -412,19 +412,25 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                   onPress={() => playAt(idx)}
                   style={{
                     width: 240,
-                    padding: 12,
+                    padding: 10,
                     borderRadius: 12,
                     borderWidth: 1,
                     alignItems: "flex-start",
-                    gap: 6,
+                    gap: 8,
                   }}
                   class="bg-card border-border"
                 >
-                  <View style={{ gap: 4 }}>
-                    <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "600" }}>
+                  <View style={{ gap: 6, width: 218 }}>
+                    {item.cover_url ? (
+                      <Image
+                        src={item.cover_url}
+                        style={{ width: 218, height: 122, borderRadius: 8 }}
+                      />
+                    ) : null}
+                    <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
                       {item.title}
                     </Text>
-                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                    <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
                       {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
                     </Text>
                     {item.episode_count ? (

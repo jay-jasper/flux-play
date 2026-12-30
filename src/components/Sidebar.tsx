@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { AppIcon, PLATFORM_ICONS, UI_ICONS } from "./AppIcons";
 import {
@@ -13,6 +13,8 @@ import {
   toggleTheme,
 } from "../stores/appStore";
 
+const trafficHover = signal<boolean>(false);
+
 export function Sidebar() {
   if (theaterMode()) {
     return <View />;
@@ -22,13 +24,49 @@ export function Sidebar() {
     <View
       style={{
         width: 204,
-        padding: 10,
-        gap: 8,
+        paddingHorizontal: 10,
+        paddingBottom: 10,
+        paddingTop: 0,
+        gap: 6,
         borderRightWidth: 1,
       }}
       class="bg-card border-border"
     >
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 4 }}>
+      {/* Frameless hover zone: shows macOS traffic lights on hover and shifts sidebar content down/up */}
+      <View
+        desktop={{ windowDrag: true }}
+        onMouseEnter={() => trafficHover.set(true)}
+        onMouseLeave={() => trafficHover.set(false)}
+        style={{
+          height: trafficHover() ? 34 : 12,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingHorizontal: 4,
+        }}
+      >
+        {trafficHover() ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+            <View
+              desktop={{ windowControl: "close", windowDrag: false }}
+              style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: "#FF5F57" }}
+            />
+            <View
+              desktop={{ windowControl: "minimize", windowDrag: false }}
+              style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: "#FEBC2E" }}
+            />
+            <View
+              desktop={{ windowControl: "maximize", windowDrag: false }}
+              style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: "#28C840" }}
+            />
+          </View>
+        ) : null}
+      </View>
+
+      <View
+        desktop={{ windowDrag: true }}
+        style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 2 }}
+      >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <AppIcon src={UI_ICONS.brand} size={28} />
           <View style={{ gap: 1 }}>

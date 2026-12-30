@@ -94,24 +94,48 @@ pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
                 .get("albumId")
                 .or_else(|| a.get("id"))
                 .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(|s| s.to_string())))?;
+            let raw_cover = a
+                .get("albumCoverPath")
+                .or_else(|| a.get("coverPath"))
+                .or_else(|| a.get("cover_path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cover_url = if raw_cover.is_empty() {
+                String::new()
+            } else if raw_cover.starts_with("http") {
+                raw_cover.to_string()
+            } else if raw_cover.starts_with("//") {
+                format!("https:{raw_cover}")
+            } else {
+                format!("https://imagev2.xmcdn.com/{raw_cover}")
+            };
             Some(AudioAlbum {
                 id,
-                title: a.get("title").and_then(|v| v.as_str()).unwrap_or("有声专辑").to_string(),
+                title: a
+                    .get("albumTitle")
+                    .or_else(|| a.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("有声专辑")
+                    .to_string(),
                 author: a
-                    .get("anchorName")
+                    .get("albumUserNickName")
+                    .or_else(|| a.get("anchorName"))
                     .or_else(|| a.get("nickname"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("主播")
                     .to_string(),
-                cover_url: a
-                    .get("coverPath")
-                    .or_else(|| a.get("cover_path"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                cover_url,
                 summary: a.get("intro").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                track_count: a.get("trackCount").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                play_count: a.get("playCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                track_count: a
+                    .get("albumTrackCount")
+                    .or_else(|| a.get("trackCount"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32,
+                play_count: a
+                    .get("albumPlayCount")
+                    .or_else(|| a.get("playCount"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
             })
         })
         .collect()

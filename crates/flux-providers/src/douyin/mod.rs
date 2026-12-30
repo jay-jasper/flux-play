@@ -139,8 +139,22 @@ impl MediaProvider for DouyinProvider {
     async fn fetch_feed(&self, req: FeedRequest) -> FluxResult<FeedPage> {
         let count = if req.count == 0 { 12 } else { req.count.min(24) };
         let q = format!("device_platform=webapp&aid=6383&channel=channel_pc_web&count={count}");
-        let json = self.signed_get_json("/aweme/v1/web/tab/feed/", &q).await?;
-        Ok(parse_aweme_feed(&json))
+        if let Ok(json) = self.signed_get_json("/aweme/v1/web/tab/feed/", &q).await {
+            let page = parse_aweme_feed(&json);
+            if !page.items.is_empty() {
+                return Ok(page);
+            }
+        }
+        // Fallback to live Douyin Hot Search billboard when unauthenticated web feed triggers anti-bot.
+        let hot: Value = self
+            .router
+            .get_json(
+                RoutePolicy::Direct,
+                "https://www.iesdouyin.com/web/api/v2/hotsearch/billboard/word/",
+                &RequestOptions::default(),
+            )
+            .await?;
+        Ok(parse_douyin_hot_billboard(&hot))
     }
 
     async fn search(&self, req: SearchRequest) -> FluxResult<FeedPage> {
@@ -179,6 +193,41 @@ impl MediaProvider for DouyinProvider {
 
     async fn fetch_danmaku(&self, _item_id: &str) -> FluxResult<Vec<DanmakuItem>> {
         Ok(vec![])
+    }
+}
+
+pub fn parse_douyin_hot_billboard(json: &Value) -> FeedPage {
+    let items = json
+        .get("word_list")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(idx, w)| {
+                    let word = w.get("word")?.as_str()?.to_string();
+                    let hot_val = w.get("hot_value").and_then(|n| n.as_u64()).unwrap_or(0);
+                    Some(MediaItem {
+                        id: format!("hot_{}", idx + 1),
+                        platform: PlatformId::Douyin,
+                        title: format!("#{} {}", idx + 1, word),
+                        author: "抖音实时热榜".to_string(),
+                        author_id: String::new(),
+                        cover_url: String::new(),
+                        duration_secs: 0,
+                        like_count: hot_val,
+                        comment_count: 0,
+                        tags: vec!["热榜".to_string()],
+                        episode_count: None,
+                    })
+                })
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default();
+    FeedPage {
+        items,
+        next_cursor: None,
+        has_more: false,
     }
 }
 

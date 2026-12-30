@@ -22,7 +22,7 @@ const LAYOUTS: LiveGridLayout[] = ["1x1", "1x2", "2x1", "1+2", "2x2"];
 const GAIN_PRESETS = [1.0, 1.5, 2.0, 3.0];
 
 export function LiveGridMode() {
-  const activeSub = signal<"huya" | "douyu" | "bilibili" | "douyin">("bilibili");
+  const activeSub = signal<"huya" | "douyu" | "bilibili" | "douyin">("douyu");
   const rooms = signal<LiveRoom[]>([]);
   const filterText = signal<string>("");
   const volumeGain = signal<number>(1.0);
