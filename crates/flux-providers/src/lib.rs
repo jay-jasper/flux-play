@@ -1,7 +1,23 @@
+pub mod bilibili;
 pub mod douyin;
+pub mod fanqie;
 pub mod hongguo;
+pub mod mylive;
+pub mod mytv;
+pub mod registry;
+pub mod renren;
 pub mod tiktok;
+pub mod ximalaya;
+pub mod youtube;
 
+pub use bilibili::BilibiliProvider;
 pub use douyin::DouyinProvider;
+pub use fanqie::FanqieProvider;
 pub use hongguo::HongguoProvider;
+pub use mylive::MyLiveAggregator;
+pub use mytv::MyTvProvider;
+pub use registry::ProviderRegistry;
+pub use renren::RenrenProvider;
 pub use tiktok::TikTokProvider;
+pub use ximalaya::XimalayaProvider;
+pub use youtube::YouTubeProvider;
