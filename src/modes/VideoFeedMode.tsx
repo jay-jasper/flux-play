@@ -7,7 +7,6 @@ import { triggerLazyWebViewSigner } from "../components/WebViewSignerHost";
 import {
   drawerOpen,
   drawerTab,
-  loginModalPlatform,
   navSignalSeq,
   recordWatchHistory,
   showToast,
@@ -210,286 +209,275 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
   cleanup(() => clearTimeout(autoTimer));
 
   return (
-    <View style={{ flex: 1, padding: 14, gap: 10 }}>
-      {/* Header + View Switch */}
-      <View style={{ gap: 6 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <AppIcon src={PLATFORM_ICONS[props.platform]} size={26} />
-            <Text class="text-foreground" style={{ fontSize: 21, fontWeight: "700" }}>
-              {meta().name}
-            </Text>
-            <View style={{ paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, ...glass().glassPill }}>
-              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                {meta().routeNote}
-              </Text>
-            </View>
-          </View>
-
-          <View style={{ flexDirection: "row", gap: 7 }}>
-            <Button
-              selected={videoViewMode() === "gravity"}
-              onPress={() => videoViewMode.set("gravity")}
-              style={{
-                paddingVertical: 7,
-                paddingHorizontal: 13,
-                borderRadius: 11,
-                ...(videoViewMode() === "gravity" ? glass().prismActive : glass().glassPill),
-              }}
-            >
-              <Text
-                class={videoViewMode() === "gravity" ? "text-primary-foreground" : "text-foreground"}
-                style={{ fontSize: 12, fontWeight: "600" }}
-              >
-                引力场视图
-              </Text>
-            </Button>
-            <Button
-              selected={videoViewMode() === "immersive"}
-              onPress={() => videoViewMode.set("immersive")}
-              style={{
-                paddingVertical: 7,
-                paddingHorizontal: 13,
-                borderRadius: 11,
-                ...(videoViewMode() === "immersive" ? glass().prismActive : glass().glassPill),
-              }}
-            >
-              <Text
-                class={videoViewMode() === "immersive" ? "text-primary-foreground" : "text-foreground"}
-                style={{ fontSize: 12, fontWeight: "600" }}
-              >
-                沉浸播放
-              </Text>
-            </Button>
-            {props.platform === "douyin" ||
-            props.platform === "bilibili" ||
-            props.platform === "tiktok" ||
-            props.platform === "youtube" ? (
+    <View style={{ flex: 1, padding: videoViewMode() === "immersive" ? 10 : 16, gap: 12 }}>
+      {/* Discover Mode: Floating Search + Channel Ribbon (Hidden completely in Immersive Watch Mode for 100% cinema) */}
+      {() =>
+        videoViewMode() === "gravity" ? (
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Input
+                  value={searchQuery()}
+                  placeholder={`探索 ${meta().name} · 输入关键词回车即搜...`}
+                  onChange={(e) => searchQuery.set(e.value)}
+                  onSubmit={() => runSearch()}
+                  style={{
+                    paddingVertical: 9,
+                    paddingHorizontal: 16,
+                    borderRadius: 999,
+                    fontSize: 13,
+                    ...glass().glassPill,
+                  }}
+                  class="text-foreground"
+                />
+              </View>
               <Button
-                onPress={() => loginModalPlatform.set(props.platform)}
-                style={{ paddingVertical: 7, paddingHorizontal: 13, borderRadius: 11, ...glass().glassPill }}
+                onPress={runSearch}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, borderRadius: 999, ...glass().glassPill }}
               >
                 <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                  扫码登录
+                  搜索
                 </Text>
               </Button>
+              <Button
+                onPress={loadFeed}
+                style={{ paddingVertical: 8, paddingHorizontal: 15, borderRadius: 999, ...glass().prismActive }}
+              >
+                <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
+                  刷新推荐
+                </Text>
+              </Button>
+
+              {meta().channels.map((ch) => (
+                <Button
+                  selected={activeChannel() === ch}
+                  onPress={() => {
+                    activeChannel.set(ch);
+                    showToast(`${meta().name} · 切换频道：${ch}`);
+                  }}
+                  style={{
+                    paddingVertical: 7,
+                    paddingHorizontal: 12,
+                    borderRadius: 999,
+                    ...(activeChannel() === ch ? glass().prismActive : glass().glassPill),
+                  }}
+                >
+                  <Text
+                    class={activeChannel() === ch ? "text-primary-foreground" : "text-foreground"}
+                    style={{ fontSize: 11, fontWeight: "600" }}
+                  >
+                    {ch}
+                  </Text>
+                </Button>
+              ))}
+            </View>
+
+            {/* TVBox custom subscription bar */}
+            {props.platform === "mytv" ? (
+              <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    value={subUrl()}
+                    placeholder="输入用户自配 TVBox 订阅 JSON 或 M3U 地址 (https://...)"
+                    onChange={(e) => subUrl.set(e.value)}
+                    onSubmit={() => importTvBoxSub()}
+                    style={{
+                      paddingVertical: 8,
+                      paddingHorizontal: 14,
+                      borderRadius: 999,
+                      fontSize: 12,
+                      ...glass().glassPill,
+                    }}
+                    class="text-foreground"
+                  />
+                </View>
+                <Button
+                  onPress={importTvBoxSub}
+                  style={{ paddingVertical: 8, paddingHorizontal: 13, borderRadius: 999, ...glass().prismActive }}
+                >
+                  <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                    导入 JSON
+                  </Text>
+                </Button>
+                <Button
+                  onPress={() => {
+                    const url = subUrl().trim();
+                    if (!url) return showToast("请先输入 M3U 直播源地址");
+                    const res = bridge.mytvLoadM3u(url);
+                    if (res.ok) {
+                      statusMsg.set(`已导入 M3U 频道：共 ${res.data.channel_count} 个`);
+                      loadFeed();
+                    } else {
+                      statusMsg.set(`M3U 导入失败：${res.error}`);
+                    }
+                  }}
+                  style={{ paddingVertical: 8, paddingHorizontal: 13, borderRadius: 999, ...glass().glassPill }}
+                >
+                  <Text class="text-foreground" style={{ fontSize: 12 }}>
+                    导入 M3U
+                  </Text>
+                </Button>
+                <Button
+                  onPress={() => {
+                    const url = subUrl().trim();
+                    if (!url) return showToast("请先输入 OpenList / WebDAV 地址");
+                    const res = bridge.mytvListWebdav(url);
+                    if (res.ok) {
+                      statusMsg.set(`WebDAV 目录读取成功：共 ${res.data.length} 项`);
+                    } else {
+                      statusMsg.set(`WebDAV 读取失败：${res.error}`);
+                    }
+                  }}
+                  style={{ paddingVertical: 8, paddingHorizontal: 13, borderRadius: 999, ...glass().glassPill }}
+                >
+                  <Text class="text-foreground" style={{ fontSize: 12 }}>
+                    浏览 WebDAV
+                  </Text>
+                </Button>
+              </View>
             ) : null}
-            <Button
-              onPress={loadFeed}
-              style={{ paddingVertical: 7, paddingHorizontal: 15, borderRadius: 11, ...glass().prismActive }}
-            >
-              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
-                加载推荐流
-              </Text>
-            </Button>
           </View>
-        </View>
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-          {meta().subtitle}
-        </Text>
-      </View>
+        ) : null
+      }
 
-      {/* Search & Channel Pills */}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <View style={{ flex: 1, minWidth: 200 }}>
-          <Input
-            value={searchQuery()}
-            placeholder={`搜索 ${meta().name} 视频 / 作者 / 剧集...`}
-            onChange={(e) => searchQuery.set(e.value)}
-            onSubmit={() => runSearch()}
-            style={{
-              paddingVertical: 9,
-              paddingHorizontal: 14,
-              borderRadius: 13,
-              fontSize: 13,
-              ...glass().glassPill,
-            }}
-            class="text-foreground"
-          />
-        </View>
-        <Button
-          onPress={runSearch}
-          style={{ paddingVertical: 9, paddingHorizontal: 15, borderRadius: 13, ...glass().glassPill }}
-        >
-          <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-            搜索
-          </Text>
-        </Button>
-
-        {meta().channels.map((ch) => (
-          <Button
-            selected={activeChannel() === ch}
-            onPress={() => {
-              activeChannel.set(ch);
-              showToast(`${meta().name} · 切换频道：${ch}`);
-            }}
-            style={{
-              paddingVertical: 7,
-              paddingHorizontal: 12,
-              borderRadius: 999,
-              ...(activeChannel() === ch ? glass().prismActive : glass().glassPill),
-            }}
-          >
-            <Text
-              class={activeChannel() === ch ? "text-primary-foreground" : "text-foreground"}
-              style={{ fontSize: 11, fontWeight: "600" }}
-            >
-              {ch}
-            </Text>
-          </Button>
-        ))}
-      </View>
-
-      {/* TVBox custom subscription bar */}
-      {props.platform === "mytv" ? (
-        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-          <View style={{ flex: 1 }}>
-            <Input
-              value={subUrl()}
-              placeholder="输入用户自配 TVBox 订阅 JSON 或 M3U 地址 (https://...)"
-              onChange={(e) => subUrl.set(e.value)}
-              onSubmit={() => importTvBoxSub()}
-              style={{
-                paddingVertical: 7,
-                paddingHorizontal: 12,
-                borderRadius: 9,
-                borderWidth: 1,
-                fontSize: 12,
-              }}
-              class="bg-input border-border text-foreground"
-            />
-          </View>
-          <Button
-            onPress={importTvBoxSub}
-            style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9 }}
-            class="bg-primary"
-          >
-            <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
-              导入 JSON
-            </Text>
-          </Button>
-          <Button
-            onPress={() => {
-              const url = subUrl().trim();
-              if (!url) return showToast("请先输入 M3U 直播源地址");
-              const res = bridge.mytvLoadM3u(url);
-              if (res.ok) {
-                statusMsg.set(`已导入 M3U 频道：共 ${res.data.channel_count} 个`);
-                loadFeed();
-              } else {
-                statusMsg.set(`M3U 导入失败：${res.error}`);
-              }
-            }}
-            style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9 }}
-            class="bg-secondary"
-          >
-            <Text class="text-foreground" style={{ fontSize: 12 }}>
-              导入 M3U
-            </Text>
-          </Button>
-          <Button
-            onPress={() => {
-              const url = subUrl().trim();
-              if (!url) return showToast("请先输入 OpenList / WebDAV 地址");
-              const res = bridge.mytvListWebdav(url);
-              if (res.ok) {
-                statusMsg.set(`WebDAV 目录读取成功：共 ${res.data.length} 项`);
-              } else {
-                statusMsg.set(`WebDAV 读取失败：${res.error}`);
-              }
-            }}
-            style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9 }}
-            class="bg-secondary"
-          >
-            <Text class="text-foreground" style={{ fontSize: 12 }}>
-              浏览 WebDAV
-            </Text>
-          </Button>
-        </View>
-      ) : null}
-
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-        {statusMsg()}
-      </Text>
-
-      {/* Main Content Area: Gravity Grid vs Immersive Stage + Drawer */}
+      {/* Main Spatial Canvas: Cinematic Hero + Poster Gallery vs 100% Full-Bleed Watch Stage */}
       {() =>
         videoViewMode() === "gravity" ? (
           <Scroll style={{ flex: 1 }}>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-              {() =>
-                items().length === 0 ? (
-                  <View
-                    style={{
-                      flex: 1,
-                      minWidth: 280,
-                      padding: 26,
-                      borderRadius: 20,
-                      gap: 12,
-                      ...glass().glassCard,
-                    }}
-                  >
-                    <Text class="text-foreground" style={{ fontSize: 17, fontWeight: "700" }}>
-                      {`${meta().name} · 引力场已就绪`}
-                    </Text>
-                    <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                      点击上方「加载推荐流」或输入关键词回车搜索；也可点击「沉浸播放」直接进入全屏硬解舞台（支持 Space 播停、↑/↓ 切条、S 切画幅、T 影院模式）。
-                    </Text>
-                    <View style={{ flexDirection: "row", gap: 10 }}>
-                      <Button
-                        onPress={loadFeed}
-                        style={{ paddingVertical: 9, paddingHorizontal: 18, borderRadius: 12, ...glass().prismActive }}
-                      >
-                        <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
-                          立即拉取推荐流
-                        </Text>
-                      </Button>
-                      <Button
-                        onPress={() => videoViewMode.set("immersive")}
-                        style={{ paddingVertical: 9, paddingHorizontal: 18, borderRadius: 12, ...glass().glassPill }}
-                      >
-                        <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                          进入沉浸舞台
-                        </Text>
-                      </Button>
-                    </View>
-                  </View>
-                ) : (
-                  items().map((item, idx) => (
-                    <Button
-                      onPress={() => playAt(idx)}
+            <View style={{ gap: 16 }}>
+              {() => {
+                const list = items();
+                if (list.length === 0) {
+                  return (
+                    <View
                       style={{
-                        width: 244,
-                        padding: 11,
-                        borderRadius: 18,
-                        alignItems: "flex-start",
-                        gap: 8,
+                        padding: 32,
+                        borderRadius: 24,
+                        gap: 14,
                         ...glass().glassCard,
+                        backgroundImage:
+                          "linear-gradient(135deg, rgba(37, 244, 238, 0.10) 0%, rgba(254, 44, 85, 0.10) 55%, rgba(124, 92, 255, 0.12) 100%)",
                       }}
                     >
-                      <View style={{ gap: 7, width: 220 }}>
-                        {item.cover_url ? (
-                          <Image
-                            src={item.cover_url}
-                            style={{ width: 220, height: 124, borderRadius: 12 }}
-                          />
-                        ) : null}
-                        <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                          {item.title}
-                        </Text>
-                        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                          {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
-                        </Text>
-                        {item.episode_count ? (
-                          <Text class="text-primary" style={{ fontSize: 11, fontWeight: "600" }}>
-                            {`共 ${item.episode_count} 集 · 免登录连播`}
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                        <AppIcon src={PLATFORM_ICONS[props.platform]} size={34} />
+                        <View style={{ gap: 2 }}>
+                          <Text class="text-foreground" style={{ fontSize: 22, fontWeight: "700" }}>
+                            {`${meta().name} · 空间影院已就绪`}
                           </Text>
-                        ) : null}
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            {`${meta().routeNote} · ${meta().subtitle}`}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        {statusMsg()}
+                      </Text>
+                      <View style={{ flexDirection: "row", gap: 10 }}>
+                        <Button
+                          onPress={loadFeed}
+                          style={{ paddingVertical: 10, paddingHorizontal: 20, borderRadius: 999, ...glass().prismActive }}
+                        >
+                          <Text class="text-primary-foreground" style={{ fontSize: 13, fontWeight: "700" }}>
+                            立即探索推荐流
+                          </Text>
+                        </Button>
+                        <Button
+                          onPress={() => videoViewMode.set("immersive")}
+                          style={{ paddingVertical: 10, paddingHorizontal: 20, borderRadius: 999, ...glass().glassPill }}
+                        >
+                          <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+                            进入无界舞台
+                          </Text>
+                        </Button>
+                      </View>
+                    </View>
+                  );
+                }
+
+                const hero = list[0];
+                const rest = list.slice(1);
+                return (
+                  <View style={{ gap: 16 }}>
+                    {/* Cinematic Hero Spotlight Card */}
+                    <Button
+                      onPress={() => playAt(0)}
+                      style={{
+                        padding: 18,
+                        borderRadius: 24,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 18,
+                        ...glass().glassCard,
+                        backgroundImage:
+                          "linear-gradient(125deg, rgba(37, 244, 238, 0.12) 0%, rgba(254, 44, 85, 0.12) 60%, rgba(124, 92, 255, 0.14) 100%)",
+                      }}
+                    >
+                      {hero.cover_url ? (
+                        <Image
+                          src={hero.cover_url}
+                          style={{ width: 320, height: 180, borderRadius: 16 }}
+                        />
+                      ) : null}
+                      <View style={{ flex: 1, minWidth: 200, gap: 8, alignItems: "flex-start" }}>
+                        <View style={{ paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, ...glass().glassPill }}>
+                          <Text class="text-primary" style={{ fontSize: 11, fontWeight: "700" }}>
+                            {`精选聚焦 · ${meta().name}`}
+                          </Text>
+                        </View>
+                        <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
+                          {hero.title}
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          {`${hero.author} · 赞 ${fmtCount(hero.like_count)}${hero.episode_count ? ` · 共 ${hero.episode_count} 集` : ""}`}
+                        </Text>
+                        <View style={{ paddingVertical: 7, paddingHorizontal: 16, borderRadius: 999, ...glass().prismActive }}>
+                          <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "700" }}>
+                            立即播放 ▶
+                          </Text>
+                        </View>
                       </View>
                     </Button>
-                  ))
-                )
-              }
+
+                    {/* Edge-to-Edge Visual Poster Grid */}
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14 }}>
+                      {rest.map((item, idx) => (
+                        <Button
+                          onPress={() => playAt(idx + 1)}
+                          style={{
+                            width: 256,
+                            padding: 10,
+                            borderRadius: 20,
+                            alignItems: "flex-start",
+                            gap: 8,
+                            ...glass().glassCard,
+                          }}
+                        >
+                          <View style={{ gap: 7, width: 234 }}>
+                            {item.cover_url ? (
+                              <Image
+                                src={item.cover_url}
+                                style={{ width: 234, height: 132, borderRadius: 13 }}
+                              />
+                            ) : null}
+                            <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+                              {item.title}
+                            </Text>
+                            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                              {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
+                            </Text>
+                            {item.episode_count ? (
+                              <Text class="text-primary" style={{ fontSize: 11, fontWeight: "600" }}>
+                                {`共 ${item.episode_count} 集 · 免登录连播`}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </Button>
+                      ))}
+                    </View>
+                  </View>
+                );
+              }}
             </View>
           </Scroll>
         ) : (

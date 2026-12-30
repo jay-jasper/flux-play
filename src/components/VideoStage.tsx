@@ -167,13 +167,14 @@ export function VideoStage(props: {
         ) : null}
       </View>
 
+      {/* visionOS-style floating Liquid Glass player control island */}
       <View
         style={{
-          paddingVertical: 7,
-          paddingHorizontal: 11,
-          borderRadius: 15,
-          gap: 6,
-          ...g.glassCard,
+          paddingVertical: 9,
+          paddingHorizontal: 14,
+          borderRadius: 20,
+          gap: 7,
+          ...g.floatingDock,
         }}
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>

@@ -7,8 +7,8 @@ import { MiniAudioBar } from "./src/components/MiniAudioBar";
 import { PlatformSwitcher } from "./src/components/PlatformSwitcher";
 import { SettingsView } from "./src/components/SettingsView";
 import { ShortcutModal } from "./src/components/ShortcutModal";
-import { Sidebar } from "./src/components/Sidebar";
 import { ToastBanner } from "./src/components/ToastBanner";
+import { TopIsland } from "./src/components/TopIsland";
 import { VideoStage } from "./src/components/VideoStage";
 import { WebViewSignerHost } from "./src/components/WebViewSignerHost";
 import { AudioMode } from "./src/modes/AudioMode";
@@ -114,7 +114,7 @@ function App() {
             macos={{ backdrop: { material: "underWindowBackground", blending: "behindWindow", state: "active" } }}
             style={{
               flex: 1,
-              flexDirection: "row",
+              flexDirection: "column",
               paddingTop: "env(safe-area-inset-top)",
               paddingRight: "env(safe-area-inset-right)",
               paddingBottom: "env(safe-area-inset-bottom)",
@@ -122,19 +122,24 @@ function App() {
               ...g.canvasBg,
             }}
           >
-            {() => Sidebar()}
-            <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", paddingRight: 10, paddingBottom: 10 }}>
-              <View
-                desktop={{ windowDrag: true }}
-                style={{ height: 12, flexShrink: 0 }}
-              />
+            {() => TopIsland()}
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+                paddingHorizontal: 14,
+                paddingBottom: 12,
+                flexDirection: "column",
+              }}
+            >
               <View
                 style={{
                   flex: 1,
                   minWidth: 0,
                   minHeight: 0,
                   overflow: "hidden",
-                  borderRadius: 22,
+                  borderRadius: 24,
                   ...g.glassCard,
                 }}
               >

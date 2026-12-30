@@ -14,10 +14,10 @@ export function ToastBanner() {
     <View
       style={{
         position: "absolute",
-        top: 18,
+        top: 62,
         right: 22,
-        paddingVertical: 9,
-        paddingHorizontal: 16,
+        paddingVertical: 8,
+        paddingHorizontal: 14,
         borderRadius: 14,
         ...g.floatingDock,
       }}

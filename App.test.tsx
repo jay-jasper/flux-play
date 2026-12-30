@@ -1,23 +1,23 @@
 import { expect, open, test } from "nsh/test";
 
-test("single-platform immersive sidebar, floating PlatformSwitcher, and full workflow walkthrough", async () => {
+test("spatial zero-sidebar TopIsland, floating PlatformSwitcher, and full media workflow", async () => {
   const app = await open("./App.tsx");
 
-  // 1. Single-platform sidebar shows ONLY the active platform (抖音) & its scoped navigation
+  // 1. Spatial zero-sidebar UI: TopIsland shows ONLY the active platform orb + center segments
   expect(app.texts()).toContain("抖音");
-  expect(app.texts()).toContain("切换平台 ▾");
-  expect(app.texts()).toContain("抖音 · 导航");
-  expect(app.texts()).not.toContain("番茄小说"); // Other platforms hidden until PlatformSwitcher opens
+  expect(app.texts()).toContain("发现画廊");
+  expect(app.texts()).toContain("沉浸播放");
+  expect(app.texts()).not.toContain("番茄小说"); // Other platforms live inside Spatial Portal
 
-  // 2. Bottom utility strip: toggle theme & open/close Shortcut Cheat-Sheet (now includes ⌘P)
+  // 2. TopIsland utility capsule: theme toggle & Shortcut Cheat-Sheet (includes ⌘P)
   await app.press("切换主题");
   await app.press("快捷键速查");
   expect(app.texts()).toContain("全局快捷键速查");
   expect(app.texts()).toContain("⌘P");
   await app.press("关闭");
 
-  // 3. Switch Gravity Grid <-> Immersive Player & test Theater Mode + Drawer tabs
-  await app.press("沉浸播放 >> nth=0");
+  // 3. Switch Discover Gallery <-> 100% Full-Bleed Immersive Stage + Theater Mode + Drawer
+  await app.press("沉浸播放");
   expect(app.texts()).toContain("影院模式");
   await app.press("展开抽屉");
   await app.press("弹幕 >> nth=0");
@@ -27,22 +27,23 @@ test("single-platform immersive sidebar, floating PlatformSwitcher, and full wor
   expect(app.texts()).toContain("退出影院");
   await app.press("退出影院");
 
-  // 4. Open floating PlatformSwitcher & switch to Hongguo short drama
+  // 4. Open Spatial Portal (PlatformSwitcher) & switch to Hongguo short drama
   await app.press("切换平台启动器");
   expect(app.texts()).toContain("切换平台");
   await app.press("红果短剧");
+  expect(app.texts()).toContain("双星画廊");
+  await app.press("双星画廊");
   expect(app.texts().some((t) => t.includes("CENC 实时流式解密"))).toBe(true);
-  expect(app.texts()).toContain("红果短剧 · 导航");
 
-  // 5. Switch to MyLive aggregator via PlatformSwitcher, check sidebar live-platform nav & 2x2 grid
+  // 5. Switch to MyLive aggregator via Spatial Portal, check TopIsland live channels & 2x2 matrix
   await app.press("切换平台启动器");
   await app.press("聚合直播");
   expect(app.texts()).toContain("聚合直播 (MyLive)");
-  expect(app.texts()).toContain("斗鱼直播");
+  expect(app.texts()).toContain("斗鱼");
   await app.press("布局 2x2");
-  expect(app.texts().some((t) => t.includes("空闲槽位 #4"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("槽位 #4"))).toBe(true);
 
-  // 6. Switch to Ximalaya via PlatformSwitcher, launch persistent mini audio bar, then switch to Fanqie
+  // 6. Switch to Ximalaya via Spatial Portal, launch floating MiniAudioBar, then switch to Fanqie reader
   await app.press("切换平台启动器");
   await app.press("喜马拉雅");
   await app.press("文稿抽屉");
@@ -77,7 +78,7 @@ test("single-platform immersive sidebar, floating PlatformSwitcher, and full wor
   expect(app.texts().some((t) => t.includes("沙箱视图"))).toBe(true);
   await app.press("返回插件市场");
 
-  await app.press("设置与诊断");
+  await app.press("设置");
   expect(app.texts().some((t) => t.includes("全局 AI 字幕转写"))).toBe(true);
   expect(app.texts().some((t) => t.includes("已注册平台：10 个"))).toBe(true);
 });
