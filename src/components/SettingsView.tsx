@@ -17,6 +17,8 @@ export function SettingsView() {
   const biliQrUrl = signal<string>("");
   const biliQrKey = signal<string>("");
   const biliQrStatus = signal<string>("");
+  const aiEndpoint = signal<string>(bridge.getSetting("ai_asr_endpoint") ?? "http://127.0.0.1:8178/inference");
+  const aiApiKey = signal<string>("");
 
   const copyDiagnostics = () => {
     const text = JSON.stringify(diag, null, 2);
@@ -193,6 +195,51 @@ export function SettingsView() {
               {`${biliQrStatus()}${biliQrUrl() ? `\n${biliQrUrl()}` : ""}`}
             </Text>
           ) : null}
+        </View>
+
+        <View style={{ padding: 14, borderRadius: 12, gap: 8, borderWidth: 1 }} class="bg-card border-border">
+          <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "600" }}>
+            全局 AI 字幕转写（Whisper / OpenAI 兼容接口）
+          </Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+            支持接入本机 whisper-server 或任意 OpenAI 兼容 /v1/audio/transcriptions 接口，自动生成实时字幕
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <View style={{ flex: 1, minWidth: 220 }}>
+              <Input
+                value={aiEndpoint()}
+                placeholder="http://127.0.0.1:8178/inference"
+                onChange={(e) => aiEndpoint.set(e.value)}
+                style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, fontSize: 12 }}
+                class="bg-input border-border text-foreground"
+              />
+            </View>
+            <View style={{ flex: 1, minWidth: 160 }}>
+              <Input
+                value={aiApiKey()}
+                masked={true}
+                placeholder="可选：API Key（本机 whisper-server 留空）"
+                onChange={(e) => aiApiKey.set(e.value)}
+                style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, fontSize: 12 }}
+                class="bg-input border-border text-foreground"
+              />
+            </View>
+            <Button
+              onPress={() => {
+                bridge.setSetting("ai_asr_endpoint", aiEndpoint().trim());
+                if (aiApiKey().trim()) {
+                  bridge.saveSecret("ai_asr_api_key", aiApiKey().trim());
+                }
+                showToast("AI 字幕转写配置已保存至本机");
+              }}
+              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+              class="bg-primary"
+            >
+              <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
+                保存 AI 字幕
+              </Text>
+            </Button>
+          </View>
         </View>
 
         <View style={{ padding: 14, borderRadius: 12, gap: 6, borderWidth: 1 }} class="bg-card border-border">

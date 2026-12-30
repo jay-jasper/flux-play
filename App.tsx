@@ -15,7 +15,8 @@ import { LiveGridMode } from "./src/modes/LiveGridMode";
 import { PluginMarketMode } from "./src/modes/PluginMarketMode";
 import { ReaderMode } from "./src/modes/ReaderMode";
 import { VideoFeedMode } from "./src/modes/VideoFeedMode";
-import { activeMode, stealthMode, themeMode, toggleStealthMode } from "./src/stores/appStore";
+import { VideoStage } from "./src/components/VideoStage";
+import { activeMode, closePipWindow, pipWindow, stealthMode, themeMode, toggleStealthMode } from "./src/stores/appStore";
 import { applyTheme } from "./src/stores/theme";
 import { registerGlobalShortcuts } from "./src/utils/shortcuts";
 
@@ -98,4 +99,45 @@ function App() {
   );
 }
 
-mount(() => <Window id="main" title="FluxPlay — NSH + Rust 十合一原生媒体客户端">{App}</Window>);
+function PipStageWindow() {
+  const pip = pipWindow();
+  if (!pip) return <View />;
+  return (
+    <View style={{ flex: 1, padding: 12, gap: 8 }} class="bg-background">
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+        <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "700" }}>
+          {`独立副窗口 · ${pip.platformLabel}`}
+        </Text>
+        <Button
+          onPress={closePipWindow}
+          style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+          class="bg-primary"
+        >
+          <Text class="text-primary-foreground" style={{ fontSize: 11 }}>
+            收回主窗口
+          </Text>
+        </Button>
+      </View>
+      <VideoStage
+        playerId="pip"
+        platformLabel={pip.platformLabel}
+        title={pip.title}
+        streamUrl={pip.streamUrl}
+        compact={true}
+      />
+    </View>
+  );
+}
+
+mount(() => (
+  <View style={{ flex: 1 }}>
+    <Window id="main" title="FluxPlay — NSH + Rust 十合一原生媒体客户端">
+      {App}
+    </Window>
+    {pipWindow() ? (
+      <Window id="pip-stage" title={`FluxPlay 副屏 — ${pipWindow()!.title}`}>
+        {PipStageWindow}
+      </Window>
+    ) : null}
+  </View>
+));

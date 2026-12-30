@@ -11,6 +11,7 @@ import {
   globalVolume,
   isMuted,
   isPlaying,
+  openPipWindow,
   showToast,
   theaterMode,
   toggleMuteGlobal,
@@ -297,6 +298,22 @@ export function VideoStage(props: {
                 </Text>
               </Button>
             ) : null}
+
+            <Button
+              onPress={() =>
+                openPipWindow({
+                  title: props.title,
+                  platformLabel: props.platformLabel,
+                  streamUrl: props.streamUrl,
+                })
+              }
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                独立副窗
+              </Text>
+            </Button>
           </View>
         ) : null}
       </View>

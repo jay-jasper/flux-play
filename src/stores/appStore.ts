@@ -111,10 +111,27 @@ export const drawerOpen = signal<boolean>(false);
 export const drawerTab = signal<DrawerTab>("playlist");
 export const navSignalSeq = signal<{ dir: "next" | "prev"; seq: number }>({ dir: "next", seq: 0 });
 
+export interface PipWindowState {
+  title: string;
+  platformLabel: string;
+  streamUrl: string;
+}
+
 // Live & audio signals
 export const liveGridLayout = signal<LiveGridLayout>("1x1");
 export const activeLiveAudioSlot = signal<number>(0);
 export const miniAudio = signal<MiniAudioTrack | null>(null);
+export const pipWindow = signal<PipWindowState | null>(null);
+
+export function openPipWindow(state: PipWindowState) {
+  pipWindow.set(state);
+  showToast(`已弹出独立副窗口：${state.title}`);
+}
+
+export function closePipWindow() {
+  pipWindow.set(null);
+  showToast("已无损收回副窗口至主界面");
+}
 
 export const SCALE_PRESETS = ["fit", "fill", "110%", "125%", "150%", "16:9", "9:16"];
 export const RATE_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0];

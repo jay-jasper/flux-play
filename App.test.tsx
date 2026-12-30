@@ -65,6 +65,12 @@ test("deep interaction walkthrough across themes, gravity/immersive views, live 
 
   await app.press("插件市场");
   expect(app.texts().some((t) => t.includes("懂片帝"))).toBe(true);
+  await app.press("启用插件 >> nth=0");
+  await app.press("打开视图");
+  expect(app.texts().some((t) => t.includes("沙箱视图"))).toBe(true);
+  await app.press("返回插件市场");
+
   await app.press("设置与诊断");
+  expect(app.texts().some((t) => t.includes("全局 AI 字幕转写"))).toBe(true);
   expect(app.texts().some((t) => t.includes("已注册平台：10 个"))).toBe(true);
 });
