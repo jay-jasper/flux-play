@@ -1,7 +1,7 @@
 pub mod signer;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ pub struct DouyinProvider {
     router: Arc<NetworkRouter>,
     auth: Arc<LocalAuthStore>,
     webview_signer: Option<Arc<dyn WebViewSigner>>,
+    play_url_cache: RwLock<HashMap<String, Vec<String>>>,
 }
 
 impl DouyinProvider {
@@ -27,6 +28,32 @@ impl DouyinProvider {
             router,
             auth,
             webview_signer: None,
+            play_url_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn cache_feed_play_urls(&self, json: &Value) {
+        let Some(list) = json.get("aweme_list").and_then(|v| v.as_array()) else {
+            return;
+        };
+        let Ok(mut cache) = self.play_url_cache.write() else {
+            return;
+        };
+        for item in list {
+            if let Some(id) = item.get("aweme_id").and_then(|v| v.as_str()) {
+                let urls: Vec<String> = item
+                    .pointer("/video/play_addr/url_list")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|u| u.as_str().map(strip_watermark_url))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !urls.is_empty() {
+                    cache.insert(id.to_string(), urls);
+                }
+            }
         }
     }
 
@@ -140,6 +167,7 @@ impl MediaProvider for DouyinProvider {
         let count = if req.count == 0 { 12 } else { req.count.min(24) };
         let q = format!("device_platform=webapp&aid=6383&channel=channel_pc_web&count={count}");
         if let Ok(json) = self.signed_get_json("/aweme/v1/web/tab/feed/", &q).await {
+            self.cache_feed_play_urls(&json);
             let page = parse_aweme_feed(&json);
             if !page.items.is_empty() {
                 return Ok(page);
@@ -179,6 +207,24 @@ impl MediaProvider for DouyinProvider {
     }
 
     async fn resolve_playback(&self, req: PlaybackRequest) -> FluxResult<PlayableSource> {
+        if let Ok(cache) = self.play_url_cache.read() {
+            if let Some(urls) = cache.get(&req.item_id) {
+                if !urls.is_empty() {
+                    let mut headers = HashMap::new();
+                    headers.insert("Referer".to_string(), "https://www.douyin.com/".to_string());
+                    return Ok(PlayableSource {
+                        urls: urls.clone(),
+                        audio_urls: vec![],
+                        headers,
+                        route_policy: RoutePolicy::Direct,
+                        mime_type: "video/mp4".to_string(),
+                        quality_label: "1080p 原画".to_string(),
+                        drm: None,
+                        subtitles: vec![],
+                    });
+                }
+            }
+        }
         let q = format!("device_platform=webapp&aid=6383&aweme_id={}", req.item_id);
         let json = self.signed_get_json("/aweme/v1/web/aweme/detail/", &q).await?;
         parse_playable_from_detail(&json)

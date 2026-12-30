@@ -364,257 +364,265 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
       </Text>
 
       {/* Main Content Area: Gravity Grid vs Immersive Stage + Drawer */}
-      {videoViewMode() === "gravity" ? (
-        <Scroll style={{ flex: 1 }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-            {items().length === 0 ? (
-              <View
-                style={{
-                  flex: 1,
-                  minWidth: 280,
-                  padding: 24,
-                  borderRadius: 14,
-                  borderWidth: 1,
-                  gap: 10,
-                }}
-                class="bg-card border-border"
-              >
-                <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
-                  {`${meta().name} · 引力场已就绪`}
-                </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                  点击上方「加载推荐流」或输入关键词回车搜索；也可点击「沉浸播放」直接进入全屏硬解舞台（支持 Space 播停、↑/↓ 切条、S 切画幅、T 影院模式）。
-                </Text>
-                <View style={{ flexDirection: "row", gap: 8 }}>
-                  <Button
-                    onPress={loadFeed}
-                    style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
-                    class="bg-primary"
+      {() =>
+        videoViewMode() === "gravity" ? (
+          <Scroll style={{ flex: 1 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+              {() =>
+                items().length === 0 ? (
+                  <View
+                    style={{
+                      flex: 1,
+                      minWidth: 280,
+                      padding: 24,
+                      borderRadius: 14,
+                      borderWidth: 1,
+                      gap: 10,
+                    }}
+                    class="bg-card border-border"
                   >
-                    <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                      立即拉取推荐流
+                    <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
+                      {`${meta().name} · 引力场已就绪`}
                     </Text>
-                  </Button>
-                  <Button
-                    onPress={() => videoViewMode.set("immersive")}
-                    style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
-                    class="bg-secondary"
-                  >
-                    <Text class="text-foreground" style={{ fontSize: 12 }}>
-                      进入沉浸舞台
+                    <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                      点击上方「加载推荐流」或输入关键词回车搜索；也可点击「沉浸播放」直接进入全屏硬解舞台（支持 Space 播停、↑/↓ 切条、S 切画幅、T 影院模式）。
                     </Text>
-                  </Button>
-                </View>
-              </View>
-            ) : (
-              items().map((item, idx) => (
-                <Button
-                  onPress={() => playAt(idx)}
-                  style={{
-                    width: 240,
-                    padding: 10,
-                    borderRadius: 12,
-                    borderWidth: 1,
-                    alignItems: "flex-start",
-                    gap: 8,
-                  }}
-                  class="bg-card border-border"
-                >
-                  <View style={{ gap: 6, width: 218 }}>
-                    {item.cover_url ? (
-                      <Image
-                        src={item.cover_url}
-                        style={{ width: 218, height: 122, borderRadius: 8 }}
-                      />
-                    ) : null}
-                    <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                      {item.title}
-                    </Text>
-                    <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                      {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
-                    </Text>
-                    {item.episode_count ? (
-                      <Text class="text-primary" style={{ fontSize: 11 }}>
-                        {`共 ${item.episode_count} 集 · 免登录连播`}
-                      </Text>
-                    ) : null}
-                  </View>
-                </Button>
-              ))
-            )}
-          </View>
-        </Scroll>
-      ) : (
-        <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 12, minWidth: 0 }}>
-          <View style={{ flex: 2, minWidth: 280 }}>
-            <VideoStage
-              playerId="main"
-              platformLabel={meta().name}
-              title={currentTitle()}
-              streamUrl={currentStreamUrl()}
-              danmaku={meta().sampleDanmaku}
-              onPrev={() => playAt(activeIndex() - 1)}
-              onNext={() => playAt(activeIndex() + 1)}
-              onFavorite={() => {
-                const cur = items()[activeIndex()];
-                const cat = props.platform === "hongguo" || props.platform === "renren" ? "drama" : "video";
-                toggleFavoriteItem(
-                  cat,
-                  props.platform,
-                  cur?.id ?? `${props.platform}-pinned`,
-                  cur?.title ?? currentTitle(),
-                  cur?.author ?? meta().name,
-                );
-              }}
-              onDownload={() => {
-                const url = currentStreamUrl();
-                if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                  showToast("请先点击条目解析播放流后再下载无水印视频");
-                  return;
-                }
-                const res = bridge.startDownload(props.platform, currentTitle(), url);
-                if (res.ok) {
-                  showToast(`已加入下载队列：${res.data.title}`);
-                } else {
-                  showToast(`下载失败：${res.error}`);
-                }
-              }}
-            />
-          </View>
-
-          {drawerOpen() ? (
-            <View
-              style={{ flex: 1, minWidth: 220, padding: 12, borderRadius: 14, borderWidth: 1, gap: 10 }}
-              class="bg-card border-border"
-            >
-              <View style={{ flexDirection: "row", gap: 4, flexWrap: "wrap" }}>
-                {(
-                  [
-                    { id: "playlist", label: "队列" },
-                    { id: "episodes", label: "选集" },
-                    { id: "comments", label: "评论" },
-                    { id: "danmaku", label: "弹幕" },
-                  ] as { id: DrawerTab; label: string }[]
-                ).map((t) => (
-                  <Button
-                    selected={drawerTab() === t.id}
-                    onPress={() => drawerTab.set(t.id)}
-                    style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
-                    class="bg-secondary selected:bg-primary"
-                  >
-                    <Text class="text-foreground" style={{ fontSize: 11 }}>
-                      {t.label}
-                    </Text>
-                  </Button>
-                ))}
-              </View>
-
-              <Scroll style={{ flex: 1 }}>
-                {drawerTab() === "playlist" ? (
-                  <View style={{ gap: 6 }}>
-                    {items().length === 0 ? (
-                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        播放队列为空，点击「加载推荐流」填充列表。
-                      </Text>
-                    ) : (
-                      items().map((item, idx) => (
-                        <Button
-                          selected={activeIndex() === idx}
-                          onPress={() => playAt(idx)}
-                          style={{ padding: 9, borderRadius: 8, alignItems: "flex-start" }}
-                          class="bg-secondary selected:bg-primary"
-                        >
-                          <View style={{ gap: 2 }}>
-                            <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "500" }}>
-                              {item.title}
-                            </Text>
-                            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-                              {item.author}
-                            </Text>
-                          </View>
-                        </Button>
-                      ))
-                    )}
-                  </View>
-                ) : drawerTab() === "episodes" ? (
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                    {episodes().length === 0 ? (
-                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        当前条目暂无分集目录（红果短剧 / B 站多 P / 人人剧集加载后自动展示）。
-                      </Text>
-                    ) : (
-                      episodes().map((ep) => (
-                        <Button
-                          onPress={() => {
-                            const cur = items()[activeIndex()];
-                            if (!cur) return;
-                            const res = bridge.resolvePlayback(props.platform, cur.id, ep.id);
-                            if (res.ok) {
-                              currentTitle.set(`${cur.title} · ${ep.title}`);
-                              currentStreamUrl.set(res.data.local_url);
-                              bridge.loadPlayer("main", res.data.local_url);
-                              showToast(`已切换至 ${ep.title}`);
-                            }
-                          }}
-                          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8 }}
-                          class="bg-secondary"
-                        >
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
-                            {ep.title}
-                          </Text>
-                        </Button>
-                      ))
-                    )}
-                  </View>
-                ) : drawerTab() === "danmaku" ? (
-                  <View style={{ gap: 6 }}>
-                    {meta().sampleDanmaku.map((d) => (
-                      <View style={{ padding: 8, borderRadius: 8 }} class="bg-secondary">
-                        <Text class="text-foreground" style={{ fontSize: 12 }}>
-                          {d}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : (
-                  <View style={{ gap: 8 }}>
-                    {comments().length === 0 ? (
-                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        评论区按需拉取，播放条目后自动展示热门评论与点赞数。
-                      </Text>
-                    ) : (
-                      comments().map((c) => (
-                        <View style={{ padding: 8, borderRadius: 8, gap: 2 }} class="bg-secondary">
-                          <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                            {`${c.author} · 赞 ${c.like_count}`}
-                          </Text>
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
-                            {c.text}
-                          </Text>
-                        </View>
-                      ))
-                    )}
-                    {commentCursor() ? (
+                    <View style={{ flexDirection: "row", gap: 8 }}>
                       <Button
-                        onPress={() => {
-                          const cur = items()[activeIndex()];
-                          if (cur) loadComments(cur.id, true);
-                        }}
-                        style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
-                        class="bg-secondary"
+                        onPress={loadFeed}
+                        style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
+                        class="bg-primary"
                       >
-                        <Text class="text-foreground" style={{ fontSize: 11 }}>
-                          加载更多评论
+                        <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                          立即拉取推荐流
                         </Text>
                       </Button>
-                    ) : null}
+                      <Button
+                        onPress={() => videoViewMode.set("immersive")}
+                        style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
+                        class="bg-secondary"
+                      >
+                        <Text class="text-foreground" style={{ fontSize: 12 }}>
+                          进入沉浸舞台
+                        </Text>
+                      </Button>
+                    </View>
                   </View>
-                )}
-              </Scroll>
+                ) : (
+                  items().map((item, idx) => (
+                    <Button
+                      onPress={() => playAt(idx)}
+                      style={{
+                        width: 240,
+                        padding: 10,
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        alignItems: "flex-start",
+                        gap: 8,
+                      }}
+                      class="bg-card border-border"
+                    >
+                      <View style={{ gap: 6, width: 218 }}>
+                        {item.cover_url ? (
+                          <Image
+                            src={item.cover_url}
+                            style={{ width: 218, height: 122, borderRadius: 8 }}
+                          />
+                        ) : null}
+                        <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+                          {item.title}
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                          {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
+                        </Text>
+                        {item.episode_count ? (
+                          <Text class="text-primary" style={{ fontSize: 11 }}>
+                            {`共 ${item.episode_count} 集 · 免登录连播`}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </Button>
+                  ))
+                )
+              }
             </View>
-          ) : null}
-        </View>
-      )}
+          </Scroll>
+        ) : (
+          <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 12, minWidth: 0 }}>
+            <View style={{ flex: 2, minWidth: 280 }}>
+              <VideoStage
+                playerId="main"
+                platformLabel={meta().name}
+                title={currentTitle()}
+                streamUrl={currentStreamUrl()}
+                danmaku={meta().sampleDanmaku}
+                onPrev={() => playAt(activeIndex() - 1)}
+                onNext={() => playAt(activeIndex() + 1)}
+                onFavorite={() => {
+                  const cur = items()[activeIndex()];
+                  const cat = props.platform === "hongguo" || props.platform === "renren" ? "drama" : "video";
+                  toggleFavoriteItem(
+                    cat,
+                    props.platform,
+                    cur?.id ?? `${props.platform}-pinned`,
+                    cur?.title ?? currentTitle(),
+                    cur?.author ?? meta().name,
+                  );
+                }}
+                onDownload={() => {
+                  const url = currentStreamUrl();
+                  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                    showToast("请先点击条目解析播放流后再下载无水印视频");
+                    return;
+                  }
+                  const res = bridge.startDownload(props.platform, currentTitle(), url);
+                  if (res.ok) {
+                    showToast(`已加入下载队列：${res.data.title}`);
+                  } else {
+                    showToast(`下载失败：${res.error}`);
+                  }
+                }}
+              />
+            </View>
+
+            {() =>
+              drawerOpen() ? (
+                <View
+                  style={{ flex: 1, minWidth: 220, padding: 12, borderRadius: 14, borderWidth: 1, gap: 10 }}
+                  class="bg-card border-border"
+                >
+                  <View style={{ flexDirection: "row", gap: 4, flexWrap: "wrap" }}>
+                    {(
+                      [
+                        { id: "playlist", label: "队列" },
+                        { id: "episodes", label: "选集" },
+                        { id: "comments", label: "评论" },
+                        { id: "danmaku", label: "弹幕" },
+                      ] as { id: DrawerTab; label: string }[]
+                    ).map((t) => (
+                      <Button
+                        selected={drawerTab() === t.id}
+                        onPress={() => drawerTab.set(t.id)}
+                        style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                        class="bg-secondary selected:bg-primary"
+                      >
+                        <Text class="text-foreground" style={{ fontSize: 11 }}>
+                          {t.label}
+                        </Text>
+                      </Button>
+                    ))}
+                  </View>
+
+                  <Scroll style={{ flex: 1 }}>
+                    {() =>
+                      drawerTab() === "playlist" ? (
+                        <View style={{ gap: 6 }}>
+                          {items().length === 0 ? (
+                            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                              播放队列为空，点击「加载推荐流」填充列表。
+                            </Text>
+                          ) : (
+                            items().map((item, idx) => (
+                              <Button
+                                selected={activeIndex() === idx}
+                                onPress={() => playAt(idx)}
+                                style={{ padding: 9, borderRadius: 8, alignItems: "flex-start" }}
+                                class="bg-secondary selected:bg-primary"
+                              >
+                                <View style={{ gap: 2 }}>
+                                  <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "500" }}>
+                                    {item.title}
+                                  </Text>
+                                  <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
+                                    {item.author}
+                                  </Text>
+                                </View>
+                              </Button>
+                            ))
+                          )}
+                        </View>
+                      ) : drawerTab() === "episodes" ? (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                          {episodes().length === 0 ? (
+                            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                              当前条目暂无分集目录（红果短剧 / B 站多 P / 人人剧集加载后自动展示）。
+                            </Text>
+                          ) : (
+                            episodes().map((ep) => (
+                              <Button
+                                onPress={() => {
+                                  const cur = items()[activeIndex()];
+                                  if (!cur) return;
+                                  const res = bridge.resolvePlayback(props.platform, cur.id, ep.id);
+                                  if (res.ok) {
+                                    currentTitle.set(`${cur.title} · ${ep.title}`);
+                                    currentStreamUrl.set(res.data.local_url);
+                                    bridge.loadPlayer("main", res.data.local_url);
+                                    showToast(`已切换至 ${ep.title}`);
+                                  }
+                                }}
+                                style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8 }}
+                                class="bg-secondary"
+                              >
+                                <Text class="text-foreground" style={{ fontSize: 12 }}>
+                                  {ep.title}
+                                </Text>
+                              </Button>
+                            ))
+                          )}
+                        </View>
+                      ) : drawerTab() === "danmaku" ? (
+                        <View style={{ gap: 6 }}>
+                          {meta().sampleDanmaku.map((d) => (
+                            <View style={{ padding: 8, borderRadius: 8 }} class="bg-secondary">
+                              <Text class="text-foreground" style={{ fontSize: 12 }}>
+                                {d}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : (
+                        <View style={{ gap: 8 }}>
+                          {comments().length === 0 ? (
+                            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                              评论区按需拉取，播放条目后自动展示热门评论与点赞数。
+                            </Text>
+                          ) : (
+                            comments().map((c) => (
+                              <View style={{ padding: 8, borderRadius: 8, gap: 2 }} class="bg-secondary">
+                                <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                                  {`${c.author} · 赞 ${c.like_count}`}
+                                </Text>
+                                <Text class="text-foreground" style={{ fontSize: 12 }}>
+                                  {c.text}
+                                </Text>
+                              </View>
+                            ))
+                          )}
+                          {commentCursor() ? (
+                            <Button
+                              onPress={() => {
+                                const cur = items()[activeIndex()];
+                                if (cur) loadComments(cur.id, true);
+                              }}
+                              style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                              class="bg-secondary"
+                            >
+                              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                                加载更多评论
+                              </Text>
+                            </Button>
+                          ) : null}
+                        </View>
+                      )
+                    }
+                  </Scroll>
+                </View>
+              ) : null
+            }
+          </View>
+        )
+      }
     </View>
   );
 }

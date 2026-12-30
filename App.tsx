@@ -7,6 +7,7 @@ import { SettingsView } from "./src/components/SettingsView";
 import { ShortcutModal } from "./src/components/ShortcutModal";
 import { Sidebar } from "./src/components/Sidebar";
 import { ToastBanner } from "./src/components/ToastBanner";
+import { VideoStage } from "./src/components/VideoStage";
 import { WebViewSignerHost } from "./src/components/WebViewSignerHost";
 import { AudioMode } from "./src/modes/AudioMode";
 import { DownloadsMode } from "./src/modes/DownloadsMode";
@@ -15,8 +16,14 @@ import { LiveGridMode } from "./src/modes/LiveGridMode";
 import { PluginMarketMode } from "./src/modes/PluginMarketMode";
 import { ReaderMode } from "./src/modes/ReaderMode";
 import { VideoFeedMode } from "./src/modes/VideoFeedMode";
-import { VideoStage } from "./src/components/VideoStage";
-import { activeMode, closePipWindow, pipWindow, stealthMode, themeMode, toggleStealthMode } from "./src/stores/appStore";
+import {
+  activeMode,
+  closePipWindow,
+  pipWindow,
+  stealthMode,
+  themeMode,
+  toggleStealthMode,
+} from "./src/stores/appStore";
 import { applyTheme } from "./src/stores/theme";
 import { registerNativeMenus } from "./src/utils/appMenu";
 import { registerGlobalShortcuts } from "./src/utils/shortcuts";
@@ -25,9 +32,23 @@ applyTheme(themeMode());
 registerGlobalShortcuts();
 registerNativeMenus();
 
-function ActiveScreen() {
+function renderActiveScreen() {
   const mode = activeMode();
   switch (mode) {
+    case "douyin":
+      return <VideoFeedMode platform="douyin" />;
+    case "tiktok":
+      return <VideoFeedMode platform="tiktok" />;
+    case "hongguo":
+      return <VideoFeedMode platform="hongguo" />;
+    case "bilibili":
+      return <VideoFeedMode platform="bilibili" />;
+    case "youtube":
+      return <VideoFeedMode platform="youtube" />;
+    case "renren":
+      return <VideoFeedMode platform="renren" />;
+    case "mytv":
+      return <VideoFeedMode platform="mytv" />;
     case "mylive":
       return <LiveGridMode />;
     case "fanqie":
@@ -42,96 +63,104 @@ function ActiveScreen() {
       return <PluginMarketMode />;
     case "settings":
       return <SettingsView />;
-    default:
-      return <VideoFeedMode platform={mode} />;
   }
 }
 
 function App() {
-  if (stealthMode()) {
-    return (
-      <View
-        style={{
-          flex: 1,
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 12,
-          padding: 24,
-        }}
-        class="bg-background"
-      >
-        <Text class="text-muted-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
-          隐身模式已开启 · 播放已自动暂停
-        </Text>
-        <Button
-          onPress={toggleStealthMode}
-          style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
-          class="bg-secondary"
-        >
-          <Text class="text-foreground" style={{ fontSize: 12 }}>
-            恢复画面
-          </Text>
-        </Button>
-      </View>
-    );
-  }
-
   return (
-    <View
-      style={{
-        flex: 1,
-        flexDirection: "row",
-        paddingTop: "env(safe-area-inset-top)",
-        paddingRight: "env(safe-area-inset-right)",
-        paddingBottom: "env(safe-area-inset-bottom)",
-        paddingLeft: "env(safe-area-inset-left)",
-      }}
-      class="bg-background"
-    >
-      {Sidebar()}
-      <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
-        <View
-          desktop={{ windowDrag: true }}
-          style={{ height: 10, flexShrink: 0 }}
-          class="bg-background"
-        />
-        <View style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>{ActiveScreen()}</View>
-        {MiniAudioBar()}
-      </View>
-      {CommandPalette()}
-      {ShortcutModal()}
-      {WebViewSignerHost()}
-      {ToastBanner()}
+    <View style={{ flex: 1 }} class="bg-background">
+      {() =>
+        stealthMode() ? (
+          <View
+            style={{
+              flex: 1,
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 12,
+              padding: 24,
+            }}
+            class="bg-background"
+          >
+            <Text class="text-muted-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
+              隐身模式已开启 · 播放已自动暂停
+            </Text>
+            <Button
+              onPress={toggleStealthMode}
+              style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
+              class="bg-secondary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 12 }}>
+                恢复画面
+              </Text>
+            </Button>
+          </View>
+        ) : (
+          <View
+            style={{
+              flex: 1,
+              flexDirection: "row",
+              paddingTop: "env(safe-area-inset-top)",
+              paddingRight: "env(safe-area-inset-right)",
+              paddingBottom: "env(safe-area-inset-bottom)",
+              paddingLeft: "env(safe-area-inset-left)",
+            }}
+            class="bg-background"
+          >
+            {() => Sidebar()}
+            <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
+              <View
+                desktop={{ windowDrag: true }}
+                style={{ height: 10, flexShrink: 0 }}
+                class="bg-background"
+              />
+              <View style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
+                {() => renderActiveScreen()}
+              </View>
+              {() => MiniAudioBar()}
+            </View>
+            {() => CommandPalette()}
+            {() => ShortcutModal()}
+            {() => WebViewSignerHost()}
+            {() => ToastBanner()}
+          </View>
+        )
+      }
     </View>
   );
 }
 
 function PipStageWindow() {
-  const pip = pipWindow();
-  if (!pip) return <View />;
   return (
     <View style={{ flex: 1, padding: 12, gap: 8 }} class="bg-background">
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-        <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "700" }}>
-          {`独立副窗口 · ${pip.platformLabel}`}
-        </Text>
-        <Button
-          onPress={closePipWindow}
-          style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
-          class="bg-primary"
-        >
-          <Text class="text-primary-foreground" style={{ fontSize: 11 }}>
-            收回主窗口
-          </Text>
-        </Button>
-      </View>
-      <VideoStage
-        playerId="pip"
-        platformLabel={pip.platformLabel}
-        title={pip.title}
-        streamUrl={pip.streamUrl}
-        compact={true}
-      />
+      {() => {
+        const pip = pipWindow();
+        if (!pip) return <View />;
+        return (
+          <View style={{ flex: 1, gap: 8 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "700" }}>
+                {`独立副窗口 · ${pip.platformLabel}`}
+              </Text>
+              <Button
+                onPress={closePipWindow}
+                style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                class="bg-primary"
+              >
+                <Text class="text-primary-foreground" style={{ fontSize: 11 }}>
+                  收回主窗口
+                </Text>
+              </Button>
+            </View>
+            <VideoStage
+              playerId="pip"
+              platformLabel={pip.platformLabel}
+              title={pip.title}
+              streamUrl={pip.streamUrl}
+              compact={true}
+            />
+          </View>
+        );
+      }}
     </View>
   );
 }
@@ -147,15 +176,17 @@ mount(() => (
     >
       {App}
     </Window>
-    {pipWindow() ? (
-      <Window
-        id="pip-stage"
-        title={`FluxPlay 副屏 — ${pipWindow()!.title}`}
-        titleBar={{ style: "hidden", controls: "system" }}
-        defaultSize={{ width: 560, height: 360 }}
-      >
-        {PipStageWindow}
-      </Window>
-    ) : null}
+    {() =>
+      pipWindow() ? (
+        <Window
+          id="pip-stage"
+          title={`FluxPlay 副屏 — ${pipWindow()!.title}`}
+          titleBar={{ style: "hidden", controls: "system" }}
+          defaultSize={{ width: 560, height: 360 }}
+        >
+          {PipStageWindow}
+        </Window>
+      ) : null
+    }
   </View>
 ));

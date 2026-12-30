@@ -71,38 +71,40 @@ export function VideoStage(props: {
         }}
         class="bg-card border-border"
       >
-        {isHttpStream() ? (
-          <Video
-            src={props.streamUrl}
-            paused={!isPlaying()}
-            muted={isMuted()}
-            volume={globalVolume()}
-            rate={globalRate()}
-            controls={false}
-            style={{ flex: 1 }}
-            onProgress={(e) => {
-              currentTime.set(e.currentTime);
-              duration.set(e.duration);
-            }}
-            onBuffer={(e) => buffering.set(e.isBuffering)}
-            onEnd={() => {
-              if (props.onNext) {
-                showToast("播放结束，自动连播下一条");
-                props.onNext();
-              }
-            }}
-            onError={(e) => showToast(`播放提示：${e.message}`)}
-          />
-        ) : (
-          <NativeVideoView
-            playerId={props.playerId}
-            platformLabel={props.platformLabel}
-            title={props.title}
-            streamUrl={props.streamUrl}
-            statusLabel={statusText()}
-            onTogglePlay={togglePlayGlobal}
-          />
-        )}
+        {() =>
+          isHttpStream() ? (
+            <Video
+              src={props.streamUrl}
+              paused={!isPlaying()}
+              muted={isMuted()}
+              volume={globalVolume()}
+              rate={globalRate()}
+              controls={false}
+              style={{ flex: 1 }}
+              onProgress={(e) => {
+                currentTime.set(e.currentTime);
+                duration.set(e.duration);
+              }}
+              onBuffer={(e) => buffering.set(e.isBuffering)}
+              onEnd={() => {
+                if (props.onNext) {
+                  showToast("播放结束，自动连播下一条");
+                  props.onNext();
+                }
+              }}
+              onError={(e) => showToast(`播放提示：${e.message}`)}
+            />
+          ) : (
+            <NativeVideoView
+              playerId={props.playerId}
+              platformLabel={props.platformLabel}
+              title={props.title}
+              streamUrl={props.streamUrl}
+              statusLabel={statusText()}
+              onTogglePlay={togglePlayGlobal}
+            />
+          )
+        }
 
         {danmakuEnabled() && props.danmaku && props.danmaku.length > 0 ? (
           <View
