@@ -91,6 +91,7 @@ export const theaterMode = signal<boolean>(false);
 export const stealthMode = signal<boolean>(false);
 export const shortcutsOpen = signal<boolean>(false);
 export const commandPaletteOpen = signal<boolean>(false);
+export const loginModalPlatform = signal<PlatformKey | null>(null);
 export const toastMessage = signal<string | null>(null);
 
 export const platforms = signal<PlatformDescriptor[]>(bridge.listPlatforms());

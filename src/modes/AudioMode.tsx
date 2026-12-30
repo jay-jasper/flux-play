@@ -1,8 +1,8 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type AudioAlbum, type AudioTrack } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
-import { miniAudio, recordWatchHistory, showToast, toggleFavoriteItem } from "../stores/appStore";
+import { loginModalPlatform, miniAudio, recordWatchHistory, showToast, toggleFavoriteItem } from "../stores/appStore";
 import { backgroundAudio } from "../utils/audioEngine";
 
 export function AudioMode() {
@@ -71,6 +71,11 @@ export function AudioMode() {
     showToast("后台迷你播放条已开启，切去读小说也不中断");
   };
 
+  const autoTimer = setTimeout(() => {
+    if (albums().length === 0) loadAlbums();
+  }, 150);
+  cleanup(() => clearTimeout(autoTimer));
+
   return (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
       <View style={{ gap: 4 }}>
@@ -96,6 +101,15 @@ export function AudioMode() {
             class="bg-input border-border text-foreground"
           />
         </View>
+        <Button
+          onPress={() => loginModalPlatform.set("ximalaya")}
+          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8 }}
+          class="bg-secondary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 12 }}>
+            扫码登录
+          </Text>
+        </Button>
         <Button
           onPress={startDemoMiniBar}
           style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
@@ -128,7 +142,8 @@ export function AudioMode() {
 
       <View style={{ flex: 1, flexDirection: "row", gap: 12 }}>
         <Scroll style={{ flex: 1 }}>
-          {activeAlbum() ? (
+          {() =>
+            activeAlbum() ? (
             <View style={{ gap: 8 }}>
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                 <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>

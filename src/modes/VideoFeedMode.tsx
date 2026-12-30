@@ -1,4 +1,4 @@
-import { effect, Image, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type CommentItem, type MediaItem, type PlatformKey } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
@@ -7,6 +7,7 @@ import { triggerLazyWebViewSigner } from "../components/WebViewSignerHost";
 import {
   drawerOpen,
   drawerTab,
+  loginModalPlatform,
   navSignalSeq,
   recordWatchHistory,
   showToast,
@@ -192,6 +193,14 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
     }
   };
 
+  // Auto-load real feed shortly after entering a platform (cancelled if unmounted quickly).
+  const autoTimer = setTimeout(() => {
+    if (items().length === 0 && (props.platform === "bilibili" || props.platform === "douyin")) {
+      loadFeed();
+    }
+  }, 150);
+  cleanup(() => clearTimeout(autoTimer));
+
   return (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
       {/* Header + View Switch */}
@@ -230,6 +239,20 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                 沉浸播放
               </Text>
             </Button>
+            {props.platform === "douyin" ||
+            props.platform === "bilibili" ||
+            props.platform === "tiktok" ||
+            props.platform === "youtube" ? (
+              <Button
+                onPress={() => loginModalPlatform.set(props.platform)}
+                style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+                class="bg-secondary"
+              >
+                <Text class="text-foreground" style={{ fontSize: 12 }}>
+                  扫码登录
+                </Text>
+              </Button>
+            ) : null}
             <Button
               onPress={loadFeed}
               style={{ paddingVertical: 6, paddingHorizontal: 14, borderRadius: 8 }}

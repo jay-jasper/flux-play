@@ -19,13 +19,26 @@ impl FanqieProvider {
 #[async_trait]
 impl ReaderProvider for FanqieProvider {
     async fn fetch_discover(&self, _category: Option<String>, page: u32) -> FluxResult<Vec<BookItem>> {
-        let offset = page.saturating_sub(1) * 12;
+        let offset = page.saturating_sub(1) * 16;
         let url = format!(
-            "https://fanqienovel.com/api/rank/volume/list?rank_list_type=3&offset={offset}&limit=12"
+            "https://fanqienovel.com/api/rank/recommend/list?limit=16&offset={offset}"
+        );
+        if let Ok(json) = self
+            .router
+            .get_json::<Value>(RoutePolicy::Direct, &url, &RequestOptions::default())
+            .await
+        {
+            let books = parse_fanqie_books(&json);
+            if !books.is_empty() {
+                return Ok(books);
+            }
+        }
+        let fallback_url = format!(
+            "https://fanqienovel.com/api/author/misc/top_book_list/v1/?limit=16&offset={offset}"
         );
         let json: Value = self
             .router
-            .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
+            .get_json(RoutePolicy::Direct, &fallback_url, &RequestOptions::default())
             .await?;
         Ok(parse_fanqie_books(&json))
     }
@@ -100,22 +113,45 @@ impl ReaderProvider for FanqieProvider {
 
 pub fn parse_fanqie_books(json: &Value) -> Vec<BookItem> {
     let arr = json
-        .pointer("/data/search_book_data_list")
+        .pointer("/data/list")
+        .or_else(|| json.pointer("/data/search_book_data_list"))
         .or_else(|| json.pointer("/data/book_list"))
+        .or_else(|| json.get("book_list"))
+        .or_else(|| json.pointer("/data/publication_list"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
     arr.iter()
         .filter_map(|b| {
+            let id = b
+                .get("bookId")
+                .or_else(|| b.get("book_id"))
+                .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))?;
+            let title = b
+                .get("bookName")
+                .or_else(|| b.get("book_name"))
+                .and_then(|v| v.as_str())?
+                .to_string();
             Some(BookItem {
-                id: b.get("book_id")?.as_str()?.to_string(),
-                title: b.get("book_name")?.as_str()?.to_string(),
+                id,
+                title,
                 author: b.get("author").and_then(|v| v.as_str()).unwrap_or("作者").to_string(),
-                cover_url: b.get("thumb_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                summary: b.get("book_abstract").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                cover_url: b
+                    .get("thumbUri")
+                    .or_else(|| b.get("thumb_url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                summary: b
+                    .get("abstract")
+                    .or_else(|| b.get("book_abstract"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 category: b.get("category").and_then(|v| v.as_str()).unwrap_or("小说").to_string(),
                 word_count: b
-                    .get("word_count")
+                    .get("wordCount")
+                    .or_else(|| b.get("word_count"))
                     .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
                     .unwrap_or(0),
                 status: "连载/完结".to_string(),

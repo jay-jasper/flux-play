@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type LiveRoom } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
@@ -136,6 +136,11 @@ export function LiveGridMode() {
     );
   };
 
+  const autoTimer = setTimeout(() => {
+    if (rooms().length === 0) loadRooms(activeSub());
+  }, 150);
+  cleanup(() => clearTimeout(autoTimer));
+
   return (
     <View style={{ flex: 1, padding: 16, gap: 10 }}>
       <View style={{ gap: 4 }}>
@@ -219,7 +224,8 @@ export function LiveGridMode() {
 
       <View style={{ flex: 1, flexDirection: "row", gap: 10, minWidth: 0 }}>
         <View style={{ flex: 1, minWidth: 0 }}>
-          {liveGridLayout() === "2x2" ? (
+          {() =>
+            liveGridLayout() === "2x2" ? (
             <View style={{ flex: 1, gap: 8 }}>
               <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
                 {renderCell(0)}

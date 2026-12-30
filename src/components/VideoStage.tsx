@@ -1,4 +1,4 @@
-import { signal, Text, Video, View } from "nsh";
+import { signal, Text, Video, View, type VideoRef } from "nsh";
 import { Button } from "nsh/base";
 import { NativeVideoView } from "fluxplay-native";
 import {
@@ -44,6 +44,15 @@ export function VideoStage(props: {
   const currentTime = signal<number>(0);
   const duration = signal<number>(0);
   const buffering = signal<boolean>(false);
+  let videoRef: VideoRef | null = null;
+
+  const seekBy = (deltaSecs: number) => {
+    const next = Math.max(0, currentTime() + deltaSecs);
+    currentTime.set(next);
+    try {
+      videoRef?.seek(next);
+    } catch {}
+  };
 
   const activeSubtitle = () => {
     if (!props.subtitles || props.subtitles.length === 0) return null;
@@ -74,6 +83,9 @@ export function VideoStage(props: {
         {() =>
           isHttpStream() ? (
             <Video
+              ref={(r) => {
+                videoRef = r;
+              }}
               src={props.streamUrl}
               paused={!isPlaying()}
               muted={isMuted()}
@@ -186,12 +198,32 @@ export function VideoStage(props: {
           ) : null}
 
           <Button
+            onPress={() => seekBy(-10)}
+            style={{ paddingVertical: 4, paddingHorizontal: 7, borderRadius: 7 }}
+            class="bg-secondary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 11 }}>
+              -10s
+            </Text>
+          </Button>
+
+          <Button
             onPress={togglePlayGlobal}
             style={{ paddingVertical: 4, paddingHorizontal: 10, borderRadius: 7 }}
             class="bg-primary"
           >
             <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
               {isPlaying() ? "暂停" : "播放"}
+            </Text>
+          </Button>
+
+          <Button
+            onPress={() => seekBy(10)}
+            style={{ paddingVertical: 4, paddingHorizontal: 7, borderRadius: 7 }}
+            class="bg-secondary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 11 }}>
+              +10s
             </Text>
           </Button>
 

@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type BookItem, type ChapterContent, type ChapterItem } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
@@ -79,6 +79,11 @@ export function ReaderMode() {
     showToast(next > 0 ? `自动阅读：${next} 字/分` : "自动阅读已暂停");
   };
 
+  const autoTimer = setTimeout(() => {
+    if (books().length === 0) loadBooks();
+  }, 150);
+  cleanup(() => clearTimeout(autoTimer));
+
   return (
     <View style={{ flex: 1, padding: 14, gap: 8 }}>
       <View style={{ gap: 2 }}>
@@ -143,7 +148,8 @@ export function ReaderMode() {
       </View>
 
       <Scroll style={{ flex: 1 }}>
-        {currentChapter() && activeBook() ? (
+        {() =>
+          currentChapter() && activeBook() ? (
           <View
             style={{
               padding: 20,

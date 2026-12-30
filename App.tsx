@@ -2,6 +2,7 @@ import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { CommandPalette } from "./src/components/CommandPalette";
+import { LoginModal } from "./src/components/LoginModal";
 import { MiniAudioBar } from "./src/components/MiniAudioBar";
 import { SettingsView } from "./src/components/SettingsView";
 import { ShortcutModal } from "./src/components/ShortcutModal";
@@ -119,6 +120,7 @@ function App() {
               {() => MiniAudioBar()}
             </View>
             {() => CommandPalette()}
+            {() => LoginModal()}
             {() => ShortcutModal()}
             {() => WebViewSignerHost()}
             {() => ToastBanner()}
