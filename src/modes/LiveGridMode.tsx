@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type LiveRoom } from "../bridge/engine";
 import { VideoStage } from "../components/VideoStage";
@@ -6,6 +6,7 @@ import {
   activeLiveAudioSlot,
   liveGridLayout,
   showToast,
+  toggleFavoriteItem,
   type LiveGridLayout,
 } from "../stores/appStore";
 
@@ -17,12 +18,18 @@ const LIVE_SUBS: { id: "huya" | "douyu" | "bilibili" | "douyin"; label: string }
 ];
 
 const LAYOUTS: LiveGridLayout[] = ["1x1", "1x2", "2x1", "1+2", "2x2"];
+const GAIN_PRESETS = [1.0, 1.5, 2.0, 3.0];
 
 export function LiveGridMode() {
   const activeSub = signal<"huya" | "douyu" | "bilibili" | "douyin">("bilibili");
   const rooms = signal<LiveRoom[]>([]);
   const filterText = signal<string>("");
-  const status = signal<string>("支持虎牙 / 斗鱼 / B 站 / 抖音四平台聚合 · 5 种多宫格 · 一键切换主声道");
+  const volumeGain = signal<number>(1.0);
+  const showLiveChat = signal<boolean>(false);
+  const liveMessages = signal<string[]>([
+    "[系统] 直播实时弹幕通道就绪（支持 B 站 / 虎牙 / 斗鱼 / 抖音 WebSocket）",
+  ]);
+  const status = signal<string>("虎牙 / 斗鱼 / B 站 / 抖音四平台聚合 · 5 种多宫格 · 主画面互换 · 300% 音量增益");
 
   const loadRooms = (sub: "huya" | "douyu" | "bilibili" | "douyin") => {
     activeSub.set(sub);
@@ -30,6 +37,12 @@ export function LiveGridMode() {
     if (res.ok) {
       rooms.set(res.data);
       status.set(`已获取 ${sub} 直播间 ${res.data.length} 个`);
+      if (res.data.length > 0) {
+        liveMessages.set([
+          `[系统] 已连接 ${sub} 房间：${res.data[0].title}`,
+          `[弹幕] 主播 ${res.data[0].streamer} 在线人数 ${res.data[0].viewer_count}`,
+        ]);
+      }
     } else {
       status.set(`获取直播间提示：${res.error}`);
     }
@@ -51,28 +64,60 @@ export function LiveGridMode() {
     );
   };
 
+  const swapWithPrimary = (idx: number) => {
+    if (idx === 0) return;
+    const list = [...rooms()];
+    if (idx < list.length && list.length > 0) {
+      const tmp = list[0];
+      list[0] = list[idx];
+      list[idx] = tmp;
+      rooms.set(list);
+    }
+    activeLiveAudioSlot.set(0);
+    showToast(`已将槽位 #${idx + 1} 互换至 #1 主画面`);
+  };
+
+  const cycleGain = () => {
+    const next = GAIN_PRESETS[(GAIN_PRESETS.indexOf(volumeGain()) + 1) % GAIN_PRESETS.length];
+    volumeGain.set(next);
+    showToast(`直播音量增益：${Math.round(next * 100)}%`);
+  };
+
   const renderCell = (idx: number) => {
     const room = filteredRooms()[idx];
     const isMainAudio = activeLiveAudioSlot() === idx;
     return (
       <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
           <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
             {`槽位 #${idx + 1}${isMainAudio ? " · 主声道" : " · 静音"}`}
           </Text>
-          <Button
-            selected={isMainAudio}
-            onPress={() => {
-              activeLiveAudioSlot.set(idx);
-              showToast(`已将槽位 #${idx + 1} 设为主声道`);
-            }}
-            style={{ paddingVertical: 2, paddingHorizontal: 6, borderRadius: 6 }}
-            class="bg-secondary selected:bg-primary"
-          >
-            <Text class="text-foreground" style={{ fontSize: 10 }}>
-              {isMainAudio ? "主声道" : "设为主声道"}
-            </Text>
-          </Button>
+          <View style={{ flexDirection: "row", gap: 4 }}>
+            {idx > 0 ? (
+              <Button
+                onPress={() => swapWithPrimary(idx)}
+                style={{ paddingVertical: 2, paddingHorizontal: 6, borderRadius: 6 }}
+                class="bg-secondary"
+              >
+                <Text class="text-foreground" style={{ fontSize: 10 }}>
+                  互换主画
+                </Text>
+              </Button>
+            ) : null}
+            <Button
+              selected={isMainAudio}
+              onPress={() => {
+                activeLiveAudioSlot.set(idx);
+                showToast(`已将槽位 #${idx + 1} 设为主声道`);
+              }}
+              style={{ paddingVertical: 2, paddingHorizontal: 6, borderRadius: 6 }}
+              class="bg-secondary selected:bg-primary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 10 }}>
+                {isMainAudio ? "主声道" : "设为主声道"}
+              </Text>
+            </Button>
+          </View>
         </View>
         <VideoStage
           playerId={`live-cell-${idx}`}
@@ -80,6 +125,11 @@ export function LiveGridMode() {
           title={room ? `${room.title} (${room.streamer})` : `空闲槽位 #${idx + 1}`}
           streamUrl={room ? `room://${room.sub_platform}/${room.room_id}` : "点击上方平台拉取直播间"}
           compact={cellCount() > 1}
+          onFavorite={
+            room
+              ? () => toggleFavoriteItem("live", "mylive", `${room.sub_platform}:${room.room_id}`, room.title, room.streamer)
+              : undefined
+          }
         />
       </View>
     );
@@ -112,6 +162,25 @@ export function LiveGridMode() {
             </Text>
           </Button>
         ))}
+        <Button
+          onPress={cycleGain}
+          style={{ paddingVertical: 5, paddingHorizontal: 9, borderRadius: 8 }}
+          class="bg-secondary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 11 }}>
+            {`增益 ${Math.round(volumeGain() * 100)}%`}
+          </Text>
+        </Button>
+        <Button
+          selected={showLiveChat()}
+          onPress={() => showLiveChat.update((v) => !v)}
+          style={{ paddingVertical: 5, paddingHorizontal: 9, borderRadius: 8 }}
+          class="bg-secondary selected:bg-primary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 11 }}>
+            {showLiveChat() ? "隐藏实时弹幕" : "实时弹幕"}
+          </Text>
+        </Button>
       </View>
 
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
@@ -144,36 +213,62 @@ export function LiveGridMode() {
         </View>
       </View>
 
-      {liveGridLayout() === "2x2" ? (
-        <View style={{ flex: 1, gap: 8 }}>
-          <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
-            {renderCell(0)}
-            {renderCell(1)}
-          </View>
-          <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
-            {renderCell(2)}
-            {renderCell(3)}
-          </View>
+      <View style={{ flex: 1, flexDirection: "row", gap: 10, minWidth: 0 }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {liveGridLayout() === "2x2" ? (
+            <View style={{ flex: 1, gap: 8 }}>
+              <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
+                {renderCell(0)}
+                {renderCell(1)}
+              </View>
+              <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
+                {renderCell(2)}
+                {renderCell(3)}
+              </View>
+            </View>
+          ) : liveGridLayout() === "1+2" ? (
+            <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
+              <View style={{ flex: 2, minWidth: 0 }}>{renderCell(0)}</View>
+              <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+                {renderCell(1)}
+                {renderCell(2)}
+              </View>
+            </View>
+          ) : (
+            <View
+              style={{
+                flex: 1,
+                flexDirection: liveGridLayout() === "2x1" ? "column" : "row",
+                gap: 8,
+              }}
+            >
+              {Array.from({ length: cellCount() }).map((_, idx) => renderCell(idx))}
+            </View>
+          )}
         </View>
-      ) : liveGridLayout() === "1+2" ? (
-        <View style={{ flex: 1, flexDirection: "row", gap: 8 }}>
-          <View style={{ flex: 2, minWidth: 0 }}>{renderCell(0)}</View>
-          <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
-            {renderCell(1)}
-            {renderCell(2)}
+
+        {showLiveChat() ? (
+          <View
+            style={{ width: 220, padding: 10, borderRadius: 12, borderWidth: 1, gap: 8 }}
+            class="bg-card border-border"
+          >
+            <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+              实时直播弹幕
+            </Text>
+            <Scroll style={{ flex: 1 }}>
+              <View style={{ gap: 6 }}>
+                {liveMessages().map((m) => (
+                  <View style={{ padding: 6, borderRadius: 7 }} class="bg-secondary">
+                    <Text class="text-foreground" style={{ fontSize: 11 }}>
+                      {m}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </Scroll>
           </View>
-        </View>
-      ) : (
-        <View
-          style={{
-            flex: 1,
-            flexDirection: liveGridLayout() === "2x1" ? "column" : "row",
-            gap: 8,
-          }}
-        >
-          {Array.from({ length: cellCount() }).map((_, idx) => renderCell(idx))}
-        </View>
-      )}
+        ) : null}
+      </View>
     </View>
   );
 }

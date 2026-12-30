@@ -1,7 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { bridge, type BookItem } from "../bridge/engine";
-import { showToast } from "../stores/appStore";
+import { bridge, type BookItem, type ChapterContent, type ChapterItem } from "../bridge/engine";
+import { recordWatchHistory, showToast, toggleFavoriteItem } from "../stores/appStore";
 
 type PaperTheme = "dark" | "porcelain" | "parchment";
 
@@ -19,19 +19,48 @@ const PAPER_FG: Record<PaperTheme, string> = {
 
 export function ReaderMode() {
   const books = signal<BookItem[]>([]);
+  const activeBook = signal<BookItem | null>(null);
+  const chapters = signal<ChapterItem[]>([]);
+  const currentChapter = signal<ChapterContent | null>(null);
   const searchQuery = signal<string>("");
   const fontSize = signal<number>(17);
   const paper = signal<PaperTheme>("parchment");
   const autoScrollWpm = signal<number>(0);
-  const status = signal<string>("番茄小说免登录免费章节直读 · 支持护眼纸张、自动阅读与伴读听书");
+  const status = signal<string>("番茄小说免登录免费章节直读 · 书城 → 目录 → 全屏正文 → 书架续读");
 
   const loadBooks = () => {
-    const res = bridge.readerDiscover();
+    const q = searchQuery().trim();
+    const res = q ? bridge.readerSearch(q) : bridge.readerDiscover();
     if (res.ok) {
       books.set(res.data);
-      status.set(`已加载 ${res.data.length} 本免费书单`);
+      activeBook.set(null);
+      currentChapter.set(null);
+      status.set(q ? `搜索「${q}」找到 ${res.data.length} 本书` : `已加载 ${res.data.length} 本免费书单`);
     } else {
       status.set(`书城提示：${res.error}`);
+    }
+  };
+
+  const openBook = (book: BookItem) => {
+    activeBook.set(book);
+    currentChapter.set(null);
+    const res = bridge.readerChapters(book.id);
+    if (res.ok) {
+      chapters.set(res.data);
+      status.set(`《${book.title}》共 ${res.data.length} 章`);
+    } else {
+      status.set(`目录拉取提示：${res.error}`);
+    }
+  };
+
+  const openChapter = (book: BookItem, chapterId: string) => {
+    const res = bridge.readerChapter(book.id, chapterId);
+    if (res.ok) {
+      currentChapter.set(res.data);
+      recordWatchHistory("fanqie", book.id, `${book.title} · ${res.data.title}`, chapterId);
+      status.set(`正在阅读：${res.data.title}`);
+    } else {
+      status.set(`正文拉取提示：${res.error}`);
     }
   };
 
@@ -60,12 +89,13 @@ export function ReaderMode() {
         </Text>
       </View>
 
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <View style={{ flex: 1, minWidth: 180 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+        <View style={{ flex: 1, minWidth: 160 }}>
           <Input
             value={searchQuery()}
-            placeholder="搜索书名或作者..."
+            placeholder="搜索书名或作者（回车搜索）..."
             onChange={(e) => searchQuery.set(e.value)}
+            onSubmit={() => loadBooks()}
             style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, fontSize: 12 }}
             class="bg-input border-border text-foreground"
           />
@@ -109,38 +139,142 @@ export function ReaderMode() {
       </View>
 
       <Scroll style={{ flex: 1 }}>
-        <View style={{ gap: 10 }}>
-          {books().length === 0 ? (
-            <View
-              style={{
-                padding: 20,
-                borderRadius: 14,
-                borderWidth: 1,
-                gap: 10,
-                backgroundColor: PAPER_BG[paper()],
-              }}
-              class="border-border"
-            >
-              <Text style={{ fontSize: fontSize(), color: PAPER_FG[paper()], lineHeight: fontSize() * 1.7 }}>
-                阅读器已就绪：点击「刷新书城」即可浏览免费章节；支持在羊皮纸 / 瓷白 / 夜间三种纸张间自由切换，且在切换喜马拉雅后台听书时可边听边读。
+        {currentChapter() && activeBook() ? (
+          <View
+            style={{
+              padding: 20,
+              borderRadius: 14,
+              borderWidth: 1,
+              gap: 12,
+              backgroundColor: PAPER_BG[paper()],
+            }}
+            class="border-border"
+          >
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Text style={{ fontSize: fontSize() + 2, fontWeight: "700", color: PAPER_FG[paper()] }}>
+                {currentChapter()!.title}
               </Text>
+              <Button
+                onPress={() => currentChapter.set(null)}
+                style={{ paddingVertical: 4, paddingHorizontal: 10, borderRadius: 7 }}
+                class="bg-secondary"
+              >
+                <Text class="text-foreground" style={{ fontSize: 11 }}>
+                  返回目录
+                </Text>
+              </Button>
             </View>
-          ) : (
-            books().map((b) => (
-              <View style={{ padding: 14, borderRadius: 12, borderWidth: 1, gap: 4 }} class="bg-card border-border">
-                <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "600" }}>
-                  {b.title}
+            {currentChapter()!.paragraphs.map((p) => (
+              <Text style={{ fontSize: fontSize(), color: PAPER_FG[paper()], lineHeight: fontSize() * 1.75 }}>
+                {p}
+              </Text>
+            ))}
+            <View style={{ flexDirection: "row", gap: 8, paddingTop: 8 }}>
+              {currentChapter()!.prev_chapter_id ? (
+                <Button
+                  onPress={() => openChapter(activeBook()!, currentChapter()!.prev_chapter_id!)}
+                  style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+                  class="bg-secondary"
+                >
+                  <Text class="text-foreground" style={{ fontSize: 12 }}>
+                    上一章
+                  </Text>
+                </Button>
+              ) : null}
+              {currentChapter()!.next_chapter_id ? (
+                <Button
+                  onPress={() => openChapter(activeBook()!, currentChapter()!.next_chapter_id!)}
+                  style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+                  class="bg-primary"
+                >
+                  <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
+                    下一章
+                  </Text>
+                </Button>
+              ) : null}
+            </View>
+          </View>
+        ) : activeBook() ? (
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
+                {`《${activeBook()!.title}》章节目录`}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Button
+                  onPress={() =>
+                    toggleFavoriteItem("book", "fanqie", activeBook()!.id, activeBook()!.title, activeBook()!.author)
+                  }
+                  style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                  class="bg-secondary"
+                >
+                  <Text class="text-foreground" style={{ fontSize: 11 }}>
+                    加入书架
+                  </Text>
+                </Button>
+                <Button
+                  onPress={() => activeBook.set(null)}
+                  style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                  class="bg-secondary"
+                >
+                  <Text class="text-foreground" style={{ fontSize: 11 }}>
+                    返回书城
+                  </Text>
+                </Button>
+              </View>
+            </View>
+            {chapters().map((ch) => (
+              <Button
+                onPress={() => openChapter(activeBook()!, ch.id)}
+                style={{ padding: 10, borderRadius: 8, alignItems: "flex-start" }}
+                class="bg-card"
+              >
+                <Text class="text-foreground" style={{ fontSize: 13 }}>
+                  {`${ch.index}. ${ch.title}`}
                 </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                  {`${b.author} · ${b.category}`}
-                </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                  {b.summary}
+              </Button>
+            ))}
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {books().length === 0 ? (
+              <View
+                style={{
+                  padding: 20,
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  gap: 10,
+                  backgroundColor: PAPER_BG[paper()],
+                }}
+                class="border-border"
+              >
+                <Text style={{ fontSize: fontSize(), color: PAPER_FG[paper()], lineHeight: fontSize() * 1.7 }}>
+                  阅读器已就绪：点击「刷新书城」或输入书名回车搜索，支持进入完整章节目录、上下章翻页、加入本机书架，且切去听喜马拉雅时可边听边读。
                 </Text>
               </View>
-            ))
-          )}
-        </View>
+            ) : (
+              books().map((b) => (
+                <Button
+                  onPress={() => openBook(b)}
+                  style={{ padding: 14, borderRadius: 12, borderWidth: 1, alignItems: "flex-start", gap: 4 }}
+                  class="bg-card border-border"
+                >
+                  <View style={{ gap: 3 }}>
+                    <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "600" }}>
+                      {b.title}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                      {`${b.author} · ${b.category}`}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                      {b.summary}
+                    </Text>
+                  </View>
+                </Button>
+              ))
+            )}
+          </View>
+        )}
       </Scroll>
     </View>
   );
