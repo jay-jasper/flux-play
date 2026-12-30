@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { LayoutAnimation, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { AppIcon, PLATFORM_ICONS, UI_ICONS } from "./AppIcons";
 import {
@@ -14,6 +14,36 @@ import {
 } from "../stores/appStore";
 
 const trafficHover = signal<boolean>(false);
+let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+function setTrafficVisible(next: boolean) {
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+  if (next) {
+    if (!trafficHover()) {
+      try {
+        LayoutAnimation.configureNext(
+          LayoutAnimation.create(220, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity),
+        );
+      } catch {}
+      trafficHover.set(true);
+    }
+  } else {
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (trafficHover()) {
+        try {
+          LayoutAnimation.configureNext(
+            LayoutAnimation.create(240, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity),
+          );
+        } catch {}
+        trafficHover.set(false);
+      }
+    }, 180);
+  }
+}
 
 export function Sidebar() {
   if (theaterMode()) {
@@ -32,75 +62,97 @@ export function Sidebar() {
       }}
       class="bg-card border-border"
     >
-      {/* Frameless hover zone: shows macOS traffic lights on hover and shifts sidebar content down/up */}
+      {/* Smooth spring/easeInEaseOut hover zone: reveals traffic lights and glides sidebar content down/up */}
       <View
         desktop={{ windowDrag: true }}
-        onMouseEnter={() => trafficHover.set(true)}
-        onMouseLeave={() => trafficHover.set(false)}
+        onMouseEnter={() => setTrafficVisible(true)}
+        onMouseLeave={() => setTrafficVisible(false)}
       >
         {() =>
           trafficHover() ? (
             <View
               desktop={{ windowDrag: true }}
               style={{
-                height: 34,
+                height: 32,
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 7,
+                gap: 8,
                 paddingHorizontal: 4,
+                opacity: 1,
               }}
             >
               <View
                 desktop={{ windowControl: "close", windowDrag: false }}
-                style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: "#FF5F57" }}
+                style={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 6,
+                  backgroundColor: "#FF5F57",
+                  borderWidth: 0.5,
+                  borderColor: "#E0443E",
+                }}
               />
               <View
                 desktop={{ windowControl: "minimize", windowDrag: false }}
-                style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: "#FEBC2E" }}
+                style={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 6,
+                  backgroundColor: "#FEBC2E",
+                  borderWidth: 0.5,
+                  borderColor: "#DEA123",
+                }}
               />
               <View
                 desktop={{ windowControl: "maximize", windowDrag: false }}
-                style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: "#28C840" }}
+                style={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 6,
+                  backgroundColor: "#28C840",
+                  borderWidth: 0.5,
+                  borderColor: "#1AAB29",
+                }}
               />
             </View>
           ) : (
-            <View desktop={{ windowDrag: true }} style={{ height: 12 }} />
+            <View desktop={{ windowDrag: true }} style={{ height: 8 }} />
           )
         }
-      </View>
 
-      <View
-        desktop={{ windowDrag: true }}
-        style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 2 }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <AppIcon src={UI_ICONS.brand} size={28} />
-          <View style={{ gap: 1 }}>
-            <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
-              FluxPlay
-            </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-              NSH 0.11 · Rust 硬解
-            </Text>
-          </View>
-        </View>
-        <Button
-          onPress={toggleTheme}
-          style={{
-            paddingVertical: 4,
-            paddingHorizontal: 7,
-            borderRadius: 8,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-          }}
-          class="bg-secondary"
+        <View
+          desktop={{ windowDrag: true }}
+          style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 4 }}
         >
-          <AppIcon src={themeMode() === "dark" ? UI_ICONS.themeLight : UI_ICONS.themeDark} size={13} />
-          <Text class="text-foreground" style={{ fontSize: 11 }}>
-            {themeMode() === "dark" ? "瓷白" : "黑洞"}
-          </Text>
-        </Button>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <AppIcon src={UI_ICONS.brand} size={28} />
+            <View style={{ gap: 1 }}>
+              <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
+                FluxPlay
+              </Text>
+              <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
+                NSH 0.11 · Rust 硬解
+              </Text>
+            </View>
+          </View>
+          <Button
+            onPress={toggleTheme}
+            style={{
+              paddingVertical: 4,
+              paddingHorizontal: 7,
+              borderRadius: 8,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+            }}
+            class="bg-secondary"
+          >
+            <AppIcon src={themeMode() === "dark" ? UI_ICONS.themeLight : UI_ICONS.themeDark} size={13} />
+            <Text class="text-foreground" style={{ fontSize: 11 }}>
+              {themeMode() === "dark" ? "瓷白" : "黑洞"}
+            </Text>
+          </Button>
+        </View>
       </View>
 
       <Scroll style={{ flex: 1 }}>
