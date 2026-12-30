@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Image, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type AudioAlbum, type AudioTrack } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
@@ -199,10 +199,20 @@ export function AudioMode() {
                 albums().map((a) => (
                   <Button
                     onPress={() => openAlbum(a)}
-                    style={{ padding: 14, borderRadius: 10, alignItems: "flex-start" }}
-                    class="bg-card"
+                    style={{
+                      padding: 12,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                    }}
+                    class="bg-card border-border"
                   >
-                    <View style={{ gap: 2 }}>
+                    {a.cover_url ? (
+                      <Image src={a.cover_url} style={{ width: 52, height: 52, borderRadius: 8 }} />
+                    ) : null}
+                    <View style={{ flex: 1, gap: 2 }}>
                       <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "600" }}>
                         {a.title}
                       </Text>

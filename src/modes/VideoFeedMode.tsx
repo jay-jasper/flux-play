@@ -91,6 +91,7 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
   const episodes = signal<{ id: string; index: number; title: string }[]>([]);
   const comments = signal<CommentItem[]>([]);
   const commentCursor = signal<string>("");
+  const liveDanmaku = signal<string[]>(PLATFORM_META[props.platform].sampleDanmaku);
 
   const meta = () => PLATFORM_META[props.platform];
 
@@ -134,6 +135,12 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
       const epRes = bridge.listEpisodes(props.platform, item.id);
       if (epRes.ok) {
         episodes.set(epRes.data);
+        if (props.platform === "bilibili" && epRes.data.length > 0) {
+          const dmRes = bridge.fetchDanmaku("bilibili", epRes.data[0].id);
+          if (dmRes.ok && dmRes.data.length > 0) {
+            liveDanmaku.set(dmRes.data.slice(0, 30).map((d) => d.text));
+          }
+        }
       }
     }
   };
@@ -478,7 +485,7 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                 platformLabel={meta().name}
                 title={currentTitle()}
                 streamUrl={currentStreamUrl()}
-                danmaku={meta().sampleDanmaku}
+                danmaku={liveDanmaku()}
                 onPrev={() => playAt(activeIndex() - 1)}
                 onNext={() => playAt(activeIndex() + 1)}
                 onFavorite={() => {

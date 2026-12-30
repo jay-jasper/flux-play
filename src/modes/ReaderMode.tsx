@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Image, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type BookItem, type ChapterContent, type ChapterItem } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
@@ -266,10 +266,20 @@ export function ReaderMode() {
               books().map((b) => (
                 <Button
                   onPress={() => openBook(b)}
-                  style={{ padding: 14, borderRadius: 12, borderWidth: 1, alignItems: "flex-start", gap: 4 }}
+                  style={{
+                    padding: 12,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                  }}
                   class="bg-card border-border"
                 >
-                  <View style={{ gap: 3 }}>
+                  {b.cover_url ? (
+                    <Image src={b.cover_url} style={{ width: 54, height: 74, borderRadius: 6 }} />
+                  ) : null}
+                  <View style={{ flex: 1, gap: 3 }}>
                     <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "600" }}>
                       {b.title}
                     </Text>

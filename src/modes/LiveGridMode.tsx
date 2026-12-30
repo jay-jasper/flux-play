@@ -1,10 +1,11 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { bridge, type LiveRoom } from "../bridge/engine";
 import { AppIcon, PLATFORM_ICONS } from "../components/AppIcons";
 import { VideoStage } from "../components/VideoStage";
 import {
   activeLiveAudioSlot,
+  activeLiveSub,
   liveGridLayout,
   showToast,
   toggleFavoriteItem,
@@ -22,8 +23,9 @@ const LAYOUTS: LiveGridLayout[] = ["1x1", "1x2", "2x1", "1+2", "2x2"];
 const GAIN_PRESETS = [1.0, 1.5, 2.0, 3.0];
 
 export function LiveGridMode() {
-  const activeSub = signal<"huya" | "douyu" | "bilibili" | "douyin">("douyu");
+  const activeSub = activeLiveSub;
   const rooms = signal<LiveRoom[]>([]);
+  const resolvedUrls = signal<Record<string, string>>({});
   const filterText = signal<string>("");
   const volumeGain = signal<number>(1.0);
   const showLiveChat = signal<boolean>(false);
@@ -39,15 +41,32 @@ export function LiveGridMode() {
       rooms.set(res.data);
       status.set(`已获取 ${sub} 直播间 ${res.data.length} 个`);
       if (res.data.length > 0) {
+        const first = res.data[0];
         liveMessages.set([
-          `[系统] 已连接 ${sub} 房间：${res.data[0].title}`,
-          `[弹幕] 主播 ${res.data[0].streamer} 在线人数 ${res.data[0].viewer_count}`,
+          `[系统] 已连接 ${sub} 房间：${first.title}`,
+          `[弹幕] 主播 ${first.streamer} 在线人数 ${first.viewer_count}`,
         ]);
+        const streamRes = bridge.resolveLiveStream(first.sub_platform, first.room_id);
+        if (streamRes.ok) {
+          resolvedUrls.update((m) => ({
+            ...m,
+            [`${first.sub_platform}:${first.room_id}`]: streamRes.data.local_url,
+          }));
+        }
       }
     } else {
       status.set(`获取直播间提示：${res.error}`);
     }
   };
+
+  let lastSub = activeSub();
+  effect(() => {
+    const cur = activeSub();
+    if (cur !== lastSub) {
+      lastSub = cur;
+      loadRooms(cur);
+    }
+  });
 
   const cellCount = () => {
     const layout = liveGridLayout();
@@ -124,7 +143,12 @@ export function LiveGridMode() {
           playerId={`live-cell-${idx}`}
           platformLabel={`直播窗口 #${idx + 1} · ${activeSub()}`}
           title={room ? `${room.title} (${room.streamer})` : `空闲槽位 #${idx + 1}`}
-          streamUrl={room ? `room://${room.sub_platform}/${room.room_id}` : "点击上方平台拉取直播间"}
+          streamUrl={
+            room
+              ? resolvedUrls()[`${room.sub_platform}:${room.room_id}`] ??
+                `room://${room.sub_platform}/${room.room_id}`
+              : "点击上方平台拉取直播间"
+          }
           compact={cellCount() > 1}
           onFavorite={
             room

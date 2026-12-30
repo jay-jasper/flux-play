@@ -14,6 +14,7 @@ import {
   isPlaying,
   liveGridLayout,
   pipWindow,
+  platformSwitcherOpen,
   RATE_PRESETS,
   SCALE_PRESETS,
   selectMode,
@@ -93,6 +94,14 @@ export function registerNativeMenus() {
       {
         label: "平台",
         submenu: [
+          {
+            label: "切换平台启动器…",
+            shortcut: "mod+p",
+            symbol: "square.grid.3x3",
+            icon: UI_ICONS.brand,
+            onSelect: () => platformSwitcherOpen.update((v) => !v),
+          },
+          { type: "separator" },
           {
             label: "抖音",
             checked: mode === "douyin",

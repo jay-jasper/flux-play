@@ -135,6 +135,7 @@ export interface BookItem {
   id: string;
   title: string;
   author: string;
+  cover_url?: string;
   summary: string;
   category: string;
   word_count: number;
@@ -161,6 +162,7 @@ export interface AudioAlbum {
   id: string;
   title: string;
   author: string;
+  cover_url?: string;
   summary: string;
   track_count: number;
 }

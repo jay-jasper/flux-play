@@ -4,6 +4,7 @@ import { Window } from "nsh/desktop";
 import { CommandPalette } from "./src/components/CommandPalette";
 import { LoginModal } from "./src/components/LoginModal";
 import { MiniAudioBar } from "./src/components/MiniAudioBar";
+import { PlatformSwitcher } from "./src/components/PlatformSwitcher";
 import { SettingsView } from "./src/components/SettingsView";
 import { ShortcutModal } from "./src/components/ShortcutModal";
 import { Sidebar } from "./src/components/Sidebar";
@@ -119,6 +120,7 @@ function App() {
               </View>
               {() => MiniAudioBar()}
             </View>
+            {() => PlatformSwitcher()}
             {() => CommandPalette()}
             {() => LoginModal()}
             {() => ShortcutModal()}

@@ -3,6 +3,8 @@ import { Button } from "nsh/base";
 import { shortcutsOpen } from "../stores/appStore";
 
 const SHORTCUT_ROWS = [
+  { key: "⌘P", desc: "呼出 / 关闭十平台悬浮启动器" },
+  { key: "⌘K", desc: "打开全局快捷命令面板" },
   { key: "⌘1 – ⌘6", desc: "切换六大分组（同组再按切换子模式）" },
   { key: "Space", desc: "播放 / 暂停" },
   { key: "↑ / ↓", desc: "上一条 / 下一条视频" },

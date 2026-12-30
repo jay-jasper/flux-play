@@ -91,8 +91,11 @@ export const theaterMode = signal<boolean>(false);
 export const stealthMode = signal<boolean>(false);
 export const shortcutsOpen = signal<boolean>(false);
 export const commandPaletteOpen = signal<boolean>(false);
+export const platformSwitcherOpen = signal<boolean>(false);
 export const loginModalPlatform = signal<PlatformKey | null>(null);
 export const toastMessage = signal<string | null>(null);
+export const activeSubSection = signal<string>("home");
+export const activeLiveSub = signal<"douyu" | "huya" | "bilibili" | "douyin">("douyu");
 
 export const platforms = signal<PlatformDescriptor[]>(bridge.listPlatforms());
 export const plugins = signal<PluginState[]>(bridge.listPlugins());
@@ -152,6 +155,8 @@ export function showToast(msg: string) {
 
 export function selectMode(mode: ModeKey) {
   activeMode.set(mode);
+  activeSubSection.set("home");
+  platformSwitcherOpen.set(false);
 }
 
 export function activateGroup(groupIndex: number) {
