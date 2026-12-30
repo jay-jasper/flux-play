@@ -14,6 +14,9 @@ export function SettingsView() {
   const proxyInput = signal<string>(overseasProxy());
   const douyinCookie = signal<string>("");
   const biliCookie = signal<string>("");
+  const biliQrUrl = signal<string>("");
+  const biliQrKey = signal<string>("");
+  const biliQrStatus = signal<string>("");
 
   const copyDiagnostics = () => {
     const text = JSON.stringify(diag, null, 2);
@@ -143,6 +146,53 @@ export function SettingsView() {
               </Text>
             </Button>
           </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <Button
+              onPress={() => {
+                const res = bridge.bilibiliQrGenerate();
+                if (res.ok) {
+                  biliQrUrl.set(res.data.url);
+                  biliQrKey.set(res.data.qrcode_key);
+                  biliQrStatus.set("请用 B 站 App 扫描下方登录链接，然后点击「检查扫码状态」");
+                } else {
+                  biliQrStatus.set(`生成扫码失败：${res.error}`);
+                }
+              }}
+              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+              class="bg-secondary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 12 }}>
+                B 站扫码登录
+              </Text>
+            </Button>
+            {biliQrKey() ? (
+              <Button
+                onPress={() => {
+                  const res = bridge.bilibiliQrPoll(biliQrKey());
+                  if (res.ok) {
+                    biliQrStatus.set(
+                      res.data.logged_in
+                        ? "登录成功！SESSDATA 已自动安全保存至本机"
+                        : `状态：${res.data.message}`,
+                    );
+                  } else {
+                    biliQrStatus.set(`轮询失败：${res.error}`);
+                  }
+                }}
+                style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+                class="bg-primary"
+              >
+                <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
+                  检查扫码状态
+                </Text>
+              </Button>
+            ) : null}
+          </View>
+          {biliQrStatus() ? (
+            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+              {`${biliQrStatus()}${biliQrUrl() ? `\n${biliQrUrl()}` : ""}`}
+            </Text>
+          ) : null}
         </View>
 
         <View style={{ padding: 14, borderRadius: 12, gap: 6, borderWidth: 1 }} class="bg-card border-border">

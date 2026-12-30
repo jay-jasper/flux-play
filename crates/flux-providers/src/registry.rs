@@ -19,6 +19,7 @@ use crate::youtube::YouTubeProvider;
 /// Unified registry holding all 10 built-in FluxPlay platforms.
 pub struct ProviderRegistry {
     media: HashMap<PlatformId, Arc<dyn MediaProvider>>,
+    bilibili: Arc<BilibiliProvider>,
     live: Arc<MyLiveAggregator>,
     reader: Arc<FanqieProvider>,
     audio: Arc<XimalayaProvider>,
@@ -40,10 +41,8 @@ impl ProviderRegistry {
             PlatformId::Hongguo,
             Arc::new(HongguoProvider::new(router.clone(), auth.clone())),
         );
-        media.insert(
-            PlatformId::Bilibili,
-            Arc::new(BilibiliProvider::new(router.clone(), auth)),
-        );
+        let bilibili = Arc::new(BilibiliProvider::new(router.clone(), auth));
+        media.insert(PlatformId::Bilibili, bilibili.clone());
         media.insert(
             PlatformId::YouTube,
             Arc::new(YouTubeProvider::new(router.clone())),
@@ -62,11 +61,16 @@ impl ProviderRegistry {
 
         Self {
             media,
+            bilibili,
             live,
             reader,
             audio,
             mytv,
         }
+    }
+
+    pub fn bilibili(&self) -> Arc<BilibiliProvider> {
+        self.bilibili.clone()
     }
 
     pub fn media(&self, id: PlatformId) -> Option<Arc<dyn MediaProvider>> {

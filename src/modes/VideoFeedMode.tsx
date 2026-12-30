@@ -310,11 +310,48 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
           </View>
           <Button
             onPress={importTvBoxSub}
-            style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 9 }}
+            style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9 }}
             class="bg-primary"
           >
             <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
-              导入订阅
+              导入 JSON
+            </Text>
+          </Button>
+          <Button
+            onPress={() => {
+              const url = subUrl().trim();
+              if (!url) return showToast("请先输入 M3U 直播源地址");
+              const res = bridge.mytvLoadM3u(url);
+              if (res.ok) {
+                statusMsg.set(`已导入 M3U 频道：共 ${res.data.channel_count} 个`);
+                loadFeed();
+              } else {
+                statusMsg.set(`M3U 导入失败：${res.error}`);
+              }
+            }}
+            style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9 }}
+            class="bg-secondary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 12 }}>
+              导入 M3U
+            </Text>
+          </Button>
+          <Button
+            onPress={() => {
+              const url = subUrl().trim();
+              if (!url) return showToast("请先输入 OpenList / WebDAV 地址");
+              const res = bridge.mytvListWebdav(url);
+              if (res.ok) {
+                statusMsg.set(`WebDAV 目录读取成功：共 ${res.data.length} 项`);
+              } else {
+                statusMsg.set(`WebDAV 读取失败：${res.error}`);
+              }
+            }}
+            style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9 }}
+            class="bg-secondary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 12 }}>
+              浏览 WebDAV
             </Text>
           </Button>
         </View>

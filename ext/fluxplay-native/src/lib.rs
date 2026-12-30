@@ -577,6 +577,38 @@ impl FluxEngine {
         }
     }
 
+    /// Loads a user-provided M3U IPTV playlist URL into MyTV.
+    pub fn mytv_load_m3u(&self, url: String) -> String {
+        match self.rt.block_on(self.providers.mytv().load_m3u(&url)) {
+            Ok(count) => to_json_ok(serde_json::json!({ "channel_count": count })),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Lists files and subdirectories from a WebDAV / OpenList endpoint.
+    pub fn mytv_list_webdav(&self, dir_url: String) -> String {
+        match self.rt.block_on(self.providers.mytv().list_webdav_dir(&dir_url)) {
+            Ok(entries) => to_json_ok(entries),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Generates a Bilibili QR login session (`url` + `qrcode_key`).
+    pub fn bilibili_qr_generate(&self) -> String {
+        match self.rt.block_on(self.providers.bilibili().generate_qr_login()) {
+            Ok(qr) => to_json_ok(qr),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Polls a Bilibili QR login session and persists the returned Cookie on success.
+    pub fn bilibili_qr_poll(&self, qrcode_key: String) -> String {
+        match self.rt.block_on(self.providers.bilibili().poll_qr_login(&qrcode_key)) {
+            Ok(res) => to_json_ok(res),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
     /// Lists all registered plugins in the plugin market (Dongpian, Xiaohongshu, Zhihu, etc.).
     pub fn list_plugins(&self) -> String {
         to_json_ok(self.plugins.list_plugins())

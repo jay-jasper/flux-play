@@ -408,6 +408,24 @@ export const bridge = {
     );
   },
 
+  mytvLoadM3u(url: string) {
+    return unwrap<{ channel_count: number }>(rustEngine.mytvLoadM3u(url));
+  },
+
+  mytvListWebdav(dirUrl: string) {
+    return unwrap<{ name: string; href: string; is_dir: boolean }[]>(rustEngine.mytvListWebdav(dirUrl));
+  },
+
+  bilibiliQrGenerate() {
+    return unwrap<{ url: string; qrcode_key: string }>(rustEngine.bilibiliQrGenerate());
+  },
+
+  bilibiliQrPoll(qrcodeKey: string) {
+    return unwrap<{ code: number; message: string; logged_in: boolean }>(
+      rustEngine.bilibiliQrPoll(qrcodeKey),
+    );
+  },
+
   listPlugins(): PluginState[] {
     const r = unwrap<PluginState[]>(rustEngine.listPlugins());
     return r.ok ? r.data : [];

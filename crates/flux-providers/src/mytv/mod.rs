@@ -23,6 +23,13 @@ pub struct M3uChannel {
     pub url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebDavEntry {
+    pub name: String,
+    pub href: String,
+    pub is_dir: bool,
+}
+
 /// MyTV / TVBox provider: user-supplied TVBox subscriptions, M3U playlists, and OpenList/WebDAV sources.
 /// Ships with zero built-in copyrighted media sources.
 pub struct MyTvProvider {
@@ -68,6 +75,23 @@ impl MyTvProvider {
 
     pub fn list_sites(&self) -> Vec<TvBoxSite> {
         self.sites.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub async fn list_webdav_dir(&self, dir_url: &str) -> FluxResult<Vec<WebDavEntry>> {
+        let mut headers = HashMap::new();
+        headers.insert("Depth".to_string(), "1".to_string());
+        let text = self
+            .router
+            .get_text(
+                RoutePolicy::Direct,
+                dir_url,
+                &RequestOptions {
+                    headers,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(parse_webdav_propfind_xml(&text))
     }
 }
 
@@ -257,12 +281,36 @@ fn extract_m3u_attr(line: &str, key: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+pub fn parse_webdav_propfind_xml(xml: &str) -> Vec<WebDavEntry> {
+    let mut entries = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<D:href>").or_else(|| rest.find("<d:href>")).or_else(|| rest.find("<href>")) {
+        let after = &rest[start..];
+        let Some(gt) = after.find('>') else { break };
+        let body = &after[gt + 1..];
+        let Some(end) = body.find("</") else { break };
+        let href = body[..end].trim().to_string();
+        let is_dir = href.ends_with('/');
+        let name = href
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(&href)
+            .to_string();
+        if !name.is_empty() {
+            entries.push(WebDavEntry { name, href, is_dir });
+        }
+        rest = &body[end + 2..];
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_tvbox_json_with_comments_and_m3u_channels() {
+    fn parses_tvbox_json_with_comments_m3u_and_webdav_xml() {
         let tvbox = r#"
         // user subscription
         {
@@ -280,5 +328,11 @@ mod tests {
         assert_eq!(chans.len(), 1);
         assert_eq!(chans[0].name, "CCTV-1");
         assert_eq!(chans[0].group, "央视");
+
+        let dav_xml = r#"<D:multistatus><D:response><D:href>/dav/movies/</D:href></D:response><D:response><D:href>/dav/movies/demo.mkv</D:href></D:response></D:multistatus>"#;
+        let entries = parse_webdav_propfind_xml(dav_xml);
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[1].name, "demo.mkv");
     }
 }

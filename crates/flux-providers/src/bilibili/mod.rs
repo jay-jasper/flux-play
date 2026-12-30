@@ -52,9 +52,88 @@ pub struct BilibiliProvider {
     auth: Arc<LocalAuthStore>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BiliQrSession {
+    pub url: String,
+    pub qrcode_key: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BiliQrPollResult {
+    pub code: i64,
+    pub message: String,
+    pub logged_in: bool,
+}
+
 impl BilibiliProvider {
     pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
         Self { router, auth }
+    }
+
+    pub async fn fetch_wbi_mixin_key(&self) -> FluxResult<String> {
+        let json: Value = self
+            .router
+            .get_json(
+                RoutePolicy::Direct,
+                "https://api.bilibili.com/x/web-interface/nav",
+                &RequestOptions {
+                    headers: self.base_headers(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        extract_wbi_key_from_nav(&json)
+    }
+
+    pub async fn generate_qr_login(&self) -> FluxResult<BiliQrSession> {
+        let json: Value = self
+            .router
+            .get_json(
+                RoutePolicy::Direct,
+                "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+                &RequestOptions::default(),
+            )
+            .await?;
+        let url = json
+            .pointer("/data/url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| FluxError::ParseError("missing bilibili qr url".to_string()))?
+            .to_string();
+        let qrcode_key = json
+            .pointer("/data/qrcode_key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| FluxError::ParseError("missing bilibili qrcode_key".to_string()))?
+            .to_string();
+        Ok(BiliQrSession { url, qrcode_key })
+    }
+
+    pub async fn poll_qr_login(&self, qrcode_key: &str) -> FluxResult<BiliQrPollResult> {
+        let url = format!(
+            "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key={qrcode_key}"
+        );
+        let resp = self
+            .router
+            .get_response(RoutePolicy::Direct, &url, &RequestOptions::default())
+            .await?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| FluxError::ParseError(format!("bilibili qr poll json: {e}")))?;
+        let code = json.pointer("/data/code").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let message = json
+            .pointer("/data/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("等待扫码")
+            .to_string();
+        let logged_in = code == 0;
+        if logged_in {
+            if let Some(cookie) = resp.headers.get("set-cookie") {
+                let _ = self.auth.set("bilibili_cookie", cookie);
+            }
+        }
+        Ok(BiliQrPollResult {
+            code,
+            message,
+            logged_in,
+        })
     }
 
     fn base_headers(&self) -> HashMap<String, String> {
@@ -377,13 +456,42 @@ pub fn parse_bili_danmaku_xml(xml: &str) -> Vec<DanmakuItem> {
     items
 }
 
+pub fn extract_wbi_key_from_nav(json: &Value) -> FluxResult<String> {
+    let img_url = json
+        .pointer("/data/wbi_img/img_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| FluxError::ParseError("missing wbi img_url".to_string()))?;
+    let sub_url = json
+        .pointer("/data/wbi_img/sub_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| FluxError::ParseError("missing wbi sub_url".to_string()))?;
+    fn stem(u: &str) -> &str {
+        u.rsplit('/')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .next()
+            .unwrap_or("")
+    }
+    let raw = format!("{}{}", stem(img_url), stem(sub_url));
+    Ok(get_mixin_key(&raw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn wbi_signing_and_xml_danmaku_work() {
-        let mixin = get_mixin_key("7cd084941338484aae1ad9425b84077c4932caff0ff746eab6f01bf08b70ac45");
+    fn wbi_signing_nav_extract_and_xml_danmaku_work() {
+        let nav = serde_json::json!({
+            "data": {
+                "wbi_img": {
+                    "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+                }
+            }
+        });
+        let mixin = extract_wbi_key_from_nav(&nav).expect("nav wbi");
         assert_eq!(mixin.len(), 32);
         let mut params = BTreeMap::new();
         params.insert("bvid".to_string(), "BV1xx411c7mD".to_string());
