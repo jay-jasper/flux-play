@@ -1,0 +1,363 @@
+use std::collections::HashMap;
+use std::sync::RwLock;
+use std::time::Duration;
+
+use bytes::Bytes;
+use flux_core::{FluxError, FluxResult, RoutePolicy};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE, USER_AGENT};
+use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+
+pub const DEFAULT_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    pub url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RequestOptions {
+    pub headers: HashMap<String, String>,
+    pub timeout: Duration,
+    pub max_retries: u32,
+}
+
+impl Default for RequestOptions {
+    fn default() -> Self {
+        Self {
+            headers: HashMap::new(),
+            timeout: Duration::from_secs(10),
+            max_retries: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+    pub body: Bytes,
+    pub final_url: String,
+}
+
+pub struct NetworkRouter {
+    direct_client: reqwest::Client,
+    proxy_state: RwLock<(Option<ProxyConfig>, reqwest::Client)>,
+}
+
+impl NetworkRouter {
+    pub fn new(overseas_proxy: Option<ProxyConfig>) -> FluxResult<Self> {
+        let direct_client = build_client(None)?;
+        let proxy_client = build_client(overseas_proxy.as_ref())?;
+        Ok(Self {
+            direct_client,
+            proxy_state: RwLock::new((overseas_proxy, proxy_client)),
+        })
+    }
+
+    pub fn set_overseas_proxy(&self, proxy: Option<ProxyConfig>) -> FluxResult<()> {
+        let client = build_client(proxy.as_ref())?;
+        let mut guard = self
+            .proxy_state
+            .write()
+            .map_err(|e| FluxError::Internal(format!("proxy lock poisoned: {e}")))?;
+        *guard = (proxy, client);
+        Ok(())
+    }
+
+    pub fn overseas_proxy(&self) -> Option<ProxyConfig> {
+        self.proxy_state
+            .read()
+            .ok()
+            .and_then(|g| g.0.clone())
+    }
+
+    pub fn client_for(&self, policy: RoutePolicy) -> reqwest::Client {
+        match policy {
+            RoutePolicy::Direct => self.direct_client.clone(),
+            RoutePolicy::Proxy => self
+                .proxy_state
+                .read()
+                .map(|g| g.1.clone())
+                .unwrap_or_else(|_| self.direct_client.clone()),
+        }
+    }
+
+    pub async fn get_response(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        opts: &RequestOptions,
+    ) -> FluxResult<HttpResponse> {
+        let client = self.client_for(policy);
+        let header_map = build_headers(&opts.headers)?;
+
+        let mut last_err = None;
+        let attempts = opts.max_retries.saturating_add(1);
+        for attempt in 0..attempts {
+            let req = client
+                .get(url)
+                .headers(header_map.clone())
+                .timeout(opts.timeout);
+
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    if (status == 502 || status == 503 || status == 504 || status == 429)
+                        && attempt + 1 < attempts
+                    {
+                        tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
+                        continue;
+                    }
+                    return collect_response(resp).await;
+                }
+                Err(err) => {
+                    let mapped = map_reqwest_error(err);
+                    if attempt + 1 < attempts {
+                        last_err = Some(mapped);
+                        tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
+                        continue;
+                    }
+                    return Err(mapped);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| FluxError::Network("request failed".to_string())))
+    }
+
+    pub async fn get_text(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        opts: &RequestOptions,
+    ) -> FluxResult<String> {
+        let resp = self.get_response(policy, url, opts).await?;
+        if resp.status == 403 || resp.status == 410 {
+            return Err(FluxError::CdnExpired(format!("HTTP {} for {}", resp.status, url)));
+        }
+        if resp.status >= 400 {
+            return Err(FluxError::Network(format!("HTTP {} for {}", resp.status, url)));
+        }
+        String::from_utf8(resp.body.to_vec())
+            .map_err(|e| FluxError::ParseError(format!("invalid utf-8 response: {e}")))
+    }
+
+    pub async fn get_json<T: DeserializeOwned>(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        opts: &RequestOptions,
+    ) -> FluxResult<T> {
+        let text = self.get_text(policy, url, opts).await?;
+        serde_json::from_str(&text)
+            .map_err(|e| FluxError::ParseError(format!("json parse failed: {e}")))
+    }
+
+    pub async fn get_bytes_range(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        start: u64,
+        end: Option<u64>,
+        headers: &HashMap<String, String>,
+        timeout: Duration,
+    ) -> FluxResult<HttpResponse> {
+        let client = self.client_for(policy);
+        let mut header_map = build_headers(headers)?;
+        let range_val = match end {
+            Some(e) => format!("bytes={start}-{e}"),
+            None => format!("bytes={start}-"),
+        };
+        header_map.insert(
+            RANGE,
+            HeaderValue::from_str(&range_val)
+                .map_err(|e| FluxError::InvalidArgument(format!("bad range header: {e}")))?,
+        );
+
+        let resp = client
+            .get(url)
+            .headers(header_map)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+
+        collect_response(resp).await
+    }
+
+    pub async fn post_json(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        body: &serde_json::Value,
+        opts: &RequestOptions,
+    ) -> FluxResult<HttpResponse> {
+        let client = self.client_for(policy);
+        let header_map = build_headers(&opts.headers)?;
+        let resp = client
+            .post(url)
+            .headers(header_map)
+            .json(body)
+            .timeout(opts.timeout)
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        collect_response(resp).await
+    }
+}
+
+fn build_client(proxy: Option<&ProxyConfig>) -> FluxResult<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .pool_idle_timeout(Duration::from_secs(45))
+        .pool_max_idle_per_host(12);
+
+    match proxy {
+        Some(cfg) if !cfg.url.trim().is_empty() => {
+            let p = reqwest::Proxy::all(cfg.url.trim())
+                .map_err(|e| FluxError::InvalidArgument(format!("invalid proxy url: {e}")))?;
+            builder = builder.proxy(p);
+        }
+        _ => {
+            // Direct domestic pool explicitly bypasses OS proxy to avoid domestic slowdown.
+            builder = builder.no_proxy();
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| FluxError::Internal(format!("failed to build http client: {e}")))
+}
+
+fn build_headers(extra: &HashMap<String, String>) -> FluxResult<HeaderMap> {
+    let mut map = HeaderMap::new();
+    map.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+    for (k, v) in extra {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| FluxError::InvalidArgument(format!("invalid header name {k}: {e}")))?;
+        let val = HeaderValue::from_str(v)
+            .map_err(|e| FluxError::InvalidArgument(format!("invalid header value for {k}: {e}")))?;
+        map.insert(name, val);
+    }
+    Ok(map)
+}
+
+async fn collect_response(resp: reqwest::Response) -> FluxResult<HttpResponse> {
+    let status = resp.status().as_u16();
+    let final_url = resp.url().to_string();
+    let mut headers = HashMap::new();
+    for (k, v) in resp.headers() {
+        if let Ok(s) = v.to_str() {
+            headers.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+        }
+    }
+    let body = resp.bytes().await.map_err(map_reqwest_error)?;
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+        final_url,
+    })
+}
+
+fn map_reqwest_error(err: reqwest::Error) -> FluxError {
+    if err.is_timeout() {
+        FluxError::NetworkTimeout(err.to_string())
+    } else {
+        FluxError::Network(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn direct_and_proxy_config_are_isolated() {
+        let router = NetworkRouter::new(Some(ProxyConfig {
+            url: "http://127.0.0.1:7890".to_string(),
+        }))
+        .expect("router");
+
+        assert_eq!(
+            router.overseas_proxy().map(|p| p.url),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+
+        router.set_overseas_proxy(None).expect("clear proxy");
+        assert!(router.overseas_proxy().is_none());
+    }
+
+    #[tokio::test]
+    async fn get_text_retries_transient_503_and_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = if n == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nretry"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let router = NetworkRouter::new(None).expect("router");
+        let body = router
+            .get_text(
+                RoutePolicy::Direct,
+                &format!("http://{addr}/ping"),
+                &RequestOptions::default(),
+            )
+            .await
+            .expect("should succeed on retry");
+
+        assert_eq!(body, "ok");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn get_bytes_range_sends_exact_range_header() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 1024];
+            let n = socket.read(&mut buf).await.expect("read");
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.to_ascii_lowercase().contains("range: bytes=4-7"));
+            let resp = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/16\r\nContent-Length: 4\r\n\r\n4567";
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+
+        let router = NetworkRouter::new(None).expect("router");
+        let resp = router
+            .get_bytes_range(
+                RoutePolicy::Direct,
+                &format!("http://{addr}/video.mp4"),
+                4,
+                Some(7),
+                &HashMap::new(),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("range fetch");
+
+        assert_eq!(resp.status, 206);
+        assert_eq!(&resp.body[..], b"4567");
+    }
+}
