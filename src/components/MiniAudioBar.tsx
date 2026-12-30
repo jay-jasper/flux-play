@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { bridge } from "../bridge/engine";
 import { miniAudio, showToast } from "../stores/appStore";
+import { backgroundAudio } from "../utils/audioEngine";
 
 export function MiniAudioBar() {
   const track = miniAudio();
@@ -12,9 +12,9 @@ export function MiniAudioBar() {
   const toggle = () => {
     const nextPlaying = !track.playing;
     if (nextPlaying) {
-      bridge.play("audio-bg");
+      backgroundAudio.resume();
     } else {
-      bridge.pause("audio-bg");
+      backgroundAudio.pause();
     }
     miniAudio.set({ ...track, playing: nextPlaying });
   };
@@ -22,7 +22,7 @@ export function MiniAudioBar() {
   const cycleRate = () => {
     const rates = [1.0, 1.25, 1.5, 2.0];
     const nextRate = rates[(rates.indexOf(track.rate) + 1) % rates.length];
-    bridge.setRate("audio-bg", nextRate);
+    backgroundAudio.setRate(nextRate);
     miniAudio.set({ ...track, rate: nextRate });
     showToast(`有声书倍速：${nextRate}x`);
   };
@@ -85,7 +85,7 @@ export function MiniAudioBar() {
         </Button>
         <Button
           onPress={() => {
-            bridge.pause("audio-bg");
+            backgroundAudio.stop();
             miniAudio.set(null);
           }}
           style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}

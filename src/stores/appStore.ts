@@ -1,6 +1,9 @@
 import { signal } from "nsh";
 import {
   bridge,
+  type FavoriteCategoryKey,
+  type FavoriteEntry,
+  type HistoryEntry,
   type ModeKey,
   type PlatformDescriptor,
   type PlatformKey,
@@ -79,16 +82,22 @@ export interface MiniAudioTrack {
   sleepMinutes: number;
 }
 
+const initialTheme: ThemeMode = bridge.getSetting("theme") === "light" ? "light" : "dark";
+const initialProxy = bridge.getSetting("overseas_proxy") ?? "";
+
 export const activeMode = signal<ModeKey>("douyin");
-export const themeMode = signal<ThemeMode>("dark");
+export const themeMode = signal<ThemeMode>(initialTheme);
 export const theaterMode = signal<boolean>(false);
 export const stealthMode = signal<boolean>(false);
 export const shortcutsOpen = signal<boolean>(false);
+export const commandPaletteOpen = signal<boolean>(false);
 export const toastMessage = signal<string | null>(null);
 
 export const platforms = signal<PlatformDescriptor[]>(bridge.listPlatforms());
 export const plugins = signal<PluginState[]>(bridge.listPlugins());
-export const overseasProxy = signal<string>("");
+export const overseasProxy = signal<string>(initialProxy);
+export const historyList = signal<HistoryEntry[]>(bridge.listHistory("", 50));
+export const favoritesList = signal<FavoriteEntry[]>(bridge.listFavorites(""));
 
 // Global playback & stage signals
 export const isPlaying = signal<boolean>(true);
@@ -127,7 +136,6 @@ export function selectMode(mode: ModeKey) {
   activeMode.set(mode);
 }
 
-/** MyDouyin-style group shortcut: jumps to group, or cycles sub-mode if already inside that group. */
 export function activateGroup(groupIndex: number) {
   const group = NAV_GROUPS.find((g) => g.index === groupIndex);
   if (!group) return;
@@ -142,6 +150,7 @@ export function toggleTheme() {
   const next: ThemeMode = themeMode() === "dark" ? "light" : "dark";
   themeMode.set(next);
   applyTheme(next);
+  bridge.setSetting("theme", next);
   showToast(next === "dark" ? "已切换至纯黑黑洞主题" : "已切换至极净瓷白主题");
 }
 
@@ -194,6 +203,43 @@ export function cycleRateGlobal() {
 
 export function stepFeedItem(dir: "next" | "prev") {
   navSignalSeq.update((s) => ({ dir, seq: s.seq + 1 }));
+}
+
+export function refreshLibrary() {
+  historyList.set(bridge.listHistory("", 50));
+  favoritesList.set(bridge.listFavorites(""));
+}
+
+export function recordWatchHistory(
+  platform: PlatformKey,
+  itemId: string,
+  title: string,
+  episodeId = "",
+  positionMs = 0,
+  durationMs = 0,
+) {
+  bridge.recordHistory(platform, itemId, title, episodeId, positionMs, durationMs);
+  historyList.set(bridge.listHistory("", 50));
+}
+
+export function clearWatchHistory() {
+  bridge.clearHistory();
+  historyList.set([]);
+  showToast("观看历史已清空");
+}
+
+export function toggleFavoriteItem(
+  category: FavoriteCategoryKey,
+  platform: PlatformKey,
+  itemId: string,
+  title: string,
+  author = "",
+) {
+  const res = bridge.toggleFavorite(category, platform, itemId, title, author);
+  if (res.ok) {
+    favoritesList.set(bridge.listFavorites(""));
+    showToast(res.data.favorited ? `已收藏：${title}` : `已取消收藏：${title}`);
+  }
 }
 
 export function togglePlugin(id: string, enabled: boolean) {

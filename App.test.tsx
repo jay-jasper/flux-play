@@ -49,7 +49,12 @@ test("deep interaction walkthrough across themes, gravity/immersive views, live 
   expect(app.texts()).toContain("隐身模式已开启 · 播放已自动暂停");
   await app.press("恢复画面");
 
-  // 7. Plugin Market & Diagnostics
+  // 7. Command Palette (⌘K), Library (History & Favorites), Plugin Market & Diagnostics
+  await app.press("⌘K 速搜");
+  expect(app.texts()).toContain("快捷命令面板 (⌘K)");
+  await app.press("打开历史与收藏中心");
+  expect(app.texts()).toContain("历史与收藏中心");
+
   await app.press("插件市场");
   expect(app.texts().some((t) => t.includes("懂片帝"))).toBe(true);
   await app.press("设置与诊断");

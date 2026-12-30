@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "fluxplay-native",
+      "version": "0.1.0",
+      "path": "ext/fluxplay-native",
+      "module": "fluxplay-native"
+    }
+  ]
+}

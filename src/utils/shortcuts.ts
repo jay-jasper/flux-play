@@ -1,6 +1,7 @@
 import { keymap } from "nsh";
 import {
   activateGroup,
+  commandPaletteOpen,
   cycleScaleGlobal,
   danmakuEnabled,
   drawerOpen,
@@ -27,6 +28,7 @@ export function registerGlobalShortcuts() {
         "mod+4": () => activateGroup(4),
         "mod+5": () => activateGroup(5),
         "mod+6": () => activateGroup(6),
+        "mod+k": () => commandPaletteOpen.update((v) => !v),
         "mod+/": () => shortcutsOpen.update((v) => !v),
       },
       { when: "always" },

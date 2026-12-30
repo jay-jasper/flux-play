@@ -2,6 +2,7 @@ import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
   activeMode,
+  commandPaletteOpen,
   NAV_GROUPS,
   selectMode,
   shortcutsOpen,
@@ -87,43 +88,62 @@ export function Sidebar() {
         </View>
       </Scroll>
 
-      <View style={{ gap: 6, paddingTop: 8, borderTopWidth: 1 }} class="border-border">
+      <View style={{ gap: 5, paddingTop: 6, borderTopWidth: 1 }} class="border-border">
+        <Button
+          selected={activeMode() === "library"}
+          onPress={() => selectMode("library")}
+          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}
+          class="bg-secondary selected:bg-primary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 12 }}>
+            历史与收藏
+          </Text>
+        </Button>
         <Button
           selected={activeMode() === "plugins"}
           onPress={() => selectMode("plugins")}
-          style={{ paddingVertical: 7, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}
+          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}
           class="bg-secondary selected:bg-primary"
         >
-          <Text class="text-foreground" style={{ fontSize: 13 }}>
+          <Text class="text-foreground" style={{ fontSize: 12 }}>
             插件市场
           </Text>
         </Button>
         <Button
           selected={activeMode() === "settings"}
           onPress={() => selectMode("settings")}
-          style={{ paddingVertical: 7, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}
+          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}
           class="bg-secondary selected:bg-primary"
         >
-          <Text class="text-foreground" style={{ fontSize: 13 }}>
+          <Text class="text-foreground" style={{ fontSize: 12 }}>
             设置与诊断
           </Text>
         </Button>
-        <View style={{ flexDirection: "row", gap: 6 }}>
+        <View style={{ flexDirection: "row", gap: 4 }}>
           <Button
-            onPress={() => shortcutsOpen.set(true)}
-            style={{ flex: 1, paddingVertical: 6, borderRadius: 8, alignItems: "center" }}
+            onPress={() => commandPaletteOpen.set(true)}
+            style={{ flex: 1, paddingVertical: 5, borderRadius: 8, alignItems: "center" }}
             class="bg-secondary"
           >
-            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
+              ⌘K 速搜
+            </Text>
+          </Button>
+          <Button
+            onPress={() => shortcutsOpen.set(true)}
+            style={{ flex: 1, paddingVertical: 5, borderRadius: 8, alignItems: "center" }}
+            class="bg-secondary"
+          >
+            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
               快捷键 ?
             </Text>
           </Button>
           <Button
             onPress={toggleStealthMode}
-            style={{ flex: 1, paddingVertical: 6, borderRadius: 8, alignItems: "center" }}
+            style={{ flex: 1, paddingVertical: 5, borderRadius: 8, alignItems: "center" }}
             class="bg-secondary"
           >
-            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
               隐身模式
             </Text>
           </Button>

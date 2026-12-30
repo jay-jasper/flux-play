@@ -12,7 +12,7 @@ export type PlatformKey =
   | "fanqie"
   | "ximalaya";
 
-export type ModeKey = PlatformKey | "plugins" | "settings";
+export type ModeKey = PlatformKey | "library" | "plugins" | "settings";
 
 export type ModeGroupKey =
   | "short_video"
@@ -21,6 +21,8 @@ export type ModeGroupKey =
   | "cinema_tv"
   | "live"
   | "read_audio";
+
+export type FavoriteCategoryKey = "video" | "drama" | "live" | "book" | "audio";
 
 export interface PlatformDescriptor {
   id: PlatformKey;
@@ -53,10 +55,61 @@ export interface MediaItem {
   episode_count?: number | null;
 }
 
+export interface ChapterMarker {
+  title: string;
+  start_ms: number;
+}
+
+export interface MediaDetail {
+  item: MediaItem;
+  description: string;
+  publish_time?: number | null;
+  chapters: ChapterMarker[];
+}
+
+export interface EpisodeItem {
+  id: string;
+  index: number;
+  title: string;
+  duration_secs: number;
+  is_free: boolean;
+}
+
 export interface FeedPage {
   items: MediaItem[];
   next_cursor?: string | null;
   has_more: boolean;
+}
+
+export interface CommentItem {
+  id: string;
+  author: string;
+  text: string;
+  like_count: number;
+  created_at: number;
+  reply_count: number;
+}
+
+export interface CommentPage {
+  items: CommentItem[];
+  next_cursor?: string | null;
+  has_more: boolean;
+}
+
+export interface DanmakuItem {
+  time_ms: number;
+  text: string;
+  color_rgb: number;
+  mode: number;
+  sender?: string | null;
+}
+
+export interface SubtitleTrack {
+  lang: string;
+  label: string;
+  format: string;
+  url?: string | null;
+  content?: string | null;
 }
 
 export interface ResolvedPlayback {
@@ -64,6 +117,7 @@ export interface ResolvedPlayback {
   local_url: string;
   quality_label: string;
   has_cenc: boolean;
+  subtitles: SubtitleTrack[];
 }
 
 export interface LiveRoom {
@@ -86,12 +140,59 @@ export interface BookItem {
   word_count: number;
 }
 
+export interface ChapterItem {
+  id: string;
+  index: number;
+  title: string;
+  word_count: number;
+  is_free: boolean;
+}
+
+export interface ChapterContent {
+  book_id: string;
+  chapter_id: string;
+  title: string;
+  paragraphs: string[];
+  next_chapter_id?: string | null;
+  prev_chapter_id?: string | null;
+}
+
 export interface AudioAlbum {
   id: string;
   title: string;
   author: string;
   summary: string;
   track_count: number;
+}
+
+export interface AudioTrack {
+  id: string;
+  album_id: string;
+  index: number;
+  title: string;
+  duration_secs: number;
+  is_free: boolean;
+}
+
+export interface HistoryEntry {
+  platform: PlatformKey;
+  item_id: string;
+  title: string;
+  cover_url: string;
+  episode_id?: string | null;
+  position_ms: number;
+  duration_ms: number;
+  updated_at_secs: number;
+}
+
+export interface FavoriteEntry {
+  category: FavoriteCategoryKey;
+  platform: PlatformKey;
+  item_id: string;
+  title: string;
+  author: string;
+  cover_url: string;
+  added_at_secs: number;
 }
 
 export interface PluginState {
@@ -114,6 +215,7 @@ export interface DiagnosticsInfo {
   target_os: string;
   target_arch: string;
   stream_proxy_addr: string;
+  storage_path: string;
   platform_count: number;
   plugin_count: number;
   overseas_proxy: string | null;
@@ -168,16 +270,52 @@ export const bridge = {
     return unwrap<boolean>(rustEngine.saveSecret(key, value));
   },
 
-  listEpisodes(platform: PlatformKey, seriesId: string) {
-    return unwrap<{ id: string; index: number; title: string; duration_secs: number; is_free: boolean }[]>(
-      rustEngine.listEpisodes(platform, seriesId),
+  getSetting(key: string): string | null {
+    const r = unwrap<string | null>(rustEngine.getSetting(key));
+    return r.ok ? r.data : null;
+  },
+
+  setSetting(key: string, value: string) {
+    return unwrap<boolean>(rustEngine.setSetting(key, value));
+  },
+
+  recordHistory(
+    platform: PlatformKey,
+    itemId: string,
+    title: string,
+    episodeId = "",
+    positionMs = 0,
+    durationMs = 0,
+  ) {
+    return unwrap<boolean>(
+      rustEngine.recordHistory(platform, itemId, title, episodeId, positionMs, durationMs),
     );
   },
 
-  mytvLoadSubscription(url: string) {
-    return unwrap<{ site_count: number; sites: { key: string; name: string; api: string }[] }>(
-      rustEngine.mytvLoadSubscription(url),
+  listHistory(platform = "", limit = 50): HistoryEntry[] {
+    const r = unwrap<HistoryEntry[]>(rustEngine.listHistory(platform, limit));
+    return r.ok ? r.data : [];
+  },
+
+  clearHistory() {
+    return unwrap<boolean>(rustEngine.clearHistory());
+  },
+
+  toggleFavorite(
+    category: FavoriteCategoryKey,
+    platform: PlatformKey,
+    itemId: string,
+    title: string,
+    author = "",
+  ) {
+    return unwrap<{ favorited: boolean }>(
+      rustEngine.toggleFavorite(category, platform, itemId, title, author),
     );
+  },
+
+  listFavorites(category = ""): FavoriteEntry[] {
+    const r = unwrap<FavoriteEntry[]>(rustEngine.listFavorites(category));
+    return r.ok ? r.data : [];
   },
 
   fetchFeed(platform: PlatformKey, cursor = "") {
@@ -186,6 +324,22 @@ export const bridge = {
 
   search(platform: PlatformKey, query: string) {
     return unwrap<FeedPage>(rustEngine.search(platform, query));
+  },
+
+  getDetail(platform: PlatformKey, itemId: string) {
+    return unwrap<MediaDetail>(rustEngine.getDetail(platform, itemId));
+  },
+
+  listEpisodes(platform: PlatformKey, seriesId: string) {
+    return unwrap<EpisodeItem[]>(rustEngine.listEpisodes(platform, seriesId));
+  },
+
+  fetchComments(platform: PlatformKey, itemId: string, cursor = "") {
+    return unwrap<CommentPage>(rustEngine.fetchComments(platform, itemId, cursor));
+  },
+
+  fetchDanmaku(platform: PlatformKey, itemId: string) {
+    return unwrap<DanmakuItem[]>(rustEngine.fetchDanmaku(platform, itemId));
   },
 
   resolvePlayback(platform: PlatformKey, itemId: string, episodeId = "") {
@@ -197,7 +351,7 @@ export const bridge = {
   },
 
   resolveLiveStream(sub: "huya" | "douyu" | "bilibili" | "douyin", roomId: string) {
-    return unwrap<{ session_id: string; local_url: string; quality_label: string }>(
+    return unwrap<{ session_id: string; local_url: string; quality_label: string; danmaku_ws_url?: string }>(
       rustEngine.resolveLiveStream(sub, roomId),
     );
   },
@@ -206,8 +360,40 @@ export const bridge = {
     return unwrap<BookItem[]>(rustEngine.readerDiscover());
   },
 
+  readerSearch(query: string) {
+    return unwrap<BookItem[]>(rustEngine.readerSearch(query));
+  },
+
+  readerChapters(bookId: string) {
+    return unwrap<ChapterItem[]>(rustEngine.readerChapters(bookId));
+  },
+
+  readerChapter(bookId: string, chapterId: string) {
+    return unwrap<ChapterContent>(rustEngine.readerChapter(bookId, chapterId));
+  },
+
   audioDiscover() {
     return unwrap<AudioAlbum[]>(rustEngine.audioDiscover());
+  },
+
+  audioSearch(query: string) {
+    return unwrap<AudioAlbum[]>(rustEngine.audioSearch(query));
+  },
+
+  audioTracks(albumId: string) {
+    return unwrap<AudioTrack[]>(rustEngine.audioTracks(albumId));
+  },
+
+  audioResolve(trackId: string) {
+    return unwrap<{ session_id: string; local_url: string; transcript?: string | null }>(
+      rustEngine.audioResolve(trackId),
+    );
+  },
+
+  mytvLoadSubscription(url: string) {
+    return unwrap<{ site_count: number; sites: { key: string; name: string; api: string }[] }>(
+      rustEngine.mytvLoadSubscription(url),
+    );
   },
 
   listPlugins(): PluginState[] {

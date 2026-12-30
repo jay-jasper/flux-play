@@ -3,8 +3,12 @@
 pub mod player;
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use flux_auth::{LocalAuthStore, SecretStore};
+use flux_auth::{
+    default_app_data_dir, FavoriteCategory, FavoriteEntry, HistoryEntry, LocalAuthStore,
+    SecretStore,
+};
 use flux_core::{
     AudioProvider, FeedRequest, LiveProvider, LiveSubPlatform, PlatformId, PlaybackRequest,
     PluginHost, ReaderProvider, SearchRequest,
@@ -107,6 +111,13 @@ fn to_json_err(msg: impl Into<String>) -> String {
     .unwrap_or_else(|_| r#"{"ok":false,"data":null,"error":"unknown error"}"#.to_string())
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Main Rust engine exported to TSX (`new FluxEngine()`).
 #[class]
 pub struct FluxEngine {
@@ -120,15 +131,21 @@ pub struct FluxEngine {
 
 #[class]
 impl FluxEngine {
-    /// Initializes the FluxPlay Rust core, local loopback streaming proxy, all 10 platforms, and plugin host.
+    /// Initializes the FluxPlay Rust core, local disk persistence, loopback streaming proxy, all 10 platforms, and plugin host.
     pub fn new() -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
             .build()
             .expect("fluxplay tokio runtime");
-        let router = Arc::new(NetworkRouter::new(None).expect("network router"));
-        let auth = Arc::new(LocalAuthStore::in_memory());
+        let auth = Arc::new(
+            LocalAuthStore::open(default_app_data_dir()).unwrap_or_else(|_| LocalAuthStore::in_memory()),
+        );
+        let saved_proxy = auth
+            .get_setting("overseas_proxy")
+            .filter(|s| !s.trim().is_empty())
+            .map(|url| ProxyConfig { url });
+        let router = Arc::new(NetworkRouter::new(saved_proxy).expect("network router"));
         let stream_proxy = Arc::new(
             rt.block_on(StreamProxy::start(router.clone()))
                 .expect("stream proxy"),
@@ -151,15 +168,20 @@ impl FluxEngine {
         to_json_ok(self.providers.descriptors())
     }
 
-    /// Updates the isolated overseas proxy URL (e.g. `http://127.0.0.1:7890`); empty string clears it.
+    /// Updates and persists the isolated overseas proxy URL; empty string clears it.
     pub fn set_overseas_proxy(&self, proxy_url: String) -> String {
         let cfg = if proxy_url.trim().is_empty() {
             None
         } else {
-            Some(ProxyConfig { url: proxy_url })
+            Some(ProxyConfig {
+                url: proxy_url.trim().to_string(),
+            })
         };
         match self.router.set_overseas_proxy(cfg) {
-            Ok(()) => to_json_ok(true),
+            Ok(()) => {
+                let _ = self.auth.set_setting("overseas_proxy", proxy_url.trim());
+                to_json_ok(true)
+            }
             Err(e) => to_json_err(e.to_string()),
         }
     }
@@ -170,6 +192,110 @@ impl FluxEngine {
             Ok(()) => to_json_ok(true),
             Err(e) => to_json_err(e.to_string()),
         }
+    }
+
+    /// Reads a persisted user setting by key.
+    pub fn get_setting(&self, key: String) -> String {
+        to_json_ok(self.auth.get_setting(&key))
+    }
+
+    /// Writes a persisted user setting by key.
+    pub fn set_setting(&self, key: String, value: String) -> String {
+        match self.auth.set_setting(&key, &value) {
+            Ok(()) => to_json_ok(true),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Records or updates a watch/read history entry for resume support.
+    pub fn record_history(
+        &self,
+        platform: String,
+        item_id: String,
+        title: String,
+        episode_id: String,
+        position_ms: u64,
+        duration_ms: u64,
+    ) -> String {
+        let Some(pid) = PlatformId::parse(&platform) else {
+            return to_json_err(format!("unknown platform: {platform}"));
+        };
+        let entry = HistoryEntry {
+            platform: pid,
+            item_id,
+            title,
+            cover_url: String::new(),
+            episode_id: if episode_id.is_empty() {
+                None
+            } else {
+                Some(episode_id)
+            },
+            position_ms,
+            duration_ms,
+            updated_at_secs: now_secs(),
+        };
+        match self.auth.upsert_history(entry) {
+            Ok(()) => to_json_ok(true),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Lists local watch/read history entries (empty platform lists all).
+    pub fn list_history(&self, platform: String, limit: u32) -> String {
+        let filter = if platform.trim().is_empty() {
+            None
+        } else {
+            PlatformId::parse(&platform)
+        };
+        to_json_ok(self.auth.list_history(filter, limit.max(1) as usize))
+    }
+
+    /// Clears all local watch/read history entries.
+    pub fn clear_history(&self) -> String {
+        match self.auth.clear_history() {
+            Ok(()) => to_json_ok(true),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Toggles a favorite item in the local library; returns `{ favorited: bool }`.
+    pub fn toggle_favorite(
+        &self,
+        category: String,
+        platform: String,
+        item_id: String,
+        title: String,
+        author: String,
+    ) -> String {
+        let Some(cat) = FavoriteCategory::parse(&category) else {
+            return to_json_err(format!("unknown favorite category: {category}"));
+        };
+        let Some(pid) = PlatformId::parse(&platform) else {
+            return to_json_err(format!("unknown platform: {platform}"));
+        };
+        let entry = FavoriteEntry {
+            category: cat,
+            platform: pid,
+            item_id,
+            title,
+            author,
+            cover_url: String::new(),
+            added_at_secs: now_secs(),
+        };
+        match self.auth.toggle_favorite(entry) {
+            Ok(favorited) => to_json_ok(serde_json::json!({ "favorited": favorited })),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Lists favorited items (empty category lists all).
+    pub fn list_favorites(&self, category: String) -> String {
+        let filter = if category.trim().is_empty() {
+            None
+        } else {
+            FavoriteCategory::parse(&category)
+        };
+        to_json_ok(self.auth.list_favorites(filter))
     }
 
     /// Fetches feed items for any video/drama/tv platform.
@@ -211,6 +337,20 @@ impl FluxEngine {
         }
     }
 
+    /// Fetches full media details including chapters and descriptions.
+    pub fn get_detail(&self, platform: String, item_id: String) -> String {
+        let Some(pid) = PlatformId::parse(&platform) else {
+            return to_json_err(format!("unknown platform: {platform}"));
+        };
+        let Some(provider) = self.providers.media(pid) else {
+            return to_json_err(format!("platform {platform} is not a MediaProvider"));
+        };
+        match self.rt.block_on(provider.get_detail(&item_id)) {
+            Ok(detail) => to_json_ok(detail),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
     /// Lists episodes for drama/series platforms (Hongguo, Bilibili, Renren, MyTV).
     pub fn list_episodes(&self, platform: String, series_id: String) -> String {
         let Some(pid) = PlatformId::parse(&platform) else {
@@ -221,6 +361,35 @@ impl FluxEngine {
         };
         match self.rt.block_on(provider.list_episodes(&series_id)) {
             Ok(eps) => to_json_ok(eps),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Fetches paginated comments for an item.
+    pub fn fetch_comments(&self, platform: String, item_id: String, cursor: String) -> String {
+        let Some(pid) = PlatformId::parse(&platform) else {
+            return to_json_err(format!("unknown platform: {platform}"));
+        };
+        let Some(provider) = self.providers.media(pid) else {
+            return to_json_err(format!("platform {platform} is not a MediaProvider"));
+        };
+        let cur = if cursor.is_empty() { None } else { Some(cursor) };
+        match self.rt.block_on(provider.fetch_comments(&item_id, cur)) {
+            Ok(page) => to_json_ok(page),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Fetches timed danmaku items for an item (e.g. Bilibili XML danmaku).
+    pub fn fetch_danmaku(&self, platform: String, item_id: String) -> String {
+        let Some(pid) = PlatformId::parse(&platform) else {
+            return to_json_err(format!("unknown platform: {platform}"));
+        };
+        let Some(provider) = self.providers.media(pid) else {
+            return to_json_err(format!("platform {platform} is not a MediaProvider"));
+        };
+        match self.rt.block_on(provider.fetch_danmaku(&item_id)) {
+            Ok(dm) => to_json_ok(dm),
             Err(e) => to_json_err(e.to_string()),
         }
     }
@@ -323,6 +492,14 @@ impl FluxEngine {
         }
     }
 
+    /// Lists chapters for a Fanqie novel.
+    pub fn reader_chapters(&self, book_id: String) -> String {
+        match self.rt.block_on(self.providers.reader().list_chapters(&book_id)) {
+            Ok(chs) => to_json_ok(chs),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
     /// Fetches chapter content for a Fanqie book.
     pub fn reader_chapter(&self, book_id: String, chapter_id: String) -> String {
         match self
@@ -338,6 +515,22 @@ impl FluxEngine {
     pub fn audio_discover(&self) -> String {
         match self.rt.block_on(self.providers.audio().fetch_discover(None, 1)) {
             Ok(albums) => to_json_ok(albums),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Searches audiobooks on Ximalaya.
+    pub fn audio_search(&self, query: String) -> String {
+        match self.rt.block_on(self.providers.audio().search_albums(&query)) {
+            Ok(albums) => to_json_ok(albums),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Lists tracks for a Ximalaya album.
+    pub fn audio_tracks(&self, album_id: String) -> String {
+        match self.rt.block_on(self.providers.audio().list_tracks(&album_id, 1)) {
+            Ok(tracks) => to_json_ok(tracks),
             Err(e) => to_json_err(e.to_string()),
         }
     }
@@ -394,14 +587,15 @@ impl FluxEngine {
         }
     }
 
-    /// Returns diagnostic information (stream proxy address, OS target, platform count, plugin count).
+    /// Returns diagnostic information (stream proxy address, storage path, OS target, platform/plugin counts).
     pub fn get_diagnostics(&self) -> String {
         to_json_ok(serde_json::json!({
-            "version": "0.1.0",
+            "version": "0.2.0",
             "nsh_version": "0.11.1",
             "target_os": std::env::consts::OS,
             "target_arch": std::env::consts::ARCH,
             "stream_proxy_addr": self.stream_proxy.addr().to_string(),
+            "storage_path": self.auth.storage_path(),
             "platform_count": self.providers.descriptors().len(),
             "plugin_count": self.plugins.list_plugins().len(),
             "overseas_proxy": self.router.overseas_proxy().map(|p| p.url),
@@ -418,58 +612,68 @@ pub struct PlayerController {
 
 #[class]
 impl PlayerController {
+    /// Creates an empty multi-instance native player pool.
     pub fn new() -> Self {
         Self {
             pool: PlayerPool::new(),
         }
     }
 
+    /// Loads a local stream URL into the named player instance.
     pub fn load(&self, player_id: String, url: String) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.load(&url);
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Starts or resumes playback on the named player instance.
     pub fn play(&self, player_id: String) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.play();
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Pauses playback on the named player instance.
     pub fn pause(&self, player_id: String) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.pause();
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Sets playback rate (0.25x to 4.0x) on the named player instance.
     pub fn set_rate(&self, player_id: String, rate: f64) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.set_rate(rate);
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Sets volume gain (0.0 to 3.0) on the named player instance.
     pub fn set_volume(&self, player_id: String, volume: f64) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.set_volume(volume);
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Sets one of the 7 scale/crop presets on the named player instance.
     pub fn set_scale_mode(&self, player_id: String, mode: String) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.set_scale_mode(ScaleMode::parse(&mode));
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Suspends or resumes background hardware video decoding for 0% GPU power saving.
     pub fn suspend(&self, player_id: String, suspended: bool) -> String {
         let p = self.pool.get_or_create(&player_id);
         p.set_background_suspended(suspended);
         to_json_ok(p.snapshot(&player_id))
     }
 
+    /// Returns a JSON snapshot of the named player instance.
     pub fn snapshot(&self, player_id: String) -> String {
         to_json_ok(self.pool.snapshot(&player_id))
     }
 
+    /// Destroys the named player instance and returns the remaining active instance count.
     pub fn destroy(&self, player_id: String) -> u32 {
         self.pool.destroy(&player_id);
         self.pool.active_count() as u32

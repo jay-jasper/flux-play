@@ -1,21 +1,23 @@
 import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
+import { CommandPalette } from "./src/components/CommandPalette";
 import { MiniAudioBar } from "./src/components/MiniAudioBar";
 import { SettingsView } from "./src/components/SettingsView";
 import { ShortcutModal } from "./src/components/ShortcutModal";
 import { Sidebar } from "./src/components/Sidebar";
 import { ToastBanner } from "./src/components/ToastBanner";
 import { AudioMode } from "./src/modes/AudioMode";
+import { LibraryMode } from "./src/modes/LibraryMode";
 import { LiveGridMode } from "./src/modes/LiveGridMode";
 import { PluginMarketMode } from "./src/modes/PluginMarketMode";
 import { ReaderMode } from "./src/modes/ReaderMode";
 import { VideoFeedMode } from "./src/modes/VideoFeedMode";
-import { activeMode, stealthMode, toggleStealthMode } from "./src/stores/appStore";
+import { activeMode, stealthMode, themeMode, toggleStealthMode } from "./src/stores/appStore";
 import { applyTheme } from "./src/stores/theme";
 import { registerGlobalShortcuts } from "./src/utils/shortcuts";
 
-applyTheme("dark");
+applyTheme(themeMode());
 registerGlobalShortcuts();
 
 function ActiveScreen() {
@@ -27,6 +29,8 @@ function ActiveScreen() {
       return <ReaderMode />;
     case "ximalaya":
       return <AudioMode />;
+    case "library":
+      return <LibraryMode />;
     case "plugins":
       return <PluginMarketMode />;
     case "settings":
@@ -82,6 +86,7 @@ function App() {
         <View style={{ flex: 1, minWidth: 0 }}>{ActiveScreen()}</View>
         {MiniAudioBar()}
       </View>
+      {CommandPalette()}
       {ShortcutModal()}
       {ToastBanner()}
     </View>

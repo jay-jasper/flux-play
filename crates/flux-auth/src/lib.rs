@@ -13,6 +13,29 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> FluxResult<()>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FavoriteCategory {
+    Video,
+    Drama,
+    Live,
+    Book,
+    Audio,
+}
+
+impl FavoriteCategory {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "video" => Some(Self::Video),
+            "drama" => Some(Self::Drama),
+            "live" => Some(Self::Live),
+            "book" => Some(Self::Book),
+            "audio" => Some(Self::Audio),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceProfile {
     pub platform: PlatformId,
@@ -35,11 +58,68 @@ pub struct HistoryEntry {
     pub updated_at_secs: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteEntry {
+    pub category: FavoriteCategory,
+    pub platform: PlatformId,
+    pub item_id: String,
+    pub title: String,
+    pub author: String,
+    pub cover_url: String,
+    pub added_at_secs: u64,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PersistedState {
     secrets: HashMap<String, String>,
     devices: HashMap<String, DeviceProfile>,
     history: Vec<HistoryEntry>,
+    #[serde(default)]
+    favorites: Vec<FavoriteEntry>,
+    #[serde(default)]
+    settings: HashMap<String, String>,
+}
+
+/// Resolves the standard OS-native application data directory for FluxPlay (zero telemetry, local only).
+pub fn default_app_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("FluxPlay");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("FluxPlay");
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("fluxplay");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("fluxplay");
+        }
+    }
+    std::env::temp_dir().join("fluxplay_data")
+}
+
+/// Resolves the user's download directory (`~/Downloads/FluxPlay`).
+pub fn default_download_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        return PathBuf::from(home).join("Downloads").join("FluxPlay");
+    }
+    default_app_data_dir().join("downloads")
 }
 
 /// Local zero-telemetry store backed by atomic JSON files in the app data directory.
@@ -71,6 +151,14 @@ impl LocalAuthStore {
         Self {
             path: PathBuf::new(),
             state: RwLock::new(PersistedState::default()),
+        }
+    }
+
+    pub fn storage_path(&self) -> String {
+        if self.path.as_os_str().is_empty() {
+            "in-memory".to_string()
+        } else {
+            self.path.display().to_string()
         }
     }
 
@@ -119,6 +207,73 @@ impl LocalAuthStore {
             .take(limit)
             .cloned()
             .collect()
+    }
+
+    pub fn clear_history(&self) -> FluxResult<()> {
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            g.history.clear();
+        }
+        self.flush()
+    }
+
+    /// Toggles a favorite entry; returns `true` if now favorited, `false` if removed.
+    pub fn toggle_favorite(&self, entry: FavoriteEntry) -> FluxResult<bool> {
+        let added = {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            if let Some(pos) = g
+                .favorites
+                .iter()
+                .position(|f| f.platform == entry.platform && f.item_id == entry.item_id)
+            {
+                g.favorites.remove(pos);
+                false
+            } else {
+                g.favorites.insert(0, entry);
+                true
+            }
+        };
+        self.flush()?;
+        Ok(added)
+    }
+
+    pub fn list_favorites(&self, category: Option<FavoriteCategory>) -> Vec<FavoriteEntry> {
+        let Ok(g) = self.state.read() else {
+            return vec![];
+        };
+        g.favorites
+            .iter()
+            .filter(|f| category.map(|c| f.category == c).unwrap_or(true))
+            .cloned()
+            .collect()
+    }
+
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        self.state
+            .read()
+            .ok()
+            .and_then(|g| g.settings.get(key).cloned())
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> FluxResult<()> {
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            if value.is_empty() {
+                g.settings.remove(key);
+            } else {
+                g.settings.insert(key.to_string(), value.to_string());
+            }
+        }
+        self.flush()
     }
 
     fn flush(&self) -> FluxResult<()> {
@@ -179,13 +334,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persists_secrets_devices_and_history_atomically() {
+    fn persists_secrets_devices_history_favorites_and_settings_atomically() {
         let dir = std::env::temp_dir().join(format!("flux_auth_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
         {
             let store = LocalAuthStore::open(&dir).expect("open store");
             store.set("douyin_cookie", "sessionid=abc").expect("set secret");
+            store.set_setting("overseas_proxy", "http://127.0.0.1:7890").expect("set setting");
             store
                 .save_device(DeviceProfile {
                     platform: PlatformId::Hongguo,
@@ -208,6 +364,18 @@ mod tests {
                     updated_at_secs: 100,
                 })
                 .expect("save history");
+            let added = store
+                .toggle_favorite(FavoriteEntry {
+                    category: FavoriteCategory::Drama,
+                    platform: PlatformId::Hongguo,
+                    item_id: "d1".to_string(),
+                    title: "重生之 Rust 架构师".to_string(),
+                    author: "红果剧场".to_string(),
+                    cover_url: String::new(),
+                    added_at_secs: 101,
+                })
+                .expect("add favorite");
+            assert!(added);
         }
 
         let reopened = LocalAuthStore::open(&dir).expect("reopen");
@@ -216,10 +384,30 @@ mod tests {
             Some("sessionid=abc".to_string())
         );
         assert_eq!(
+            reopened.get_setting("overseas_proxy"),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+        assert_eq!(
             reopened.get_device(PlatformId::Hongguo).map(|d| d.device_id),
             Some("731234567890".to_string())
         );
         assert_eq!(reopened.list_history(Some(PlatformId::Douyin), 10).len(), 1);
+        assert_eq!(reopened.list_favorites(Some(FavoriteCategory::Drama)).len(), 1);
+
+        // Toggle again removes it.
+        let still_fav = reopened
+            .toggle_favorite(FavoriteEntry {
+                category: FavoriteCategory::Drama,
+                platform: PlatformId::Hongguo,
+                item_id: "d1".to_string(),
+                title: String::new(),
+                author: String::new(),
+                cover_url: String::new(),
+                added_at_secs: 102,
+            })
+            .expect("remove favorite");
+        assert!(!still_fav);
+        assert!(reopened.list_favorites(None).is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
