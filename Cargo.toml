@@ -4,6 +4,8 @@ members = [
     "crates/flux-core",
     "crates/flux-net",
     "crates/flux-stream",
+    "crates/flux-auth",
+    "crates/flux-plugin",
 ]
 
 [workspace.package]
