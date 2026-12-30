@@ -1,27 +1,55 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Badge, Counter, Format } from "fluxplay-native";
+import { MiniAudioBar } from "./src/components/MiniAudioBar";
+import { SettingsView } from "./src/components/SettingsView";
+import { Sidebar } from "./src/components/Sidebar";
+import { AudioMode } from "./src/modes/AudioMode";
+import { LiveGridMode } from "./src/modes/LiveGridMode";
+import { PluginMarketMode } from "./src/modes/PluginMarketMode";
+import { ReaderMode } from "./src/modes/ReaderMode";
+import { VideoFeedMode } from "./src/modes/VideoFeedMode";
+import { activeMode } from "./src/stores/appStore";
 
-// Its count lives in Rust (`ext/fluxplay-native/src/lib.rs`).
-const counter = new Counter();
+function ActiveScreen() {
+  const mode = activeMode();
+  switch (mode) {
+    case "mylive":
+      return <LiveGridMode />;
+    case "fanqie":
+      return <ReaderMode />;
+    case "ximalaya":
+      return <AudioMode />;
+    case "plugins":
+      return <PluginMarketMode />;
+    case "settings":
+      return <SettingsView />;
+    default:
+      return <VideoFeedMode platform={mode} />;
+  }
+}
 
 function App() {
-  const count = signal(counter.count);
   return (
     <View
       style={{
         flex: 1,
+        flexDirection: "row",
         paddingTop: "env(safe-area-inset-top)",
         paddingRight: "env(safe-area-inset-right)",
         paddingBottom: "env(safe-area-inset-bottom)",
         paddingLeft: "env(safe-area-inset-left)",
-        alignItems: "center", justifyContent: "center", gap: 16,
       }}
+      class="bg-background"
     >
-      <Text class="text-foreground" style={{ fontSize: 22 }}>{count() ? `Pressed ${Format.times(count())}` : "Not pressed yet"}</Text>
-      <Badge label="Press me" onPress={() => count.set(counter.increment())} />
+      <Sidebar />
+      <View style={{ flex: 1, flexDirection: "column" }}>
+        <View style={{ flex: 1 }}>
+          {ActiveScreen()}
+        </View>
+        {MiniAudioBar()}
+      </View>
     </View>
   );
 }
 
-mount(() => <Window id="main">{App}</Window>);
+mount(() => <Window id="main" title="FluxPlay — NSH + Rust 十合一媒体客户端">{App}</Window>);
