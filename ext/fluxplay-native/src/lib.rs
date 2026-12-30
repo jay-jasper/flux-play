@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flux_auth::{
-    default_app_data_dir, FavoriteCategory, FavoriteEntry, HistoryEntry, LocalAuthStore,
-    SecretStore,
+    default_app_data_dir, default_download_dir, FavoriteCategory, FavoriteEntry, HistoryEntry,
+    LocalAuthStore, SecretStore,
 };
 use flux_core::{
     AudioProvider, FeedRequest, LiveProvider, LiveSubPlatform, PlatformId, PlaybackRequest,
@@ -16,7 +16,7 @@ use flux_core::{
 use flux_net::{NetworkRouter, ProxyConfig};
 use flux_plugin::LocalPluginHost;
 use flux_providers::ProviderRegistry;
-use flux_stream::{StreamMode, StreamProxy};
+use flux_stream::{DownloadManager, StreamMode, StreamProxy};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use serde::Serialize;
@@ -125,6 +125,7 @@ pub struct FluxEngine {
     router: Arc<NetworkRouter>,
     auth: Arc<LocalAuthStore>,
     stream_proxy: Arc<StreamProxy>,
+    downloads: Arc<DownloadManager>,
     providers: Arc<ProviderRegistry>,
     plugins: Arc<LocalPluginHost>,
 }
@@ -150,6 +151,7 @@ impl FluxEngine {
             rt.block_on(StreamProxy::start(router.clone()))
                 .expect("stream proxy"),
         );
+        let downloads = Arc::new(DownloadManager::new(router.clone(), default_download_dir()));
         let providers = Arc::new(ProviderRegistry::new(router.clone(), auth.clone()));
         let plugins = Arc::new(LocalPluginHost::with_builtin_catalog());
 
@@ -158,6 +160,7 @@ impl FluxEngine {
             router,
             auth,
             stream_proxy,
+            downloads,
             providers,
             plugins,
         }
@@ -585,6 +588,31 @@ impl FluxEngine {
             Ok(state) => to_json_ok(state),
             Err(e) => to_json_err(e.to_string()),
         }
+    }
+
+    /// Enqueues a background download task (e.g. watermark-free Douyin video or Bilibili episode).
+    pub fn start_download(&self, platform: String, title: String, url: String) -> String {
+        let policy = PlatformId::parse(&platform)
+            .map(|p| p.default_route_policy())
+            .unwrap_or(flux_core::RoutePolicy::Direct);
+        let _guard = self.rt.enter();
+        match self
+            .downloads
+            .enqueue(platform, title, url, policy, std::collections::HashMap::new())
+        {
+            Ok(task) => to_json_ok(task),
+            Err(e) => to_json_err(e.to_string()),
+        }
+    }
+
+    /// Lists all active and completed local download tasks.
+    pub fn list_downloads(&self) -> String {
+        to_json_ok(self.downloads.list())
+    }
+
+    /// Cancels an active download task by id.
+    pub fn cancel_download(&self, task_id: String) -> String {
+        to_json_ok(self.downloads.cancel(&task_id))
     }
 
     /// Returns diagnostic information (stream proxy address, storage path, OS target, platform/plugin counts).

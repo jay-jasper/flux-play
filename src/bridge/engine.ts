@@ -12,7 +12,7 @@ export type PlatformKey =
   | "fanqie"
   | "ximalaya";
 
-export type ModeKey = PlatformKey | "library" | "plugins" | "settings";
+export type ModeKey = PlatformKey | "library" | "downloads" | "plugins" | "settings";
 
 export type ModeGroupKey =
   | "short_video"
@@ -193,6 +193,18 @@ export interface FavoriteEntry {
   author: string;
   cover_url: string;
   added_at_secs: number;
+}
+
+export interface DownloadTask {
+  id: string;
+  platform: string;
+  title: string;
+  url: string;
+  save_path: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  status: "queued" | "downloading" | "completed" | "failed" | "cancelled";
+  error?: string | null;
 }
 
 export interface PluginState {
@@ -403,6 +415,19 @@ export const bridge = {
 
   setPluginEnabled(id: string, enabled: boolean) {
     return unwrap<PluginState>(rustEngine.setPluginEnabled(id, enabled));
+  },
+
+  startDownload(platform: PlatformKey, title: string, url: string) {
+    return unwrap<DownloadTask>(rustEngine.startDownload(platform, title, url));
+  },
+
+  listDownloads(): DownloadTask[] {
+    const r = unwrap<DownloadTask[]>(rustEngine.listDownloads());
+    return r.ok ? r.data : [];
+  },
+
+  cancelDownload(taskId: string) {
+    return unwrap<boolean>(rustEngine.cancelDownload(taskId));
   },
 
   getDiagnostics(): DiagnosticsInfo | null {

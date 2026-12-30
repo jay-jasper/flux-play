@@ -1,12 +1,15 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { bridge, type MediaItem, type PlatformKey } from "../bridge/engine";
+import { bridge, type CommentItem, type MediaItem, type PlatformKey } from "../bridge/engine";
 import { VideoStage } from "../components/VideoStage";
+import { triggerLazyWebViewSigner } from "../components/WebViewSignerHost";
 import {
   drawerOpen,
   drawerTab,
   navSignalSeq,
+  recordWatchHistory,
   showToast,
+  toggleFavoriteItem,
   videoViewMode,
   type DrawerTab,
 } from "../stores/appStore";
@@ -84,8 +87,18 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
   const currentTitle = signal<string>(`${PLATFORM_META[props.platform].name} 待播区`);
   const currentStreamUrl = signal<string>("本地 flux-stream 代理就绪（零写盘硬解）");
   const episodes = signal<{ id: string; index: number; title: string }[]>([]);
+  const comments = signal<CommentItem[]>([]);
+  const commentCursor = signal<string>("");
 
   const meta = () => PLATFORM_META[props.platform];
+
+  const loadComments = (itemId: string, append = false) => {
+    const res = bridge.fetchComments(props.platform, itemId, append ? commentCursor() : "");
+    if (res.ok) {
+      comments.set(append ? [...comments(), ...res.data.items] : res.data.items);
+      commentCursor.set(res.data.next_cursor ?? "");
+    }
+  };
 
   const playAt = (idx: number) => {
     const list = items();
@@ -95,6 +108,7 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
     const item = list[bounded];
     currentTitle.set(item.title);
     videoViewMode.set("immersive");
+    recordWatchHistory(props.platform, item.id, item.title);
 
     const res = bridge.resolvePlayback(props.platform, item.id);
     if (res.ok) {
@@ -105,7 +119,14 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
       );
     } else {
       statusMsg.set(`解析播放源提示：${res.error}`);
+      if (res.error.includes("anti-bot") || res.error.includes("webview")) {
+        triggerLazyWebViewSigner(
+          props.platform === "douyin" ? "https://www.douyin.com/" : "https://www.youtube.com/",
+        );
+      }
     }
+
+    loadComments(item.id, false);
 
     if (props.platform === "hongguo" || props.platform === "bilibili" || props.platform === "renren") {
       const epRes = bridge.listEpisodes(props.platform, item.id);
@@ -389,6 +410,30 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
               danmaku={meta().sampleDanmaku}
               onPrev={() => playAt(activeIndex() - 1)}
               onNext={() => playAt(activeIndex() + 1)}
+              onFavorite={() => {
+                const cur = items()[activeIndex()];
+                const cat = props.platform === "hongguo" || props.platform === "renren" ? "drama" : "video";
+                toggleFavoriteItem(
+                  cat,
+                  props.platform,
+                  cur?.id ?? `${props.platform}-pinned`,
+                  cur?.title ?? currentTitle(),
+                  cur?.author ?? meta().name,
+                );
+              }}
+              onDownload={() => {
+                const url = currentStreamUrl();
+                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                  showToast("请先点击条目解析播放流后再下载无水印视频");
+                  return;
+                }
+                const res = bridge.startDownload(props.platform, currentTitle(), url);
+                if (res.ok) {
+                  showToast(`已加入下载队列：${res.data.title}`);
+                } else {
+                  showToast(`下载失败：${res.error}`);
+                }
+              }}
             />
           </View>
 
@@ -487,9 +532,38 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
                     ))}
                   </View>
                 ) : (
-                  <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                    评论区按需拉取，播放条目后可查看热门评论与点赞数。
-                  </Text>
+                  <View style={{ gap: 8 }}>
+                    {comments().length === 0 ? (
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        评论区按需拉取，播放条目后自动展示热门评论与点赞数。
+                      </Text>
+                    ) : (
+                      comments().map((c) => (
+                        <View style={{ padding: 8, borderRadius: 8, gap: 2 }} class="bg-secondary">
+                          <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                            {`${c.author} · 赞 ${c.like_count}`}
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                            {c.text}
+                          </Text>
+                        </View>
+                      ))
+                    )}
+                    {commentCursor() ? (
+                      <Button
+                        onPress={() => {
+                          const cur = items()[activeIndex()];
+                          if (cur) loadComments(cur.id, true);
+                        }}
+                        style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                        class="bg-secondary"
+                      >
+                        <Text class="text-foreground" style={{ fontSize: 11 }}>
+                          加载更多评论
+                        </Text>
+                      </Button>
+                    ) : null}
+                  </View>
                 )}
               </Scroll>
             </View>

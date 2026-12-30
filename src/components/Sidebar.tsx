@@ -100,6 +100,16 @@ export function Sidebar() {
           </Text>
         </Button>
         <Button
+          selected={activeMode() === "downloads"}
+          onPress={() => selectMode("downloads")}
+          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}
+          class="bg-secondary selected:bg-primary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 12 }}>
+            下载管理
+          </Text>
+        </Button>
+        <Button
           selected={activeMode() === "plugins"}
           onPress={() => selectMode("plugins")}
           style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 9, alignItems: "flex-start" }}

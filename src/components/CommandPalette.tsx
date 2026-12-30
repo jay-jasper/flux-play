@@ -46,6 +46,15 @@ export function CommandPalette() {
       },
     },
     {
+      id: "mode:downloads",
+      title: "打开下载管理中心",
+      hint: "无水印并发下载",
+      run: () => {
+        selectMode("downloads");
+        commandPaletteOpen.set(false);
+      },
+    },
+    {
       id: "mode:plugins",
       title: "打开插件市场 (HostGuard)",
       hint: "懂片帝 / 小红书 / 知乎",

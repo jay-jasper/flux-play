@@ -17,6 +17,7 @@ import {
   togglePlayGlobal,
   toggleTheaterMode,
 } from "../stores/appStore";
+import { findActiveCue, type SubtitleCue } from "../utils/vtt";
 
 function fmtTime(secs: number): string {
   const s = Math.max(0, Math.floor(secs));
@@ -32,13 +33,21 @@ export function VideoStage(props: {
   author?: string;
   streamUrl: string;
   danmaku?: string[];
+  subtitles?: SubtitleCue[];
   compact?: boolean;
   onPrev?: () => void;
   onNext?: () => void;
+  onFavorite?: () => void;
+  onDownload?: () => void;
 }) {
   const currentTime = signal<number>(0);
   const duration = signal<number>(0);
   const buffering = signal<boolean>(false);
+
+  const activeSubtitle = () => {
+    if (!props.subtitles || props.subtitles.length === 0) return null;
+    return findActiveCue(props.subtitles, Math.floor(currentTime() * 1000));
+  };
 
   const isHttpStream = () =>
     props.streamUrl.startsWith("http://") || props.streamUrl.startsWith("https://");
@@ -119,6 +128,24 @@ export function VideoStage(props: {
                 </Text>
               </View>
             ))}
+          </View>
+        ) : null}
+
+        {activeSubtitle() ? (
+          <View
+            style={{
+              position: "absolute",
+              bottom: 14,
+              left: 16,
+              right: 16,
+              alignItems: "center",
+            }}
+          >
+            <View style={{ paddingVertical: 4, paddingHorizontal: 12, borderRadius: 8 }} class="bg-popover">
+              <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+                {activeSubtitle()?.text ?? ""}
+              </Text>
+            </View>
           </View>
         ) : null}
       </View>
@@ -246,6 +273,30 @@ export function VideoStage(props: {
                 {drawerOpen() ? "收起抽屉" : "展开抽屉"}
               </Text>
             </Button>
+
+            {props.onFavorite ? (
+              <Button
+                onPress={props.onFavorite}
+                style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+                class="bg-secondary"
+              >
+                <Text class="text-foreground" style={{ fontSize: 11 }}>
+                  收藏
+                </Text>
+              </Button>
+            ) : null}
+
+            {props.onDownload ? (
+              <Button
+                onPress={props.onDownload}
+                style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+                class="bg-secondary"
+              >
+                <Text class="text-foreground" style={{ fontSize: 11 }}>
+                  下载
+                </Text>
+              </Button>
+            ) : null}
           </View>
         ) : null}
       </View>

@@ -603,6 +603,7 @@ dependencies = [
  "ctr",
  "flux-core",
  "flux-net",
+ "serde",
  "tokio",
  "tracing",
 ]

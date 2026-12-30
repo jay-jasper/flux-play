@@ -10,5 +10,6 @@ bytes.workspace = true
 ctr = "0.9"
 flux-core = { path = "../flux-core" }
 flux-net = { path = "../flux-net" }
+serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -7,7 +7,9 @@ import { SettingsView } from "./src/components/SettingsView";
 import { ShortcutModal } from "./src/components/ShortcutModal";
 import { Sidebar } from "./src/components/Sidebar";
 import { ToastBanner } from "./src/components/ToastBanner";
+import { WebViewSignerHost } from "./src/components/WebViewSignerHost";
 import { AudioMode } from "./src/modes/AudioMode";
+import { DownloadsMode } from "./src/modes/DownloadsMode";
 import { LibraryMode } from "./src/modes/LibraryMode";
 import { LiveGridMode } from "./src/modes/LiveGridMode";
 import { PluginMarketMode } from "./src/modes/PluginMarketMode";
@@ -31,6 +33,8 @@ function ActiveScreen() {
       return <AudioMode />;
     case "library":
       return <LibraryMode />;
+    case "downloads":
+      return <DownloadsMode />;
     case "plugins":
       return <PluginMarketMode />;
     case "settings":
@@ -88,6 +92,7 @@ function App() {
       </View>
       {CommandPalette()}
       {ShortcutModal()}
+      {WebViewSignerHost()}
       {ToastBanner()}
     </View>
   );

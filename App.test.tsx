@@ -5,9 +5,14 @@ test("deep interaction walkthrough across themes, gravity/immersive views, live 
   expect(app.texts()).toContain("FluxPlay");
   expect(app.texts()).toContain("抖音");
 
-  // 1. Toggle Light Porcelain theme & open/close Shortcut Cheat-Sheet
-  await app.press("瓷白");
-  expect(app.texts()).toContain("黑洞");
+  // 1. Toggle theme (persisted on disk) & open/close Shortcut Cheat-Sheet
+  if (app.texts().includes("瓷白")) {
+    await app.press("瓷白");
+    expect(app.texts()).toContain("黑洞");
+  } else {
+    await app.press("黑洞");
+    expect(app.texts()).toContain("瓷白");
+  }
   await app.press("快捷键 ?");
   expect(app.texts()).toContain("全局快捷键速查");
   await app.press("关闭");
@@ -49,11 +54,14 @@ test("deep interaction walkthrough across themes, gravity/immersive views, live 
   expect(app.texts()).toContain("隐身模式已开启 · 播放已自动暂停");
   await app.press("恢复画面");
 
-  // 7. Command Palette (⌘K), Library (History & Favorites), Plugin Market & Diagnostics
+  // 7. Command Palette (⌘K), Library (History & Favorites), Downloads, Plugin Market & Diagnostics
   await app.press("⌘K 速搜");
   expect(app.texts()).toContain("快捷命令面板 (⌘K)");
   await app.press("打开历史与收藏中心");
   expect(app.texts()).toContain("历史与收藏中心");
+
+  await app.press("下载管理");
+  expect(app.texts()).toContain("下载管理中心");
 
   await app.press("插件市场");
   expect(app.texts().some((t) => t.includes("懂片帝"))).toBe(true);
