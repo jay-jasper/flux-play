@@ -1,62 +1,132 @@
-import { Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { effect, Scroll, signal, Text, View } from "nsh";
+import { Button, Input } from "nsh/base";
 import { bridge, type MediaItem, type PlatformKey } from "../bridge/engine";
 import { VideoStage } from "../components/VideoStage";
+import {
+  drawerOpen,
+  drawerTab,
+  navSignalSeq,
+  showToast,
+  videoViewMode,
+  type DrawerTab,
+} from "../stores/appStore";
 
 const PLATFORM_META: Record<
   PlatformKey,
-  { name: string; subtitle: string; routeNote: string }
+  { name: string; subtitle: string; routeNote: string; channels: string[]; sampleDanmaku: string[] }
 > = {
   douyin: {
     name: "抖音",
     subtitle: "引力场首页 · 1080p 原生硬解 · 无水印直连 · 双层抗风控签名",
     routeNote: "国内直连",
+    channels: ["推荐", "热榜", "科技", "影视", "知识"],
+    sampleDanmaku: ["60fps 原生硬解太丝滑了", "零写盘内存占用超低", "双击空格点赞支持"],
   },
   tiktok: {
     name: "TikTok",
     subtitle: "For You · WebVTT 多语言字幕 · 海外代理严格隔离",
     routeNote: "海外代理",
+    channels: ["For You", "Following", "Live", "Tech"],
+    sampleDanmaku: ["WebVTT auto-translate ready", "Isolated overseas proxy pool"],
   },
   hongguo: {
     name: "红果短剧",
     subtitle: "免登录匿名设备 · 真人短剧/漫剧 · CENC 实时流式解密（零写盘）",
     routeNote: "国内直连",
+    channels: ["热播短剧", "精品漫剧", "新剧上新", "排行榜"],
+    sampleDanmaku: ["CENC 实时解密秒拖不卡", "免登录直接连播下一季", "画质很清晰"],
   },
   bilibili: {
     name: "哔哩哔哩",
     subtitle: "WBI 签名 · 多清晰度 / 多 CDN 容灾 · XML 分段弹幕",
     routeNote: "国内直连",
+    channels: ["推荐", "热门", "动画", "科技", "游戏"],
+    sampleDanmaku: ["前方高能预警", "多 CDN 并发起播极快", "名场面打卡"],
   },
   youtube: {
     name: "YouTube",
     subtitle: "InnerTube · 多语言字幕 · 章节抽屉 · 海外代理独立通道",
     routeNote: "海外代理",
+    channels: ["Home", "Tech", "Music", "Podcasts"],
+    sampleDanmaku: ["Chapters parsed from description", "Dual subtitles enabled"],
   },
   renren: {
     name: "人人视频",
     subtitle: "美剧 / 韩剧 / 日剧 / 电影 / 动漫 · 多 CDN 容灾与选集",
     routeNote: "国内直连",
+    channels: ["全部", "美剧", "韩剧", "日剧", "动漫"],
+    sampleDanmaku: ["阿里云 CDN 自动容灾", "中英双语字幕同步"],
   },
   mytv: {
     name: "影视 TVBox",
     subtitle: "用户自配 TVBox 订阅 / M3U 直播 / OpenList WebDAV（零内置片源）",
     routeNote: "直连/自定义",
+    channels: ["订阅站点", "M3U 频道", "WebDAV 网盘"],
+    sampleDanmaku: ["纯本地解析，零内置片源"],
   },
-  mylive: { name: "聚合直播", subtitle: "", routeNote: "国内直连" },
-  fanqie: { name: "番茄小说", subtitle: "", routeNote: "国内直连" },
-  ximalaya: { name: "喜马拉雅", subtitle: "", routeNote: "国内直连" },
+  mylive: { name: "聚合直播", subtitle: "", routeNote: "国内直连", channels: [], sampleDanmaku: [] },
+  fanqie: { name: "番茄小说", subtitle: "", routeNote: "国内直连", channels: [], sampleDanmaku: [] },
+  ximalaya: { name: "喜马拉雅", subtitle: "", routeNote: "国内直连", channels: [], sampleDanmaku: [] },
 };
+
+function fmtCount(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}w`;
+  return String(n);
+}
 
 export function VideoFeedMode(props: { platform: PlatformKey }) {
   const items = signal<MediaItem[]>([]);
-  const statusMsg = signal<string>("按需懒加载：点击「加载推荐流」发起请求，未操作前零后台流量");
+  const activeIndex = signal<number>(0);
+  const activeChannel = signal<string>(PLATFORM_META[props.platform].channels[0] ?? "推荐");
+  const searchQuery = signal<string>("");
+  const subUrl = signal<string>("");
+  const statusMsg = signal<string>("按需懒加载：未操作前零后台请求，支持搜索或点击「加载推荐流」");
   const currentTitle = signal<string>(`${PLATFORM_META[props.platform].name} 待播区`);
   const currentStreamUrl = signal<string>("本地 flux-stream 代理就绪（零写盘硬解）");
+  const episodes = signal<{ id: string; index: number; title: string }[]>([]);
 
-  const meta = PLATFORM_META[props.platform];
+  const meta = () => PLATFORM_META[props.platform];
+
+  const playAt = (idx: number) => {
+    const list = items();
+    if (list.length === 0) return;
+    const bounded = ((idx % list.length) + list.length) % list.length;
+    activeIndex.set(bounded);
+    const item = list[bounded];
+    currentTitle.set(item.title);
+    videoViewMode.set("immersive");
+
+    const res = bridge.resolvePlayback(props.platform, item.id);
+    if (res.ok) {
+      currentStreamUrl.set(res.data.local_url);
+      bridge.loadPlayer("main", res.data.local_url);
+      statusMsg.set(
+        `已接入本地流代理（${res.data.quality_label}${res.data.has_cenc ? " · CENC 实时解密" : ""}）`,
+      );
+    } else {
+      statusMsg.set(`解析播放源提示：${res.error}`);
+    }
+
+    if (props.platform === "hongguo" || props.platform === "bilibili" || props.platform === "renren") {
+      const epRes = bridge.listEpisodes(props.platform, item.id);
+      if (epRes.ok) {
+        episodes.set(epRes.data);
+      }
+    }
+  };
+
+  // React to global ↑ / ↓ keyboard shortcuts
+  let lastSeq = navSignalSeq().seq;
+  effect(() => {
+    const sig = navSignalSeq();
+    if (sig.seq !== lastSeq && items().length > 0) {
+      lastSeq = sig.seq;
+      playAt(activeIndex() + (sig.dir === "next" ? 1 : -1));
+    }
+  });
 
   const loadFeed = () => {
-    statusMsg.set("正在通过 Rust 内核拉取推荐流...");
+    statusMsg.set(`正在通过 Rust 内核拉取 ${meta().name} 推荐流...`);
     const res = bridge.fetchFeed(props.platform);
     if (res.ok) {
       items.set(res.data.items);
@@ -69,98 +139,363 @@ export function VideoFeedMode(props: { platform: PlatformKey }) {
     }
   };
 
-  const playItem = (item: MediaItem) => {
-    currentTitle.set(item.title);
-    const res = bridge.resolvePlayback(props.platform, item.id);
+  const runSearch = () => {
+    const q = searchQuery().trim();
+    if (!q) {
+      loadFeed();
+      return;
+    }
+    statusMsg.set(`正在搜索「${q}」...`);
+    const res = bridge.search(props.platform, q);
     if (res.ok) {
-      currentStreamUrl.set(res.data.local_url);
-      bridge.loadPlayer("main", res.data.local_url);
-      statusMsg.set(
-        `已接入本地流代理（${res.data.quality_label}${res.data.has_cenc ? " · CENC 实时解密" : ""}）`,
-      );
+      items.set(res.data.items);
+      statusMsg.set(`搜索「${q}」找到 ${res.data.items.length} 条结果`);
     } else {
-      statusMsg.set(`解析播放源失败：${res.error}`);
+      statusMsg.set(`搜索提示：${res.error}`);
+    }
+  };
+
+  const importTvBoxSub = () => {
+    const url = subUrl().trim();
+    if (!url) {
+      showToast("请先输入 TVBox 订阅 JSON 地址");
+      return;
+    }
+    const res = bridge.mytvLoadSubscription(url);
+    if (res.ok) {
+      statusMsg.set(`已导入 TVBox 订阅：共 ${res.data.site_count} 个站点`);
+      showToast(`导入成功：${res.data.site_count} 个站点`);
+    } else {
+      statusMsg.set(`订阅导入失败：${res.error}`);
     }
   };
 
   return (
-    <View style={{ flex: 1, padding: 18, gap: 12 }}>
+    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+      {/* Header + View Switch */}
       <View style={{ gap: 4 }}>
-        <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
-          {meta.name}
-        </Text>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
+              {meta().name}
+            </Text>
+            <View style={{ paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999 }} class="bg-secondary">
+              <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                {meta().routeNote}
+              </Text>
+            </View>
+          </View>
+
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            <Button
+              selected={videoViewMode() === "gravity"}
+              onPress={() => videoViewMode.set("gravity")}
+              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+              class="bg-secondary selected:bg-primary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 12 }}>
+                引力场视图
+              </Text>
+            </Button>
+            <Button
+              selected={videoViewMode() === "immersive"}
+              onPress={() => videoViewMode.set("immersive")}
+              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
+              class="bg-secondary selected:bg-primary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 12 }}>
+                沉浸播放
+              </Text>
+            </Button>
+            <Button
+              onPress={loadFeed}
+              style={{ paddingVertical: 6, paddingHorizontal: 14, borderRadius: 8 }}
+              class="bg-primary"
+            >
+              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                加载推荐流
+              </Text>
+            </Button>
+          </View>
+        </View>
         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-          {meta.subtitle}
-        </Text>
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <Button
-          onPress={loadFeed}
-          style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 8 }}
-          class="bg-primary"
-        >
-          <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
-            加载推荐流
-          </Text>
-        </Button>
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-          {`路由策略：${meta.routeNote}`}
+          {meta().subtitle}
         </Text>
       </View>
 
-      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+      {/* Search & Channel Pills */}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <View style={{ flex: 1, minWidth: 200 }}>
+          <Input
+            value={searchQuery()}
+            placeholder={`搜索 ${meta().name} 视频 / 作者 / 剧集...`}
+            onChange={(e) => searchQuery.set(e.value)}
+            onSubmit={() => runSearch()}
+            style={{
+              paddingVertical: 7,
+              paddingHorizontal: 12,
+              borderRadius: 9,
+              borderWidth: 1,
+              fontSize: 13,
+            }}
+            class="bg-input border-border text-foreground"
+          />
+        </View>
+        <Button
+          onPress={runSearch}
+          style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 9 }}
+          class="bg-secondary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 12 }}>
+            搜索
+          </Text>
+        </Button>
+
+        {meta().channels.map((ch) => (
+          <Button
+            selected={activeChannel() === ch}
+            onPress={() => {
+              activeChannel.set(ch);
+              showToast(`${meta().name} · 切换频道：${ch}`);
+            }}
+            style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999 }}
+            class="bg-secondary selected:bg-primary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 11 }}>
+              {ch}
+            </Text>
+          </Button>
+        ))}
+      </View>
+
+      {/* TVBox custom subscription bar */}
+      {props.platform === "mytv" ? (
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <View style={{ flex: 1 }}>
+            <Input
+              value={subUrl()}
+              placeholder="输入用户自配 TVBox 订阅 JSON 或 M3U 地址 (https://...)"
+              onChange={(e) => subUrl.set(e.value)}
+              onSubmit={() => importTvBoxSub()}
+              style={{
+                paddingVertical: 7,
+                paddingHorizontal: 12,
+                borderRadius: 9,
+                borderWidth: 1,
+                fontSize: 12,
+              }}
+              class="bg-input border-border text-foreground"
+            />
+          </View>
+          <Button
+            onPress={importTvBoxSub}
+            style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 9 }}
+            class="bg-primary"
+          >
+            <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
+              导入订阅
+            </Text>
+          </Button>
+        </View>
+      ) : null}
+
+      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
         {statusMsg()}
       </Text>
 
-      <View style={{ flex: 1, flexDirection: "row", gap: 14 }}>
-        <View style={{ flex: 2 }}>
-          <VideoStage
-            playerId="main"
-            platformLabel={meta.name}
-            title={currentTitle()}
-            streamUrl={currentStreamUrl()}
-          />
-        </View>
-
-        <View
-          style={{ flex: 1, padding: 12, borderRadius: 12, borderWidth: 1, gap: 8 }}
-          class="bg-card border-border"
-        >
-          <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-            内容列表
-          </Text>
-          <Scroll style={{ flex: 1 }}>
-            <View style={{ gap: 8 }}>
-              {items().length === 0 ? (
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                  暂无列表项，点击右上角「加载推荐流」拉取实时数据。
+      {/* Main Content Area: Gravity Grid vs Immersive Stage + Drawer */}
+      {videoViewMode() === "gravity" ? (
+        <Scroll style={{ flex: 1 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+            {items().length === 0 ? (
+              <View
+                style={{
+                  flex: 1,
+                  minWidth: 280,
+                  padding: 24,
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  gap: 10,
+                }}
+                class="bg-card border-border"
+              >
+                <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "600" }}>
+                  {`${meta().name} · 引力场已就绪`}
                 </Text>
-              ) : (
-                items().map((item) => (
+                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                  点击上方「加载推荐流」或输入关键词回车搜索；也可点击「沉浸播放」直接进入全屏硬解舞台（支持 Space 播停、↑/↓ 切条、S 切画幅、T 影院模式）。
+                </Text>
+                <View style={{ flexDirection: "row", gap: 8 }}>
                   <Button
-                    onPress={() => playItem(item)}
-                    style={{
-                      padding: 10,
-                      borderRadius: 8,
-                      alignItems: "flex-start",
-                    }}
+                    onPress={loadFeed}
+                    style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
+                    class="bg-primary"
+                  >
+                    <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                      立即拉取推荐流
+                    </Text>
+                  </Button>
+                  <Button
+                    onPress={() => videoViewMode.set("immersive")}
+                    style={{ paddingVertical: 8, paddingHorizontal: 16, borderRadius: 9 }}
                     class="bg-secondary"
                   >
-                    <View style={{ gap: 2 }}>
-                      <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "500" }}>
-                        {item.title}
-                      </Text>
-                      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                        {item.author}
-                      </Text>
-                    </View>
+                    <Text class="text-foreground" style={{ fontSize: 12 }}>
+                      进入沉浸舞台
+                    </Text>
                   </Button>
-                ))
-              )}
+                </View>
+              </View>
+            ) : (
+              items().map((item, idx) => (
+                <Button
+                  onPress={() => playAt(idx)}
+                  style={{
+                    width: 240,
+                    padding: 12,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    alignItems: "flex-start",
+                    gap: 6,
+                  }}
+                  class="bg-card border-border"
+                >
+                  <View style={{ gap: 4 }}>
+                    <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "600" }}>
+                      {item.title}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                      {`${item.author} · 赞 ${fmtCount(item.like_count)}`}
+                    </Text>
+                    {item.episode_count ? (
+                      <Text class="text-primary" style={{ fontSize: 11 }}>
+                        {`共 ${item.episode_count} 集 · 免登录连播`}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Button>
+              ))
+            )}
+          </View>
+        </Scroll>
+      ) : (
+        <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 12, minWidth: 0 }}>
+          <View style={{ flex: 2, minWidth: 280 }}>
+            <VideoStage
+              playerId="main"
+              platformLabel={meta().name}
+              title={currentTitle()}
+              streamUrl={currentStreamUrl()}
+              danmaku={meta().sampleDanmaku}
+              onPrev={() => playAt(activeIndex() - 1)}
+              onNext={() => playAt(activeIndex() + 1)}
+            />
+          </View>
+
+          {drawerOpen() ? (
+            <View
+              style={{ flex: 1, minWidth: 220, padding: 12, borderRadius: 14, borderWidth: 1, gap: 10 }}
+              class="bg-card border-border"
+            >
+              <View style={{ flexDirection: "row", gap: 4, flexWrap: "wrap" }}>
+                {(
+                  [
+                    { id: "playlist", label: "队列" },
+                    { id: "episodes", label: "选集" },
+                    { id: "comments", label: "评论" },
+                    { id: "danmaku", label: "弹幕" },
+                  ] as { id: DrawerTab; label: string }[]
+                ).map((t) => (
+                  <Button
+                    selected={drawerTab() === t.id}
+                    onPress={() => drawerTab.set(t.id)}
+                    style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
+                    class="bg-secondary selected:bg-primary"
+                  >
+                    <Text class="text-foreground" style={{ fontSize: 11 }}>
+                      {t.label}
+                    </Text>
+                  </Button>
+                ))}
+              </View>
+
+              <Scroll style={{ flex: 1 }}>
+                {drawerTab() === "playlist" ? (
+                  <View style={{ gap: 6 }}>
+                    {items().length === 0 ? (
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        播放队列为空，点击「加载推荐流」填充列表。
+                      </Text>
+                    ) : (
+                      items().map((item, idx) => (
+                        <Button
+                          selected={activeIndex() === idx}
+                          onPress={() => playAt(idx)}
+                          style={{ padding: 9, borderRadius: 8, alignItems: "flex-start" }}
+                          class="bg-secondary selected:bg-primary"
+                        >
+                          <View style={{ gap: 2 }}>
+                            <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "500" }}>
+                              {item.title}
+                            </Text>
+                            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
+                              {item.author}
+                            </Text>
+                          </View>
+                        </Button>
+                      ))
+                    )}
+                  </View>
+                ) : drawerTab() === "episodes" ? (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    {episodes().length === 0 ? (
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        当前条目暂无分集目录（红果短剧 / B 站多 P / 人人剧集加载后自动展示）。
+                      </Text>
+                    ) : (
+                      episodes().map((ep) => (
+                        <Button
+                          onPress={() => {
+                            const cur = items()[activeIndex()];
+                            if (!cur) return;
+                            const res = bridge.resolvePlayback(props.platform, cur.id, ep.id);
+                            if (res.ok) {
+                              currentTitle.set(`${cur.title} · ${ep.title}`);
+                              currentStreamUrl.set(res.data.local_url);
+                              bridge.loadPlayer("main", res.data.local_url);
+                              showToast(`已切换至 ${ep.title}`);
+                            }
+                          }}
+                          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8 }}
+                          class="bg-secondary"
+                        >
+                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                            {ep.title}
+                          </Text>
+                        </Button>
+                      ))
+                    )}
+                  </View>
+                ) : drawerTab() === "danmaku" ? (
+                  <View style={{ gap: 6 }}>
+                    {meta().sampleDanmaku.map((d) => (
+                      <View style={{ padding: 8, borderRadius: 8 }} class="bg-secondary">
+                        <Text class="text-foreground" style={{ fontSize: 12 }}>
+                          {d}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                    评论区按需拉取，播放条目后可查看热门评论与点赞数。
+                  </Text>
+                )}
+              </Scroll>
             </View>
-          </Scroll>
+          ) : null}
         </View>
-      </View>
+      )}
     </View>
   );
 }

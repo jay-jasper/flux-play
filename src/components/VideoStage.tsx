@@ -1,82 +1,253 @@
-import { signal, Text, View } from "nsh";
+import { signal, Text, Video, View } from "nsh";
 import { Button } from "nsh/base";
 import { NativeVideoView } from "fluxplay-native";
-import { bridge } from "../bridge/engine";
-import { globalRate, globalScaleMode } from "../stores/appStore";
+import {
+  cycleRateGlobal,
+  cycleScaleGlobal,
+  danmakuEnabled,
+  drawerOpen,
+  globalRate,
+  globalScaleMode,
+  globalVolume,
+  isMuted,
+  isPlaying,
+  showToast,
+  theaterMode,
+  toggleMuteGlobal,
+  togglePlayGlobal,
+  toggleTheaterMode,
+} from "../stores/appStore";
 
-const SCALE_PRESETS = ["fit", "fill", "110%", "125%", "150%", "16:9", "9:16"];
-const RATE_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0];
+function fmtTime(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
 
 export function VideoStage(props: {
   playerId: string;
   platformLabel: string;
   title: string;
+  author?: string;
   streamUrl: string;
+  danmaku?: string[];
+  compact?: boolean;
+  onPrev?: () => void;
+  onNext?: () => void;
 }) {
-  const playing = signal(true);
+  const currentTime = signal<number>(0);
+  const duration = signal<number>(0);
+  const buffering = signal<boolean>(false);
 
-  const togglePlay = () => {
-    const next = !playing();
-    playing.set(next);
-    if (next) {
-      bridge.play(props.playerId);
-    } else {
-      bridge.pause(props.playerId);
-    }
-  };
+  const isHttpStream = () =>
+    props.streamUrl.startsWith("http://") || props.streamUrl.startsWith("https://");
 
-  const cycleScale = () => {
-    const idx = SCALE_PRESETS.indexOf(globalScaleMode());
-    const next = SCALE_PRESETS[(idx + 1) % SCALE_PRESETS.length];
-    globalScaleMode.set(next);
-    bridge.setScaleMode(props.playerId, next);
-  };
-
-  const cycleRate = () => {
-    const idx = RATE_PRESETS.indexOf(globalRate());
-    const next = RATE_PRESETS[(idx + 1) % RATE_PRESETS.length];
-    globalRate.set(next);
-    bridge.setRate(props.playerId, next);
+  const statusText = () => {
+    if (buffering()) return "缓冲中...";
+    if (!isPlaying()) return "已暂停";
+    return isHttpStream() ? "AVFoundation 原生硬解 · 零写盘" : "硬解播放就绪 · 零写盘";
   };
 
   return (
     <View style={{ flex: 1, gap: 10 }}>
-      <NativeVideoView
-        playerId={props.playerId}
-        platformLabel={props.platformLabel}
-        title={props.title}
-        streamUrl={props.streamUrl}
-        statusLabel={playing() ? "硬解播放中 · 零写盘" : "已暂停"}
-        onTogglePlay={togglePlay}
-      />
-      <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-        <Button
-          onPress={togglePlay}
-          style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-          class="bg-primary"
-        >
-          <Text class="text-primary-foreground" style={{ fontSize: 12 }}>
-            {playing() ? "暂停" : "播放"}
+      <View
+        style={{
+          flex: 1,
+          minHeight: props.compact ? 70 : 160,
+          borderRadius: 14,
+          overflow: "hidden",
+          borderWidth: 1,
+        }}
+        class="bg-card border-border"
+      >
+        {isHttpStream() ? (
+          <Video
+            src={props.streamUrl}
+            paused={!isPlaying()}
+            muted={isMuted()}
+            volume={globalVolume()}
+            rate={globalRate()}
+            controls={false}
+            style={{ flex: 1 }}
+            onProgress={(e) => {
+              currentTime.set(e.currentTime);
+              duration.set(e.duration);
+            }}
+            onBuffer={(e) => buffering.set(e.isBuffering)}
+            onEnd={() => {
+              if (props.onNext) {
+                showToast("播放结束，自动连播下一条");
+                props.onNext();
+              }
+            }}
+            onError={(e) => showToast(`播放提示：${e.message}`)}
+          />
+        ) : (
+          <NativeVideoView
+            playerId={props.playerId}
+            platformLabel={props.platformLabel}
+            title={props.title}
+            streamUrl={props.streamUrl}
+            statusLabel={statusText()}
+            onTogglePlay={togglePlayGlobal}
+          />
+        )}
+
+        {danmakuEnabled() && props.danmaku && props.danmaku.length > 0 ? (
+          <View
+            style={{
+              position: "absolute",
+              top: 12,
+              left: 14,
+              right: 14,
+              gap: 6,
+            }}
+          >
+            {props.danmaku.slice(0, 3).map((dm) => (
+              <View
+                style={{
+                  alignSelf: "flex-start",
+                  paddingVertical: 3,
+                  paddingHorizontal: 10,
+                  borderRadius: 999,
+                }}
+                class="bg-popover"
+              >
+                <Text class="text-foreground" style={{ fontSize: 11 }}>
+                  {dm}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      <View
+        style={{
+          paddingVertical: 8,
+          paddingHorizontal: 12,
+          borderRadius: 12,
+          borderWidth: 1,
+          gap: 8,
+        }}
+        class="bg-card border-border"
+      >
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+          <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600", flex: 1 }}>
+            {props.title}
           </Text>
-        </Button>
-        <Button
-          onPress={cycleRate}
-          style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-          class="bg-secondary"
-        >
-          <Text class="text-foreground" style={{ fontSize: 12 }}>
-            {`倍速 ${globalRate()}x`}
+          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            {`${fmtTime(currentTime())} / ${fmtTime(duration())}`}
           </Text>
-        </Button>
-        <Button
-          onPress={cycleScale}
-          style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 }}
-          class="bg-secondary"
-        >
-          <Text class="text-foreground" style={{ fontSize: 12 }}>
-            {`画幅 ${globalScaleMode()}`}
-          </Text>
-        </Button>
+        </View>
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+          {props.onPrev ? (
+            <Button
+              onPress={props.onPrev}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                上一条
+              </Text>
+            </Button>
+          ) : null}
+
+          <Button
+            onPress={togglePlayGlobal}
+            style={{ paddingVertical: 4, paddingHorizontal: 10, borderRadius: 7 }}
+            class="bg-primary"
+          >
+            <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+              {isPlaying() ? "暂停" : "播放"}
+            </Text>
+          </Button>
+
+          {props.onNext ? (
+            <Button
+              onPress={props.onNext}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                下一条
+              </Text>
+            </Button>
+          ) : null}
+
+          <Button
+            onPress={toggleMuteGlobal}
+            style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+            class="bg-secondary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 11 }}>
+              {isMuted() ? "取消静音" : "静音"}
+            </Text>
+          </Button>
+
+          <Button
+            onPress={cycleRateGlobal}
+            style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+            class="bg-secondary"
+          >
+            <Text class="text-foreground" style={{ fontSize: 11 }}>
+              {`${globalRate()}x`}
+            </Text>
+          </Button>
+        </View>
+
+        {!props.compact ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <Button
+              onPress={cycleScaleGlobal}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                {`画幅 ${globalScaleMode()}`}
+              </Text>
+            </Button>
+
+            <Button
+              selected={danmakuEnabled()}
+              onPress={() => {
+                const next = !danmakuEnabled();
+                danmakuEnabled.set(next);
+                showToast(next ? "弹幕已开启" : "弹幕已关闭");
+              }}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary selected:bg-primary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                {danmakuEnabled() ? "弹幕开" : "弹幕关"}
+              </Text>
+            </Button>
+
+            <Button
+              selected={theaterMode()}
+              onPress={toggleTheaterMode}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary selected:bg-primary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                {theaterMode() ? "退出影院" : "影院模式"}
+              </Text>
+            </Button>
+
+            <Button
+              selected={drawerOpen()}
+              onPress={() => drawerOpen.update((v) => !v)}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, borderRadius: 7 }}
+              class="bg-secondary selected:bg-primary"
+            >
+              <Text class="text-foreground" style={{ fontSize: 11 }}>
+                {drawerOpen() ? "收起抽屉" : "展开抽屉"}
+              </Text>
+            </Button>
+          </View>
+        ) : null}
       </View>
     </View>
   );

@@ -4,13 +4,13 @@ import { plugins, togglePlugin } from "../stores/appStore";
 
 export function PluginMarketMode() {
   return (
-    <View style={{ flex: 1, padding: 18, gap: 14 }}>
+    <View style={{ flex: 1, padding: 16, gap: 12 }}>
       <View style={{ gap: 2 }}>
         <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700" }}>
           插件市场 (HostGuard 沙箱)
         </Text>
         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-          未启用插件零加载、零后台请求；所有网络访问受 plugin.json 域名白名单约束
+          未启用插件零加载、零后台请求；所有网络访问受 plugin.json 域名白名单强制拦截
         </Text>
       </View>
 
@@ -25,6 +25,7 @@ export function PluginMarketMode() {
                 flexDirection: "row",
                 justifyContent: "space-between",
                 alignItems: "center",
+                gap: 12,
               }}
               class="bg-card border-border"
             >
@@ -36,7 +37,7 @@ export function PluginMarketMode() {
                   {p.manifest.description}
                 </Text>
                 <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                  {`允许域名：${p.manifest.allowed_hosts.join(", ")}`}
+                  {`HostGuard 白名单：${p.manifest.allowed_hosts.join(", ")}`}
                 </Text>
               </View>
               <Button

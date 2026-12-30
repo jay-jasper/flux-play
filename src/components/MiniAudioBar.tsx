@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { bridge } from "../bridge/engine";
-import { miniAudio } from "../stores/appStore";
+import { miniAudio, showToast } from "../stores/appStore";
 
 export function MiniAudioBar() {
   const track = miniAudio();
@@ -19,6 +19,21 @@ export function MiniAudioBar() {
     miniAudio.set({ ...track, playing: nextPlaying });
   };
 
+  const cycleRate = () => {
+    const rates = [1.0, 1.25, 1.5, 2.0];
+    const nextRate = rates[(rates.indexOf(track.rate) + 1) % rates.length];
+    bridge.setRate("audio-bg", nextRate);
+    miniAudio.set({ ...track, rate: nextRate });
+    showToast(`有声书倍速：${nextRate}x`);
+  };
+
+  const cycleSleep = () => {
+    const presets = [0, 15, 30, 60];
+    const nextSleep = presets[(presets.indexOf(track.sleepMinutes) + 1) % presets.length];
+    miniAudio.set({ ...track, sleepMinutes: nextSleep });
+    showToast(nextSleep > 0 ? `已设定时关闭：${nextSleep} 分钟` : "已关闭定时停止");
+  };
+
   return (
     <View
       style={{
@@ -28,18 +43,37 @@ export function MiniAudioBar() {
         paddingVertical: 8,
         paddingHorizontal: 14,
         borderTopWidth: 1,
+        gap: 10,
       }}
       class="bg-card border-border"
     >
-      <View style={{ gap: 2 }}>
+      <View style={{ flex: 1, gap: 2 }}>
         <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
           {`后台听书：${track.title}`}
         </Text>
         <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-          {track.author}
+          {`${track.author} · ${track.rate}x${track.sleepMinutes > 0 ? ` · 定时 ${track.sleepMinutes}m` : ""}`}
         </Text>
       </View>
-      <View style={{ flexDirection: "row", gap: 8 }}>
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        <Button
+          onPress={cycleRate}
+          style={{ paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6 }}
+          class="bg-secondary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 11 }}>
+            {`${track.rate}x`}
+          </Text>
+        </Button>
+        <Button
+          onPress={cycleSleep}
+          style={{ paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6 }}
+          class="bg-secondary"
+        >
+          <Text class="text-foreground" style={{ fontSize: 11 }}>
+            {track.sleepMinutes > 0 ? `${track.sleepMinutes}m` : "定时"}
+          </Text>
+        </Button>
         <Button
           onPress={toggle}
           style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}

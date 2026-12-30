@@ -164,6 +164,22 @@ export const bridge = {
     return unwrap<boolean>(rustEngine.setOverseasProxy(url));
   },
 
+  saveSecret(key: string, value: string) {
+    return unwrap<boolean>(rustEngine.saveSecret(key, value));
+  },
+
+  listEpisodes(platform: PlatformKey, seriesId: string) {
+    return unwrap<{ id: string; index: number; title: string; duration_secs: number; is_free: boolean }[]>(
+      rustEngine.listEpisodes(platform, seriesId),
+    );
+  },
+
+  mytvLoadSubscription(url: string) {
+    return unwrap<{ site_count: number; sites: { key: string; name: string; api: string }[] }>(
+      rustEngine.mytvLoadSubscription(url),
+    );
+  },
+
   fetchFeed(platform: PlatformKey, cursor = "") {
     return unwrap<FeedPage>(rustEngine.fetchFeed(platform, cursor));
   },
