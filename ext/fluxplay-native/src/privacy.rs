@@ -27,7 +27,7 @@ pub fn drain_events() -> Vec<VisionEvent> {
 }
 
 #[allow(dead_code)]
-fn push_event(kind: &str, name: &str, count: i32) {
+pub(crate) fn push_event(kind: &str, name: &str, count: i32) {
     if let Ok(mut q) = queue().lock() {
         if q.len() >= 16 {
             q.pop_front();

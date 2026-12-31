@@ -4,290 +4,778 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#0b0f17" />
   <link rel="manifest" href="/manifest.json" />
-  <title>FluxPlay 局域网影院</title>
+  <title>FluxPlay 随身影院</title>
   <style>
-    :root { --bg:#0b0f17; --card:#141b28; --muted:#8c9ab5; --fg:#f1f5f9; --accent:#38bdf8; --border:rgba(255,255,255,.08); }
-    * { box-sizing:border-box; margin:0; padding:0; }
-    body { font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--fg); min-height:100vh; }
-    header { position:sticky; top:0; z-index:20; display:flex; gap:10px; align-items:center; padding:12px 16px; background:rgba(11,15,23,.86); backdrop-filter:blur(16px); border-bottom:1px solid var(--border); flex-wrap:wrap; }
-    .brand { font-weight:700; font-size:17px; letter-spacing:.3px; color:var(--accent); cursor:pointer; }
-    .search { flex:1; min-width:180px; display:flex; gap:8px; }
-    input, select, button { font:inherit; border-radius:12px; border:1px solid var(--border); background:var(--card); color:var(--fg); padding:8px 12px; outline:none; }
-    input { flex:1; }
-    button { cursor:pointer; transition:.15s; }
-    button:hover { border-color:var(--accent); }
-    button.primary { background:var(--accent); color:#04121d; border-color:var(--accent); font-weight:600; }
-    main { max-width:1200px; margin:0 auto; padding:16px; }
-    .tabs { display:flex; gap:8px; overflow-x:auto; padding-bottom:12px; }
-    .tab { white-space:nowrap; padding:6px 14px; border-radius:999px; font-size:13px; background:var(--card); border:1px solid var(--border); color:var(--muted); cursor:pointer; }
-    .tab.active { background:var(--accent); color:#04121d; font-weight:600; border-color:var(--accent); }
-    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:14px; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; cursor:pointer; transition:transform .15s; }
-    .card:hover, .card:focus { transform:translateY(-2px); border-color:rgba(56,189,248,.75); outline:2px solid var(--accent); }
-    button:focus { outline:2px solid var(--accent); }
-    .card img { width:100%; aspect-ratio:3/4; object-fit:cover; background:#1c2536; display:block; }
-    .card .meta { padding:10px; }
-    .card .title { font-size:13px; font-weight:600; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-    .card .sub { font-size:11px; color:var(--muted); margin-top:4px; }
-    .panel { background:var(--card); border:1px solid var(--border); border-radius:20px; padding:18px; margin-bottom:16px; }
-    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
-    .ep-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; margin-top:12px; }
-    .video-wrap { position:relative; background:#000; border-radius:16px; overflow:hidden; aspect-ratio:16/9; width:100%; }
-    video { width:100%; height:100%; display:block; }
-    .bt-hud { position:absolute; top:12px; left:12px; background:rgba(0,0,0,.65); padding:6px 10px; border-radius:10px; font-size:12px; color:#e2e8f0; display:none; }
-    .pin-modal { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:50; }
-    .pin-box { width:300px; background:var(--card); border:1px solid var(--border); border-radius:20px; padding:22px; text-align:center; display:flex; flex-direction:column; gap:12px; }
-    .muted { color:var(--muted); font-size:13px; }
+    :root {
+      --bg: #0b0f17;
+      --surface: #111827;
+      --card: #161f30;
+      --card-2: #1c273b;
+      --muted: #8c9ab5;
+      --fg: #f1f5f9;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --danger: #f87171;
+      --ok: #34d399;
+      --border: rgba(255, 255, 255, 0.08);
+      --target-size: 24px;
+    }
+    @media (pointer: coarse) {
+      :root { --target-size: 44px; }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html {
+      scroll-padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+      scroll-padding-top: calc(4rem + env(safe-area-inset-top, 0px));
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      min-block-size: 100dvh;
+      overflow-wrap: break-word;
+      padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    }
+    h1, h2, h3 { text-wrap: balance; }
+    p, li { text-wrap: pretty; }
+    img, video { max-inline-size: 100%; block-size: auto; }
+    :where(a, code) { overflow-wrap: anywhere; }
+
+    :where(button, select, textarea, input:not([type="checkbox"], [type="radio"]), [role="button"], nav button) {
+      min-block-size: var(--target-size);
+      min-inline-size: var(--target-size);
+    }
+
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      padding-top: max(10px, env(safe-area-inset-top, 0px));
+      padding-bottom: 10px;
+      padding-left: max(14px, env(safe-area-inset-left, 0px));
+      padding-right: max(14px, env(safe-area-inset-right, 0px));
+      background: rgba(11, 15, 23, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: 0.3px;
+      color: var(--accent);
+      background: transparent;
+      border: 0;
+      padding: 4px 6px;
+      cursor: pointer;
+    }
+    .search-bar {
+      flex: 1;
+      min-inline-size: 180px;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    input, select, textarea, button {
+      font: inherit;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      padding: 8px 12px;
+      outline: none;
+    }
+    input, textarea { flex: 1; min-inline-size: 0; }
+    button {
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.1s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    button:hover { border-color: rgba(56, 189, 248, 0.6); }
+    button:active { transform: scale(0.97); }
+    button:focus-visible, .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button.primary { background: var(--accent); color: #04121d; border-color: var(--accent); font-weight: 600; }
+    button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+    button.danger { border-color: rgba(248, 113, 113, 0.4); color: var(--danger); }
+    button.pill { border-radius: 999px; font-size: 13px; padding: 6px 14px; }
+    button.pill.active { background: var(--accent); color: #04121d; border-color: var(--accent); font-weight: 600; }
+
+    main {
+      max-inline-size: 1120px;
+      margin: 0 auto;
+      padding: 14px max(14px, env(safe-area-inset-left, 0px)) 20px max(14px, env(safe-area-inset-right, 0px));
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 10px;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+
+    .grid-wrap { container: cards / inline-size; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @container cards (inline-size > 480px) {
+      .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @container cards (inline-size > 720px) {
+      .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @container cards (inline-size > 960px) {
+      .grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s;
+      display: flex;
+      flex-direction: column;
+    }
+    .card:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.55); }
+    .card img {
+      width: 100%;
+      aspect-ratio: 3 / 4;
+      object-fit: cover;
+      background: #1c2536;
+      display: block;
+    }
+    .card.wide img { aspect-ratio: 16 / 9; }
+    .card .meta { padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+    .card .title {
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .card .sub { font-size: 11px; color: var(--muted); }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .between { justify-content: space-between; }
+    .col { display: flex; flex-direction: column; gap: 10px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .stat-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 8px;
+      text-align: center;
+    }
+    .stat-num { font-size: 20px; font-weight: 700; color: var(--accent); }
+    .stat-lbl { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .ep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    /* Video Player + Danmaku + Double-Tap Seek */
+    .video-wrap {
+      position: relative;
+      background: #000;
+      border-radius: 16px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      width: 100%;
+    }
+    .video-wrap video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+    }
+    .danmaku-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .dm-item {
+      position: absolute;
+      white-space: nowrap;
+      font-size: 15px;
+      font-weight: 600;
+      color: #fff;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+      will-change: transform;
+      animation: dmMove linear forwards;
+    }
+    @keyframes dmMove {
+      from { transform: translateX(100vw); }
+      to { transform: translateX(-120%); }
+    }
+    .bt-hud {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(0, 0, 0, 0.72);
+      padding: 5px 10px;
+      border-radius: 10px;
+      font-size: 12px;
+      color: #e2e8f0;
+      display: none;
+      pointer-events: none;
+    }
+    .seek-pill {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 600;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    .seek-pill.show { opacity: 1; }
+
+    /* List items */
+    .list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      border-radius: 14px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+    }
+    .list-item img {
+      width: 56px;
+      height: 72px;
+      border-radius: 10px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: #1c2536;
+    }
+    .list-body { flex: 1; min-inline-size: 0; }
+    .list-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+
+    /* Bottom Navigation Bar */
+    nav.bottom-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 30;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      background: rgba(15, 21, 34, 0.94);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+      padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+      padding-left: max(6px, env(safe-area-inset-left, 0px));
+      padding-right: max(6px, env(safe-area-inset-right, 0px));
+    }
+    nav.bottom-bar button {
+      flex-direction: column;
+      gap: 2px;
+      background: transparent;
+      border: 0;
+      border-radius: 12px;
+      padding: 4px 2px;
+      color: var(--muted);
+      font-size: 11px;
+      min-block-size: 48px;
+    }
+    nav.bottom-bar button .ico { font-size: 18px; line-height: 1.1; }
+    nav.bottom-bar button.active { color: var(--accent); font-weight: 600; }
+
+    /* Native <dialog> Modals */
+    dialog {
+      margin: auto;
+      width: min(92vw, 420px);
+      background: var(--surface);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px;
+    }
+    dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+    dialog:modal { overscroll-behavior: contain; }
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.78);
+      backdrop-filter: blur(6px);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+
+    /* Mobile Boss Disguise Mode */
+    #disguiseScreen {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: #ffffff;
+      color: #1e293b;
+      display: none;
+      flex-direction: column;
+      padding: max(20px, env(safe-area-inset-top, 0px)) 18px max(20px, env(safe-area-inset-bottom, 0px));
+      overflow-y: auto;
+    }
+    #disguiseScreen.active { display: flex; }
+    .memo-item {
+      padding: 12px 0;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      color: #f8fafc;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand" onclick="showHome()">FluxPlay Web</div>
-    <button onclick="openHandoff()" title="继续播放桌面端正在看的视频">接力续播</button>
-    <button onclick="openReview()" title="用手机刷桌面端看番攒的多媒体生词闪卡">生词复习</button>
-    <form class="search" onsubmit="event.preventDefault(); doSearch();">
-      <input id="q" placeholder="搜索番剧、第三方规则源、B站或本地视频..." />
-      <select id="plat">
-        <option value="bangumi">番剧目录</option>
-        <option value="mytv">第三方片源</option>
-        <option value="bilibili">哔哩哔哩</option>
-        <option value="local">本地视频</option>
-      </select>
-      <button class="primary" type="submit">搜索</button>
+  <header class="topbar">
+    <button type="button" class="brand" onclick="switchTab('anime')">FluxPlay</button>
+    <form class="search-bar" onsubmit="event.preventDefault(); doSearch();">
+      <input id="q" type="search" placeholder="搜番剧 / 第三方源 / B站 / 本地..." aria-label="搜索内容" />
+      <button class="primary" type="submit">搜</button>
     </form>
+    <button type="button" onclick="openHandoff()" title="继续播放桌面端正在看的视频" aria-label="接力续播">接力</button>
   </header>
 
   <main id="app"></main>
 
-  <div class="pin-modal" id="pinModal">
-    <div class="pin-box">
-      <h3>需要访问 PIN 码</h3>
-      <p class="muted">请输入桌面端 FluxPlay 设置的局域网 PIN 码</p>
-      <input id="pinInput" type="password" placeholder="输入 PIN 码" />
-      <button class="primary" onclick="submitPin()">解锁进入</button>
-      <p id="pinErr" style="color:#f87171;font-size:12px;"></p>
+  <nav class="bottom-bar" aria-label="主导航">
+    <button type="button" id="nav-anime" class="active" onclick="switchTab('anime')">
+      <span class="ico" aria-hidden="true">📺</span><span>追番</span>
+    </button>
+    <button type="button" id="nav-discover" onclick="switchTab('discover')">
+      <span class="ico" aria-hidden="true">🧭</span><span>发现</span>
+    </button>
+    <button type="button" id="nav-library" onclick="switchTab('library')">
+      <span class="ico" aria-hidden="true">📚</span><span>剧库</span>
+    </button>
+    <button type="button" id="nav-study" onclick="switchTab('study')">
+      <span class="ico" aria-hidden="true">🎓</span><span>学习</span>
+    </button>
+    <button type="button" id="nav-more" onclick="switchTab('more')">
+      <span class="ico" aria-hidden="true">⚙️</span><span>更多</span>
+    </button>
+  </nav>
+
+  <!-- Native Modal: PIN Unlock -->
+  <dialog id="pinDialog" closedby="none" aria-labelledby="pinTitle">
+    <h1 id="pinTitle" style="font-size:18px;">需要访问 PIN 码</h1>
+    <p class="muted">请输入桌面端 FluxPlay 设置的局域网访问 PIN 码</p>
+    <input id="pinInput" type="password" inputmode="numeric" placeholder="输入 PIN 码" autofocus />
+    <p id="pinErr" style="color:var(--danger);font-size:12px;min-height:16px;"></p>
+    <button type="button" class="primary" onclick="submitPin()">解锁进入</button>
+  </dialog>
+
+  <!-- Native Modal: DLNA Cast Picker -->
+  <dialog id="dlnaDialog" closedby="any" aria-labelledby="dlnaTitle">
+    <div class="row between">
+      <h1 id="dlnaTitle" style="font-size:17px;">DLNA 局域网投屏</h1>
+      <button type="button" class="ghost" onclick="document.getElementById('dlnaDialog').close()" aria-label="关闭">✕</button>
     </div>
+    <div id="dlnaBody" class="col"><p class="muted">正在搜索局域网电视与投影仪...</p></div>
+  </dialog>
+
+  <!-- Mobile Boss Disguise Mode -->
+  <div id="disguiseScreen" aria-label="工作备忘录">
+    <div class="row between" style="margin-bottom:14px;">
+      <h2 id="disguiseTitle" style="font-size:18px;color:#0f172a;">Q4 项目排期与待办</h2>
+      <button type="button" style="background:#f1f5f9;color:#475569;border-color:#cbd5e1;font-size:12px;" onclick="toggleMobileDisguise(false)">返回</button>
+    </div>
+    <div class="memo-item"><strong>1. 接口联调与灰度发布</strong><br/><span style="color:#64748b;">本周五前完成核心链路压测与日志告警配置。</span></div>
+    <div class="memo-item"><strong>2. 跨端兼容性回归</strong><br/><span style="color:#64748b;">核对 macOS / Windows / Linux 构建产物签名与自动更新清单。</span></div>
+    <div class="memo-item"><strong>3. 性能指标复盘</strong><br/><span style="color:#64748b;">冷启动耗时优化至 800ms 以内，降低内存峰值占用 15%。</span></div>
+    <div class="memo-item"><strong>4. 下周迭代评审材料</strong><br/><span style="color:#64748b;">整理用户反馈 TOP 5 与技术债清理优先级。</span></div>
   </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
   <script>
     const DAYS = ["周一","周二","周三","周四","周五","周六","周日"];
-    let currentDay = String(new Date().getDay() || 7);
-    let hls = null, btTimer = null;
+    const PLATFORMS = [
+      { id: "bangumi", name: "番剧" },
+      { id: "mytv", name: "第三方源" },
+      { id: "bilibili", name: "B站" },
+      { id: "douyin", name: "抖音" },
+      { id: "xiaohongshu", name: "小红书" },
+      { id: "youtube", name: "YouTube" },
+      { id: "ximalaya", name: "喜马拉雅" },
+      { id: "podcast", name: "播客" },
+      { id: "local", name: "本地视频" },
+    ];
 
-    async function api(url) {
-      const r = await fetch(url);
+    let activeTab = "anime";
+    let currentDay = String(new Date().getDay() || 7);
+    let discoverPlat = "bilibili";
+    let librarySub = "favorites";
+    let studySub = "review";
+    let hls = null, btTimer = null, historyTimer = null, dmTimer = null;
+    let dmList = [], dmEnabled = true, dmIdx = 0;
+    let curPlaying = null;
+    let mediaRec = null, recChunks = [], recAudioUrl = "";
+
+    // Safari light-dismiss fallback for <dialog closedby="any">
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e, dlg) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+        let downOut = false;
+        dlg.addEventListener("pointerdown", (e) => { downOut = outside(e, dlg); });
+        dlg.addEventListener("pointerup", (e) => { if (downOut && outside(e, dlg)) dlg.close(); });
+      }
+    }
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(window.__toastT);
+      window.__toastT = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+    }
+
+    function fmtTime(sec) {
+      const s = Math.max(0, Math.floor(sec || 0));
+      const m = Math.floor(s / 60), r = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
+
+    async function api(url, opts) {
+      const r = await fetch(url, opts);
       if (r.status === 401) {
-        document.getElementById("pinModal").style.display = "flex";
-        throw new Error("需要 PIN 码");
+        const dlg = document.getElementById("pinDialog");
+        if (!dlg.open) dlg.showModal();
+        throw new Error("需要输入 PIN 码");
       }
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "请求失败");
       return j.data;
     }
 
+    async function postApi(url, data) {
+      return api(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data || {}),
+      });
+    }
+
     async function submitPin() {
       const pin = document.getElementById("pinInput").value.trim();
-      const r = await fetch("/api/auth", { method:"POST", body:JSON.stringify({ pin }) });
+      const r = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
       const j = await r.json();
       if (j.ok) {
-        document.getElementById("pinModal").style.display = "none";
-        async function openReview() {
-      stopPlayer();
-      const app = document.getElementById("app");
-      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回</button><h3>手机多媒体闪卡复习</h3></div><div id="revBox" class="panel"><p class="muted">加载生词本...</p></div>`;
-      try {
-        const cards = await api("/api/study/cards");
-        const now = Date.now();
-        const due = (cards || []).filter(c => !c.dueAt || c.dueAt <= now);
-        renderReviewCard(due, 0, cards.length);
-      } catch (e) {
-        document.getElementById("revBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
-      }
-    }
-
-    function renderReviewCard(due, idx, total) {
-      const box = document.getElementById("revBox");
-      const c = due[idx];
-      if (!c) {
-        box.innerHTML = `<h4>今日复习完成 🎉</h4><p class="muted" style="margin-top:8px;">总生词 ${total} 张。在桌面端看番点「AI 学」可继续一键挖卡。</p>`;
-        return;
-      }
-      const imgFile = c.screenshotPath ? c.screenshotPath.split(/[\\/]/).pop() : "";
-      const audFile = c.audioPath ? c.audioPath.split(/[\\/]/).pop() : "";
-      box.innerHTML = `
-        <div class="muted" style="margin-bottom:8px;">待复习 ${due.length - idx} / 总计 ${total} · ${esc(c.animeTitle || "")}</div>
-        ${imgFile ? `<img src="/api/study/media/${encodeURIComponent(imgFile)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:12px;margin-bottom:10px;" />` : ""}
-        ${audFile ? `<audio controls autoplay src="/api/study/media/${encodeURIComponent(audFile)}" style="width:100%;margin-bottom:10px;"></audio>` : ""}
-        <h2 style="margin-bottom:6px;">${esc(c.word)}</h2>
-        <p style="font-size:15px;line-height:1.5;margin-bottom:12px;">${esc(c.sentence)}</p>
-        <div id="revAns" style="display:none;border-top:1px solid var(--border);padding-top:12px;margin-top:8px;">
-          ${c.reading ? `<p style="color:var(--accent);font-weight:600;margin-bottom:4px;">${esc(c.reading)}</p>` : ""}
-          <p style="font-size:16px;font-weight:600;margin-bottom:6px;">${esc(c.meaning)}</p>
-          <p class="muted" style="margin-bottom:6px;">${esc(c.translation || "")}</p>
-          ${c.grammar ? `<p class="muted" style="margin-bottom:12px;">语法：${esc(c.grammar)}</p>` : ""}
-          <div class="row">
-            <button onclick="gradeCard('${c.id}', 0)">重来</button>
-            <button onclick="gradeCard('${c.id}', 3)">困难</button>
-            <button class="primary" onclick="gradeCard('${c.id}', 4)">良好</button>
-            <button onclick="gradeCard('${c.id}', 5)">简单</button>
-          </div>
-        </div>
-        <button id="flipBtn" class="primary" onclick="document.getElementById('revAns').style.display='block';this.style.display='none';">显示答案</button>`;
-      window.__revState = { due, idx, total };
-    }
-
-    async function gradeCard(id, quality) {
-      await fetch("/api/study/review", { method:"POST", body:JSON.stringify({ id, quality }) });
-      const s = window.__revState;
-      renderReviewCard(s.due, s.idx + 1, s.total);
-    }
-
-    async function openHandoff() {
-      try {
-        const h = await api("/api/handoff");
-        if (!h || !h.item_id) return alert("桌面端当前没有正在播放的视频");
-        await openItem(h.platform, h.item_id, h.title || "接力续播");
-        await playEpisode(h.platform, h.item_id, h.episode_id || "", h.seconds || 0);
-      } catch (e) {
-        alert("接力失败：" + e.message);
-      }
-    }
-
-    async function castDlna() {
-      const status = document.getElementById("playStatus");
-      if (!window.__lastMediaUrl) return;
-      status.textContent = "正在搜索局域网 DLNA 电视/投影仪...";
-      try {
-        const devs = await api("/api/dlna/discover");
-        if (!devs.length) { status.textContent = "未发现局域网 DLNA 设备"; return; }
-        const pick = devs.length === 1 ? devs[0] : devs[Number(prompt("输入设备编号投屏：\n" + devs.map((d,i)=>`${i}: ${d.name}`).join("\n")) || 0)];
-        if (!pick) return;
-        const r = await fetch("/api/dlna/cast", { method:"POST", body:JSON.stringify({ control_url: pick.control_url, media_url: window.__lastMediaUrl, title: document.title }) });
-        const j = await r.json();
-        status.textContent = j.ok ? `已投屏到 ${pick.name}` : ("投屏失败：" + (j.error || ""));
-      } catch (e) {
-        status.textContent = "投屏失败：" + e.message;
-      }
-    }
-
-    // TV D-Pad keyboard focus navigation
-    document.addEventListener("keydown", (e) => {
-      if (document.activeElement && ["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)) return;
-      if (e.key === "Escape") return showHome();
-      if (!["ArrowRight","ArrowLeft","ArrowDown","ArrowUp"].includes(e.key)) return;
-      const focusables = [...document.querySelectorAll(".card, button, .tab")].filter(el => el.offsetParent !== null);
-      if (!focusables.length) return;
-      const idx = focusables.indexOf(document.activeElement);
-      const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
-      const next = focusables[(idx + step + focusables.length) % focusables.length];
-      if (next) { e.preventDefault(); next.focus(); }
-    });
-
-    if (location.hash === "#handoff") openHandoff();
-    else showHome();
+        document.getElementById("pinErr").textContent = "";
+        document.getElementById("pinDialog").close();
+        switchTab(activeTab);
       } else {
-        document.getElementById("pinErr").textContent = j.error || "PIN 码错误";
+        document.getElementById("pinErr").textContent = j.error || "PIN 码不正确";
       }
     }
 
     function stopPlayer() {
       if (hls) { hls.destroy(); hls = null; }
       if (btTimer) { clearInterval(btTimer); btTimer = null; }
+      if (historyTimer) { clearInterval(historyTimer); historyTimer = null; }
+      if (dmTimer) { clearInterval(dmTimer); dmTimer = null; }
+      dmList = [];
+      curPlaying = null;
     }
 
-    async function showHome() {
+    function setNav(tab) {
+      activeTab = tab;
+      for (const id of ["anime", "discover", "library", "study", "more"]) {
+        const el = document.getElementById("nav-" + id);
+        if (el) el.classList.toggle("active", id === tab);
+      }
+    }
+
+    function switchTab(tab) {
       stopPlayer();
+      setNav(tab);
+      if (tab === "anime") showAnime();
+      else if (tab === "discover") showDiscover();
+      else if (tab === "library") showLibrary();
+      else if (tab === "study") showStudy();
+      else if (tab === "more") showMore();
+    }
+
+    // ==================== 1. 追番 ====================
+    async function showAnime() {
       const app = document.getElementById("app");
-      app.innerHTML = `<div class="tabs">${DAYS.map((d,i)=>`<div class="tab ${String(i+1)===currentDay?'active':''}" onclick="pickDay('${i+1}')">${d}</div>`).join("")}</div><div id="grid" class="grid"><p class="muted">加载中...</p></div>`;
+      app.innerHTML = `
+        <div class="tabs">${DAYS.map((d, i) => `<button type="button" class="pill ${String(i + 1) === currentDay ? "active" : ""}" onclick="pickDay('${i + 1}')">${d}</button>`).join("")}</div>
+        <div class="grid-wrap"><div id="grid" class="grid"><p class="muted">加载放送表...</p></div></div>`;
       try {
         const page = await api(`/api/week?day=${currentDay}`);
         renderCards(page.items, "bangumi");
       } catch (e) {
-        document.getElementById("grid").innerHTML = `<p class="muted">${e.message}</p>`;
+        document.getElementById("grid").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
     }
+    function pickDay(d) { currentDay = d; showAnime(); }
 
-    function pickDay(d) { currentDay = d; showHome(); }
+    // ==================== 2. 全平台发现 ====================
+    async function showDiscover() {
+      const app = document.getElementById("app");
+      app.innerHTML = `
+        <div class="tabs">${PLATFORMS.map(p => `<button type="button" class="pill ${p.id === discoverPlat ? "active" : ""}" onclick="pickDiscover('${p.id}')">${p.name}</button>`).join("")}</div>
+        <div class="grid-wrap"><div id="grid" class="grid"><p class="muted">加载中...</p></div></div>`;
+      try {
+        const page = await api(`/api/feed?platform=${encodeURIComponent(discoverPlat)}`);
+        renderCards(page.items, discoverPlat);
+      } catch (e) {
+        document.getElementById("grid").innerHTML = `<p class="muted">${esc(e.message)}（可在顶部搜索框直接搜索）</p>`;
+      }
+    }
+    function pickDiscover(p) { discoverPlat = p; showDiscover(); }
 
     async function doSearch() {
       stopPlayer();
       const q = document.getElementById("q").value.trim();
-      const plat = document.getElementById("plat").value;
-      if (!q) return showHome();
+      if (!q) return switchTab(activeTab);
+      const plat = activeTab === "discover" ? discoverPlat : "bangumi";
       const app = document.getElementById("app");
-      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回放送表</button><span class="muted">搜索「${esc(q)}」</span></div><div id="grid" class="grid"><p class="muted">正在搜索...</p></div>`;
+      app.innerHTML = `
+        <div class="row between" style="margin-bottom:10px;">
+          <button type="button" onclick="switchTab('${activeTab}')">← 返回</button>
+          <select id="searchPlat" onchange="reSearch(this.value)" aria-label="切换搜索平台">
+            ${PLATFORMS.map(p => `<option value="${p.id}" ${p.id === plat ? "selected" : ""}>${p.name}</option>`).join("")}
+          </select>
+        </div>
+        <div class="grid-wrap"><div id="grid" class="grid"><p class="muted">正在搜索「${esc(q)}」...</p></div></div>`;
+      await runSearch(plat, q);
+    }
+    function reSearch(plat) {
+      const q = document.getElementById("q").value.trim();
+      if (q) runSearch(plat, q);
+    }
+    async function runSearch(plat, q) {
+      document.getElementById("grid").innerHTML = `<p class="muted">正在搜索...</p>`;
       try {
         const page = await api(`/api/search?platform=${encodeURIComponent(plat)}&q=${encodeURIComponent(q)}`);
         renderCards(page.items, plat);
       } catch (e) {
-        document.getElementById("grid").innerHTML = `<p class="muted">${e.message}</p>`;
+        document.getElementById("grid").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
     }
 
     function renderCards(items, plat) {
       const grid = document.getElementById("grid");
-      if (!items || !items.length) { grid.innerHTML = `<p class="muted">没有找到内容</p>`; return; }
-      grid.innerHTML = items.map(it => `
-        <div class="card" tabindex="0" onkeydown="if(event.key==='Enter')this.click()" onclick='openItem(${JSON.stringify(plat)}, ${JSON.stringify(it.id)}, ${JSON.stringify(it.title)})'>
-          <img src="${esc(it.cover_url || '')}" loading="lazy" />
+      if (!items || !items.length) {
+        grid.innerHTML = `<p class="muted">暂无内容</p>`;
+        return;
+      }
+      grid.innerHTML = items.map(it => {
+        const p = it.platform || plat;
+        return `
+        <div class="card" tabindex="0" onkeydown="if(event.key==='Enter')this.click()" onclick='openItem(${JSON.stringify(p)}, ${JSON.stringify(it.id)}, ${JSON.stringify(it.title)}, ${JSON.stringify(it.cover_url || "")})'>
+          <img src="${esc(it.cover_url || "")}" loading="lazy" alt="${esc(it.title)}" />
           <div class="meta">
             <div class="title">${esc(it.title)}</div>
-            <div class="sub">${esc(it.author || (it.tags && it.tags[0]) || plat)}</div>
+            <div class="sub">${esc(it.author || (it.tags && it.tags[0]) || p)}</div>
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
     }
 
-    async function openItem(plat, id, title) {
+    // ==================== 详情 + 增强手机播放器 ====================
+    async function openItem(plat, id, title, coverUrl) {
       stopPlayer();
       const app = document.getElementById("app");
-      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回</button><h3>${esc(title)}</h3></div>
+      app.innerHTML = `
+        <div class="row between" style="margin-bottom:10px;">
+          <button type="button" onclick="switchTab('${activeTab}')">← 返回</button>
+          <button type="button" id="favBtn" onclick='toggleFav(${JSON.stringify(plat)}, ${JSON.stringify(id)}, ${JSON.stringify(title)}, ${JSON.stringify(coverUrl || "")})'>♡ 收藏</button>
+        </div>
+        <h2 style="font-size:17px;margin-bottom:10px;">${esc(title)}</h2>
         <div id="playerArea"></div>
-        <div class="panel"><div class="row"><strong id="srcTitle">加载片源与剧集...</strong></div><div id="sources" class="row" style="margin-top:10px;"></div><div id="eps" class="ep-grid"></div></div>`;
+        <div class="panel">
+          <div class="row between"><strong id="srcTitle">加载片源与剧集...</strong></div>
+          <div id="sources" class="row" style="margin-top:10px;"></div>
+          <div id="eps" class="ep-grid"></div>
+        </div>`;
       if (plat === "bangumi") {
-        // Search user's third-party rules + bilibili + local for this anime title
         const [mytv, bili] = await Promise.all([
-          api(`/api/search?platform=mytv&q=${encodeURIComponent(title)}`).catch(()=>({items:[]})),
-          api(`/api/search?platform=bilibili&q=${encodeURIComponent(title)}`).catch(()=>({items:[]})),
+          api(`/api/search?platform=mytv&q=${encodeURIComponent(title)}`).catch(() => ({ items: [] })),
+          api(`/api/search?platform=bilibili&q=${encodeURIComponent(title)}`).catch(() => ({ items: [] })),
         ]);
-        const all = [...(mytv.items||[]), ...(bili.items||[]).slice(0,2)];
+        const all = [...(mytv.items || []), ...(bili.items || []).slice(0, 2)];
         const box = document.getElementById("sources");
         if (!all.length) {
           document.getElementById("srcTitle").textContent = "未找到可用片源（请在桌面端「添加片源」添加规则）";
           return;
         }
-        document.getElementById("srcTitle").textContent = `找到 ${all.length} 个片源，点击切换：`;
-        box.innerHTML = all.map((s,i)=>`<button onclick='loadEpisodes(${JSON.stringify(s.platform)}, ${JSON.stringify(s.id)}, ${JSON.stringify(s.author || s.title)})'>${esc(s.author || s.platform)} · ${esc(s.title.slice(0,18))}</button>`).join("");
-        loadEpisodes(all[0].platform, all[0].id, all[0].author || all[0].title);
+        document.getElementById("srcTitle").textContent = `找到 ${all.length} 个片源`;
+        box.innerHTML = all.map(s => `<button type="button" class="pill" onclick='loadEpisodes(${JSON.stringify(s.platform)}, ${JSON.stringify(s.id)}, ${JSON.stringify(s.author || s.title)}, ${JSON.stringify(title)}, ${JSON.stringify(coverUrl || "")})'>${esc(s.author || s.platform)} · ${esc(s.title.slice(0, 14))}</button>`).join("");
+        loadEpisodes(all[0].platform, all[0].id, all[0].author || all[0].title, title, coverUrl || "");
       } else {
         document.getElementById("srcTitle").textContent = "剧集列表";
-        loadEpisodes(plat, id, title);
+        loadEpisodes(plat, id, title, title, coverUrl || "");
       }
     }
 
-    async function loadEpisodes(plat, id, label) {
+    async function toggleFav(plat, id, title, cover) {
+      try {
+        const on = await postApi("/api/favorites/toggle", {
+          category: plat === "bangumi" ? "anime" : "video",
+          platform: plat,
+          item_id: id,
+          title,
+          author: plat,
+          cover_url: cover,
+        });
+        const btn = document.getElementById("favBtn");
+        if (btn) btn.textContent = on ? "♥ 已收藏" : "♡ 收藏";
+        toast(on ? "已加入收藏" : "已取消收藏");
+      } catch (e) {
+        toast("收藏失败：" + e.message);
+      }
+    }
+
+    async function loadEpisodes(plat, id, label, displayTitle, coverUrl) {
       const box = document.getElementById("eps");
       box.innerHTML = `<span class="muted">加载 ${esc(label)} 剧集中...</span>`;
       try {
         const eps = await api(`/api/episodes?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}`);
-        if (!eps.length) {
-          box.innerHTML = `<button class="primary" onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, "")'>直接播放</button>`;
+        if (!eps || !eps.length) {
+          box.innerHTML = `<button type="button" class="primary" onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, "", 0, ${JSON.stringify(displayTitle || label)}, ${JSON.stringify(coverUrl || "")})'>直接播放</button>`;
           return;
         }
-        box.innerHTML = eps.map(e => `<button onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, ${JSON.stringify(e.id)})'>${esc(e.title || ('第'+e.index+'话'))}</button>`).join("");
+        box.innerHTML = eps.map(e => `<button type="button" onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, ${JSON.stringify(e.id)}, 0, ${JSON.stringify(displayTitle || label)}, ${JSON.stringify(coverUrl || "")})'>${esc(e.title || ("第" + e.index + "话"))}</button>`).join("");
       } catch (e) {
         box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
       }
     }
 
-    async function playEpisode(plat, id, ep, seekSec) {
+    async function playEpisode(plat, id, ep, seekSec, title, coverUrl) {
       stopPlayer();
+      curPlaying = { platform: plat, item_id: id, episode_id: ep || "", title: title || "正在播放", cover_url: coverUrl || "" };
       const area = document.getElementById("playerArea");
-      area.innerHTML = `<div class="panel"><div class="video-wrap"><video id="vid" controls autoplay playsinline></video><div id="btHud" class="bt-hud"></div></div><div class="row" style="margin-top:10px;"><button onclick="skipOp()">跳过片头 (+85s)</button><button onclick="castDlna()">DLNA 投屏</button><span id="playStatus" class="muted">正在解析播放地址...</span></div></div>`;
+      area.innerHTML = `
+        <div class="panel">
+          <div class="video-wrap" id="vidWrap">
+            <video id="vid" controls autoplay playsinline></video>
+            <div id="dmLayer" class="danmaku-layer"></div>
+            <div id="btHud" class="bt-hud"></div>
+            <div id="seekPill" class="seek-pill"></div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button type="button" class="pill" onclick="skipOp()">跳片头 +85s</button>
+            <select id="speedSel" onchange="setSpeed(this.value)" aria-label="播放倍速">
+              <option value="0.75">0.75x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2.0x</option>
+            </select>
+            <button type="button" class="pill ${dmEnabled ? "active" : ""}" id="dmBtn" onclick="toggleDm()">弹幕</button>
+            <button type="button" class="pill" onclick="castDlna()">DLNA 投屏</button>
+            <button type="button" class="pill" onclick="pushHandoff()">推回桌面</button>
+          </div>
+          <p id="playStatus" class="muted" style="margin-top:8px;">正在解析播放地址...</p>
+        </div>`;
+
+      // Double-tap left/right to seek ±10s
+      let lastTap = 0;
+      const wrap = document.getElementById("vidWrap");
+      wrap.addEventListener("touchend", (e) => {
+        const now = Date.now();
+        if (now - lastTap < 280) {
+          const rect = wrap.getBoundingClientRect();
+          const x = (e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : 0) - rect.left;
+          const vid = document.getElementById("vid");
+          if (vid && !isNaN(vid.currentTime)) {
+            const delta = x < rect.width * 0.45 ? -10 : 10;
+            vid.currentTime = Math.max(0, vid.currentTime + delta);
+            const pill = document.getElementById("seekPill");
+            pill.textContent = delta > 0 ? "快进 10 秒 ⏩" : "⏪ 快退 10 秒";
+            pill.classList.add("show");
+            setTimeout(() => pill.classList.remove("show"), 650);
+          }
+        }
+        lastTap = now;
+      });
+
       try {
-        const p = await api(`/api/resolve?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep)}`);
+        const p = await api(`/api/resolve?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep || "")}`);
         window.__lastMediaUrl = p.url;
         const vid = document.getElementById("vid");
         const status = document.getElementById("playStatus");
@@ -306,6 +794,44 @@
         if (seekSec > 5) {
           vid.addEventListener("loadedmetadata", () => { vid.currentTime = seekSec; }, { once: true });
         }
+
+        // Media Session API for iOS/Android lock-screen controls
+        if ("mediaSession" in navigator) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: curPlaying.title,
+            artist: plat,
+            artwork: coverUrl ? [{ src: coverUrl, sizes: "512x512", type: "image/jpeg" }] : [],
+          });
+          navigator.mediaSession.setActionHandler("seekbackward", () => { vid.currentTime = Math.max(0, vid.currentTime - 10); });
+          navigator.mediaSession.setActionHandler("seekforward", () => { vid.currentTime += 10; });
+        }
+
+        // Load Danmaku in background
+        api(`/api/danmaku?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(ep || id)}`)
+          .then(list => {
+            if (Array.isArray(list) && list.length) {
+              dmList = list.sort((a, b) => (a.time_ms || 0) - (b.time_ms || 0));
+              dmIdx = 0;
+              startDanmakuLoop(vid);
+            }
+          })
+          .catch(() => {});
+
+        // Auto-save watch history back to desktop every 10s
+        historyTimer = setInterval(() => {
+          if (!vid || vid.paused || !curPlaying || isNaN(vid.currentTime)) return;
+          postApi("/api/history/record", {
+            platform: curPlaying.platform,
+            item_id: curPlaying.item_id,
+            title: curPlaying.title,
+            cover_url: curPlaying.cover_url,
+            episode_id: curPlaying.episode_id,
+            position_ms: Math.floor(vid.currentTime * 1000),
+            duration_ms: Math.floor((vid.duration || 0) * 1000),
+          }).catch(() => {});
+        }, 10000);
+
+        // BT stats HUD
         if (p.session_id && p.session_id.startsWith("t")) {
           const hud = document.getElementById("btHud");
           hud.style.display = "block";
@@ -325,100 +851,521 @@
       }
     }
 
+    function startDanmakuLoop(vid) {
+      dmTimer = setInterval(() => {
+        if (!dmEnabled || !vid || vid.paused || !dmList.length) return;
+        const nowMs = vid.currentTime * 1000;
+        const layer = document.getElementById("dmLayer");
+        if (!layer) return;
+        let sent = 0;
+        while (dmIdx < dmList.length && (dmList[dmIdx].time_ms || 0) <= nowMs) {
+          const d = dmList[dmIdx++];
+          if (nowMs - (d.time_ms || 0) < 1500 && sent < 3) {
+            sent++;
+            const span = document.createElement("span");
+            span.className = "dm-item";
+            span.textContent = d.text || "";
+            span.style.top = (8 + Math.floor(Math.random() * 5) * 14) + "%";
+            span.style.animationDuration = (5.5 + Math.random() * 2.5) + "s";
+            layer.appendChild(span);
+            span.addEventListener("animationend", () => span.remove(), { once: true });
+          }
+        }
+      }, 400);
+    }
+
+    function toggleDm() {
+      dmEnabled = !dmEnabled;
+      const btn = document.getElementById("dmBtn");
+      if (btn) btn.classList.toggle("active", dmEnabled);
+      const layer = document.getElementById("dmLayer");
+      if (layer && !dmEnabled) layer.innerHTML = "";
+    }
+
+    function setSpeed(val) {
+      const vid = document.getElementById("vid");
+      if (vid) vid.playbackRate = Number(val) || 1;
+    }
+
     function skipOp() {
       const vid = document.getElementById("vid");
       if (vid && !isNaN(vid.currentTime)) vid.currentTime += 85;
     }
 
-    function esc(s) {
-      return String(s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
-
-    async function openReview() {
-      stopPlayer();
-      const app = document.getElementById("app");
-      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回</button><h3>手机多媒体闪卡复习</h3></div><div id="revBox" class="panel"><p class="muted">加载生词本...</p></div>`;
+    async function pushHandoff() {
+      const vid = document.getElementById("vid");
+      if (!curPlaying) return;
       try {
-        const cards = await api("/api/study/cards");
-        const now = Date.now();
-        const due = (cards || []).filter(c => !c.dueAt || c.dueAt <= now);
-        renderReviewCard(due, 0, cards.length);
+        await postApi("/api/handoff", {
+          platform: curPlaying.platform,
+          item_id: curPlaying.item_id,
+          episode_id: curPlaying.episode_id,
+          title: curPlaying.title,
+          seconds: vid && !isNaN(vid.currentTime) ? vid.currentTime : 0,
+        });
+        toast("已同步播放进度，桌面端/其他设备可一键续播");
       } catch (e) {
-        document.getElementById("revBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+        toast("同步失败：" + e.message);
       }
     }
 
-    function renderReviewCard(due, idx, total) {
-      const box = document.getElementById("revBox");
+    async function openHandoff() {
+      try {
+        const h = await api("/api/handoff");
+        if (!h || !h.item_id) return toast("桌面端当前没有正在播放的视频");
+        await openItem(h.platform, h.item_id, h.title || "接力续播", "");
+        await playEpisode(h.platform, h.item_id, h.episode_id || "", h.seconds || 0, h.title || "接力续播", "");
+      } catch (e) {
+        toast("接力失败：" + e.message);
+      }
+    }
+
+    async function castDlna() {
+      if (!window.__lastMediaUrl) return toast("请先播放视频");
+      const dlg = document.getElementById("dlnaDialog");
+      const body = document.getElementById("dlnaBody");
+      body.innerHTML = `<p class="muted">正在搜索局域网 DLNA 电视/投影仪...</p>`;
+      dlg.showModal();
+      try {
+        const devs = await api("/api/dlna/discover");
+        if (!devs || !devs.length) {
+          body.innerHTML = `<p class="muted">未发现局域网 DLNA 设备，请确认电视和电脑在同一 Wi-Fi。</p>`;
+          return;
+        }
+        body.innerHTML = devs.map(d => `
+          <button type="button" class="list-item" style="width:100%;text-align:left;" onclick='doCast(${JSON.stringify(d.control_url)}, ${JSON.stringify(d.name)})'>
+            <span>📺 ${esc(d.name)}</span>
+            <span class="badge">投屏</span>
+          </button>`).join("");
+      } catch (e) {
+        body.innerHTML = `<p class="muted">搜索失败：${esc(e.message)}</p>`;
+      }
+    }
+
+    async function doCast(ctrl, name) {
+      try {
+        await postApi("/api/dlna/cast", {
+          control_url: ctrl,
+          media_url: window.__lastMediaUrl,
+          title: (curPlaying && curPlaying.title) || "FluxPlay",
+        });
+        document.getElementById("dlnaDialog").close();
+        toast(`已投屏到 ${name}`);
+      } catch (e) {
+        toast("投屏失败：" + e.message);
+      }
+    }
+
+    // ==================== 3. 我的剧库 ====================
+    async function showLibrary() {
+      const app = document.getElementById("app");
+      app.innerHTML = `
+        <div class="tabs">
+          <button type="button" class="pill ${librarySub === "favorites" ? "active" : ""}" onclick="pickLib('favorites')">我的收藏</button>
+          <button type="button" class="pill ${librarySub === "history" ? "active" : ""}" onclick="pickLib('history')">观看历史</button>
+          <button type="button" class="pill ${librarySub === "downloads" ? "active" : ""}" onclick="pickLib('downloads')">离线下载</button>
+          <button type="button" class="pill ${librarySub === "local" ? "active" : ""}" onclick="pickLib('local')">本地视频</button>
+        </div>
+        <div id="libBox" class="col"><p class="muted">加载中...</p></div>`;
+      const box = document.getElementById("libBox");
+      try {
+        if (librarySub === "favorites") {
+          const list = await api("/api/favorites");
+          if (!list || !list.length) { box.innerHTML = `<div class="panel"><p class="muted">还没有收藏，在视频详情页点「♡ 收藏」即可同步。</p></div>`; return; }
+          box.innerHTML = list.map(f => `
+            <div class="list-item" onclick='openItem(${JSON.stringify(f.platform)}, ${JSON.stringify(f.item_id)}, ${JSON.stringify(f.title)}, ${JSON.stringify(f.cover_url || "")})'>
+              <img src="${esc(f.cover_url || "")}" alt="" />
+              <div class="list-body">
+                <div class="list-title">${esc(f.title)}</div>
+                <div class="muted">${esc(f.platform)} · ${esc(f.author || "")}</div>
+              </div>
+              <span class="badge">打开</span>
+            </div>`).join("");
+        } else if (librarySub === "history") {
+          const list = await api("/api/history");
+          if (!list || !list.length) { box.innerHTML = `<div class="panel"><p class="muted">暂无观看历史。</p></div>`; return; }
+          box.innerHTML = list.map(h => {
+            const sec = Math.floor((h.position_ms || 0) / 1000);
+            return `
+            <div class="list-item" onclick='resumeHistory(${JSON.stringify(h.platform)}, ${JSON.stringify(h.item_id)}, ${JSON.stringify(h.episode_id || "")}, ${sec}, ${JSON.stringify(h.title)}, ${JSON.stringify(h.cover_url || "")})'>
+              <img src="${esc(h.cover_url || "")}" alt="" />
+              <div class="list-body">
+                <div class="list-title">${esc(h.title)}</div>
+                <div class="muted">上次看到 ${fmtTime(sec)} · ${esc(h.platform)}</div>
+              </div>
+              <span class="badge">续播</span>
+            </div>`;
+          }).join("");
+        } else if (librarySub === "downloads") {
+          const list = await api("/api/downloads");
+          if (!list || !list.length) { box.innerHTML = `<div class="panel"><p class="muted">桌面端暂无离线缓存任务。</p></div>`; return; }
+          box.innerHTML = list.map(d => {
+            const pct = d.total_bytes > 0 ? Math.round((d.downloaded_bytes / d.total_bytes) * 100) : 0;
+            const done = d.status === "Completed" || pct >= 100;
+            return `
+            <div class="list-item">
+              <div class="list-body">
+                <div class="list-title">${esc(d.title)}</div>
+                <div class="muted">${done ? "已缓存完成" : `进度 ${pct}%`} · ${esc(d.platform)}</div>
+              </div>
+              ${done && d.save_path ? `<button type="button" class="primary" onclick='playLocalPath(${JSON.stringify(d.save_path)}, ${JSON.stringify(d.title)})'>播放</button>` : `<span class="badge">${pct}%</span>`}
+            </div>`;
+          }).join("");
+        } else {
+          const page = await api("/api/feed?platform=local");
+          const items = (page && page.items) || [];
+          if (!items.length) { box.innerHTML = `<div class="panel"><p class="muted">桌面端尚未添加本地视频文件夹。</p></div>`; return; }
+          box.innerHTML = items.map(it => `
+            <div class="list-item" onclick='playLocalPath(${JSON.stringify(it.id)}, ${JSON.stringify(it.title)})'>
+              <div class="list-body">
+                <div class="list-title">${esc(it.title)}</div>
+                <div class="muted">${esc(it.author || "本地文件")}</div>
+              </div>
+              <span class="badge">播放</span>
+            </div>`).join("");
+        }
+      } catch (e) {
+        box.innerHTML = `<div class="panel"><p class="muted">${esc(e.message)}</p></div>`;
+      }
+    }
+    function pickLib(s) { librarySub = s; showLibrary(); }
+
+    async function resumeHistory(plat, id, ep, sec, title, cover) {
+      await openItem(plat, id, title, cover);
+      await playEpisode(plat, id, ep, sec, title, cover);
+    }
+
+    async function playLocalPath(path, title) {
+      await openItem("local", path, title, "");
+      await playEpisode("local", path, "", 0, title, "");
+    }
+
+    // ==================== 4. 外语学习中心完整闭环 ====================
+    async function showStudy() {
+      const app = document.getElementById("app");
+      app.innerHTML = `
+        <div id="studyStats" class="stat-grid">
+          <div class="stat-box"><div class="stat-num">-</div><div class="stat-lbl">待复习</div></div>
+          <div class="stat-box"><div class="stat-num">-</div><div class="stat-lbl">今日已学</div></div>
+          <div class="stat-box"><div class="stat-num">-</div><div class="stat-lbl">连续天</div></div>
+          <div class="stat-box"><div class="stat-num">-</div><div class="stat-lbl">总生词</div></div>
+        </div>
+        <div class="tabs">
+          <button type="button" class="pill ${studySub === "review" ? "active" : ""}" onclick="pickStudy('review')">闪卡复习</button>
+          <button type="button" class="pill ${studySub === "dictation" ? "active" : ""}" onclick="pickStudy('dictation')">盲听听写</button>
+          <button type="button" class="pill ${studySub === "shadow" ? "active" : ""}" onclick="pickStudy('shadow')">跟读录音</button>
+          <button type="button" class="pill ${studySub === "ai" ? "active" : ""}" onclick="pickStudy('ai')">AI 查词精讲</button>
+          <button type="button" class="pill ${studySub === "vocab" ? "active" : ""}" onclick="pickStudy('vocab')">生词本</button>
+        </div>
+        <div id="studyBody" class="panel"><p class="muted">加载学习数据...</p></div>`;
+
+      try {
+        const [stats, cards] = await Promise.all([api("/api/study/stats"), api("/api/study/cards")]);
+        window.__studyCards = cards || [];
+        document.getElementById("studyStats").innerHTML = `
+          <div class="stat-box"><div class="stat-num">${stats.due}</div><div class="stat-lbl">待复习</div></div>
+          <div class="stat-box"><div class="stat-num">${stats.todayCount}</div><div class="stat-lbl">今日已学</div></div>
+          <div class="stat-box"><div class="stat-num">${stats.streak}</div><div class="stat-lbl">连续天</div></div>
+          <div class="stat-box"><div class="stat-num">${stats.total}</div><div class="stat-lbl">总生词</div></div>`;
+        if (studySub === "review") renderStudyReview();
+        else if (studySub === "dictation") renderStudyDictation();
+        else if (studySub === "shadow") renderStudyShadow();
+        else if (studySub === "ai") renderStudyAi();
+        else renderStudyVocab("");
+      } catch (e) {
+        document.getElementById("studyBody").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      }
+    }
+    function pickStudy(s) { studySub = s; showStudy(); }
+
+    function renderStudyReview() {
+      const cards = window.__studyCards || [];
+      const now = Date.now();
+      const due = cards.filter(c => !c.dueAt || c.dueAt <= now);
+      window.__revState = { due, idx: 0, total: cards.length };
+      drawReviewCard();
+    }
+
+    function drawReviewCard() {
+      const box = document.getElementById("studyBody");
+      const { due, idx, total } = window.__revState;
       const c = due[idx];
       if (!c) {
-        box.innerHTML = `<h4>今日复习完成 🎉</h4><p class="muted" style="margin-top:8px;">总生词 ${total} 张。在桌面端看番点「AI 学」可继续一键挖卡。</p>`;
+        box.innerHTML = `<h3>今日复习完成 🎉</h3><p class="muted" style="margin-top:8px;">共 ${total} 张生词卡。可切换到「AI 查词精讲」继续添加新词，或在桌面端看番时一键挖卡。</p>`;
         return;
       }
       const imgFile = c.screenshotPath ? c.screenshotPath.split(/[\\/]/).pop() : "";
       const audFile = c.audioPath ? c.audioPath.split(/[\\/]/).pop() : "";
       box.innerHTML = `
         <div class="muted" style="margin-bottom:8px;">待复习 ${due.length - idx} / 总计 ${total} · ${esc(c.animeTitle || "")}</div>
-        ${imgFile ? `<img src="/api/study/media/${encodeURIComponent(imgFile)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:12px;margin-bottom:10px;" />` : ""}
+        ${imgFile ? `<img src="/api/study/media/${encodeURIComponent(imgFile)}" style="width:100%;max-height:220px;object-fit:cover;border-radius:12px;margin-bottom:10px;" alt="" />` : ""}
         ${audFile ? `<audio controls autoplay src="/api/study/media/${encodeURIComponent(audFile)}" style="width:100%;margin-bottom:10px;"></audio>` : ""}
-        <h2 style="margin-bottom:6px;">${esc(c.word)}</h2>
-        <p style="font-size:15px;line-height:1.5;margin-bottom:12px;">${esc(c.sentence)}</p>
+        <h2 style="font-size:22px;margin-bottom:6px;">${esc(c.word)}</h2>
+        <p style="font-size:15px;line-height:1.55;margin-bottom:12px;">${esc(c.sentence)}</p>
         <div id="revAns" style="display:none;border-top:1px solid var(--border);padding-top:12px;margin-top:8px;">
           ${c.reading ? `<p style="color:var(--accent);font-weight:600;margin-bottom:4px;">${esc(c.reading)}</p>` : ""}
           <p style="font-size:16px;font-weight:600;margin-bottom:6px;">${esc(c.meaning)}</p>
           <p class="muted" style="margin-bottom:6px;">${esc(c.translation || "")}</p>
           ${c.grammar ? `<p class="muted" style="margin-bottom:12px;">语法：${esc(c.grammar)}</p>` : ""}
           <div class="row">
-            <button onclick="gradeCard('${c.id}', 0)">重来</button>
-            <button onclick="gradeCard('${c.id}', 3)">困难</button>
-            <button class="primary" onclick="gradeCard('${c.id}', 4)">良好</button>
-            <button onclick="gradeCard('${c.id}', 5)">简单</button>
+            <button type="button" onclick="gradeCard('${c.id}', 0)">重来</button>
+            <button type="button" onclick="gradeCard('${c.id}', 3)">困难</button>
+            <button type="button" class="primary" onclick="gradeCard('${c.id}', 4)">良好</button>
+            <button type="button" onclick="gradeCard('${c.id}', 5)">简单</button>
           </div>
         </div>
-        <button id="flipBtn" class="primary" onclick="document.getElementById('revAns').style.display='block';this.style.display='none';">显示答案</button>`;
-      window.__revState = { due, idx, total };
+        <button type="button" id="flipBtn" class="primary" style="width:100%;" onclick="document.getElementById('revAns').style.display='block';this.style.display='none';">显示答案</button>`;
     }
 
     async function gradeCard(id, quality) {
-      await fetch("/api/study/review", { method:"POST", body:JSON.stringify({ id, quality }) });
-      const s = window.__revState;
-      renderReviewCard(s.due, s.idx + 1, s.total);
+      await postApi("/api/study/review", { id, quality });
+      window.__revState.idx += 1;
+      drawReviewCard();
     }
 
-    async function openHandoff() {
+    function renderStudyDictation() {
+      const pool = (window.__studyCards || []).filter(c => c.sentence || c.word);
+      const box = document.getElementById("studyBody");
+      if (!pool.length) { box.innerHTML = `<p class="muted">生词本为空，先去添加几张卡片吧。</p>`; return; }
+      window.__dictIdx = (window.__dictIdx || 0) % pool.length;
+      const c = pool[window.__dictIdx];
+      const audFile = c.audioPath ? c.audioPath.split(/[\\/]/).pop() : "";
+      box.innerHTML = `
+        <div class="row between" style="margin-bottom:8px;">
+          <strong>盲听听写 (${window.__dictIdx + 1}/${pool.length})</strong>
+          <button type="button" class="pill" onclick="window.__dictIdx++;renderStudyDictation();">下一题</button>
+        </div>
+        ${audFile ? `<audio controls autoplay src="/api/study/media/${encodeURIComponent(audFile)}" style="width:100%;margin-bottom:10px;"></audio>` : `<p class="muted" style="margin-bottom:8px;">提示释义：${esc(c.meaning)}（${esc(c.translation || "")}）</p>`}
+        <textarea id="dictIn" rows="3" placeholder="听原声并输入听到的生词或完整台词..." style="width:100%;margin-bottom:10px;"></textarea>
+        <button type="button" class="primary" style="width:100%;" onclick="checkDictation()">核对答案</button>
+        <div id="dictRes" style="margin-top:12px;"></div>`;
+    }
+
+    function checkDictation() {
+      const pool = (window.__studyCards || []).filter(c => c.sentence || c.word);
+      const c = pool[window.__dictIdx % pool.length];
+      const target = (c.sentence || c.word || "").trim();
+      const got = (document.getElementById("dictIn").value || "").trim();
+      const ok = got.toLowerCase() === target.toLowerCase() || (c.word && got.toLowerCase() === c.word.toLowerCase());
+      document.getElementById("dictRes").innerHTML = `
+        <p style="color:${ok ? "var(--ok)" : "var(--accent)"};font-weight:600;margin-bottom:6px;">${ok ? "完全正确 ✓" : "对照原句："}</p>
+        <p style="font-size:15px;margin-bottom:4px;">${esc(target)}</p>
+        <p class="muted">${esc(c.translation || c.meaning || "")}</p>`;
+    }
+
+    function renderStudyShadow() {
+      const pool = (window.__studyCards || []).filter(c => c.sentence || c.word);
+      const box = document.getElementById("studyBody");
+      if (!pool.length) { box.innerHTML = `<p class="muted">生词本为空，先添加卡片后再进行跟读训练。</p>`; return; }
+      window.__shIdx = (window.__shIdx || 0) % pool.length;
+      const c = pool[window.__shIdx];
+      const audFile = c.audioPath ? c.audioPath.split(/[\\/]/).pop() : "";
+      box.innerHTML = `
+        <div class="row between" style="margin-bottom:8px;">
+          <strong>影子跟读录音 (${window.__shIdx + 1}/${pool.length})</strong>
+          <button type="button" class="pill" onclick="window.__shIdx++;renderStudyShadow();">下一句</button>
+        </div>
+        <p style="font-size:16px;font-weight:600;margin-bottom:4px;">${esc(c.sentence || c.word)}</p>
+        <p class="muted" style="margin-bottom:10px;">${esc(c.reading || "")} ${esc(c.translation || c.meaning || "")}</p>
+        ${audFile ? `<p class="muted" style="margin-bottom:4px;">原声示范：</p><audio controls src="/api/study/media/${encodeURIComponent(audFile)}" style="width:100%;margin-bottom:12px;"></audio>` : ""}
+        <div class="row">
+          <button type="button" class="primary" id="recBtn" onclick="toggleRecord()">🎙️ 开始跟读录音</button>
+        </div>
+        <div id="recPlayback" style="margin-top:12px;"></div>`;
+    }
+
+    async function toggleRecord() {
+      const btn = document.getElementById("recBtn");
+      if (mediaRec && mediaRec.state === "recording") {
+        mediaRec.stop();
+        btn.textContent = "🎙️ 开始跟读录音";
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return toast("当前浏览器不支持麦克风录音（局域网 HTTP 需在浏览器开启权限或使用 HTTPS）");
+      }
       try {
-        const h = await api("/api/handoff");
-        if (!h || !h.item_id) return alert("桌面端当前没有正在播放的视频");
-        await openItem(h.platform, h.item_id, h.title || "接力续播");
-        await playEpisode(h.platform, h.item_id, h.episode_id || "", h.seconds || 0);
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recChunks = [];
+        mediaRec = new MediaRecorder(stream);
+        mediaRec.ondataavailable = (e) => { if (e.data.size > 0) recChunks.push(e.data); };
+        mediaRec.onstop = () => {
+          stream.getTracks().forEach(t => t.stop());
+          if (recAudioUrl) URL.revokeObjectURL(recAudioUrl);
+          recAudioUrl = URL.createObjectURL(new Blob(recChunks, { type: "audio/webm" }));
+          document.getElementById("recPlayback").innerHTML = `<p class="muted" style="margin-bottom:4px;">我的跟读回放：</p><audio controls autoplay src="${recAudioUrl}" style="width:100%;"></audio>`;
+        };
+        mediaRec.start();
+        btn.textContent = "⏹️ 停止并回放";
       } catch (e) {
-        alert("接力失败：" + e.message);
+        toast("无法打开麦克风：" + e.message);
       }
     }
 
-    async function castDlna() {
-      const status = document.getElementById("playStatus");
-      if (!window.__lastMediaUrl) return;
-      status.textContent = "正在搜索局域网 DLNA 电视/投影仪...";
+    function renderStudyAi() {
+      const box = document.getElementById("studyBody");
+      box.innerHTML = `
+        <div class="col">
+          <strong>AI 语境精讲 & 一键挖卡</strong>
+          <p class="muted">直接复用桌面端配置的 AI Key（DeepSeek / Gemini / OpenAI / Ollama）</p>
+          <textarea id="aiInput" rows="3" placeholder="粘贴一句日文/英文/韩文台词或生词..."></textarea>
+          <button type="button" class="primary" onclick="runMobileAiExplain()">✨ AI 拆解并精讲</button>
+          <div id="aiResult" class="col"></div>
+        </div>`;
+    }
+
+    async function runMobileAiExplain() {
+      const line = (document.getElementById("aiInput").value || "").trim();
+      if (!line) return toast("请输入需要解析的句子或生词");
+      const out = document.getElementById("aiResult");
+      out.innerHTML = `<p class="muted">AI 正在分析语境与语法...</p>`;
       try {
-        const devs = await api("/api/dlna/discover");
-        if (!devs.length) { status.textContent = "未发现局域网 DLNA 设备"; return; }
-        const pick = devs.length === 1 ? devs[0] : devs[Number(prompt("输入设备编号投屏：\n" + devs.map((d,i)=>`${i}: ${d.name}`).join("\n")) || 0)];
-        if (!pick) return;
-        const r = await fetch("/api/dlna/cast", { method:"POST", body:JSON.stringify({ control_url: pick.control_url, media_url: window.__lastMediaUrl, title: document.title }) });
-        const j = await r.json();
-        status.textContent = j.ok ? `已投屏到 ${pick.name}` : ("投屏失败：" + (j.error || ""));
+        const res = await postApi("/api/study/explain", { line });
+        window.__lastAi = { line, res };
+        const words = Array.isArray(res.words) ? res.words : [];
+        out.innerHTML = `
+          <div class="panel" style="background:var(--card-2);margin-bottom:0;">
+            <p style="font-size:15px;font-weight:600;margin-bottom:6px;">${esc(res.translation || "")}</p>
+            <p class="muted" style="margin-bottom:10px;">语法要点：${esc(res.grammar || "")}</p>
+            <div class="col">
+              ${words.map((w, i) => `
+                <div class="list-item" style="background:var(--card);">
+                  <div class="list-body">
+                    <div class="list-title">${esc(w.word)} <span class="muted">${esc(w.reading || "")}</span> ${w.level ? `<span class="badge">${esc(w.level)}</span>` : ""}</div>
+                    <div class="muted">${esc(w.meaning || "")}</div>
+                  </div>
+                  <button type="button" class="primary" onclick="saveAiWord(${i})">+ 挖卡</button>
+                </div>`).join("")}
+            </div>
+          </div>`;
       } catch (e) {
-        status.textContent = "投屏失败：" + e.message;
+        out.innerHTML = `<p style="color:var(--danger);font-size:13px;">${esc(e.message)}</p>`;
+      }
+    }
+
+    async function saveAiWord(idx) {
+      const ctx = window.__lastAi;
+      if (!ctx || !ctx.res || !ctx.res.words || !ctx.res.words[idx]) return;
+      const w = ctx.res.words[idx];
+      try {
+        await postApi("/api/study/add_card", {
+          word: w.word,
+          reading: w.reading || "",
+          meaning: w.meaning || "",
+          level: w.level || "",
+          sentence: ctx.line,
+          translation: ctx.res.translation || "",
+          grammar: ctx.res.grammar || "",
+          animeTitle: "手机端 AI 精讲",
+        });
+        toast(`已存入生词本：${w.word}`);
+      } catch (e) {
+        toast("保存失败：" + e.message);
+      }
+    }
+
+    function renderStudyVocab(filter) {
+      const cards = window.__studyCards || [];
+      const q = (filter || "").toLowerCase();
+      const filtered = q ? cards.filter(c => (c.word || "").toLowerCase().includes(q) || (c.meaning || "").toLowerCase().includes(q) || (c.sentence || "").toLowerCase().includes(q)) : cards;
+      document.getElementById("studyBody").innerHTML = `
+        <div class="col">
+          <input type="search" value="${esc(filter || "")}" placeholder="搜索生词、释义或例句..." oninput="renderStudyVocab(this.value)" />
+          ${!filtered.length ? `<p class="muted">没有匹配的生词卡片</p>` : filtered.map(c => `
+            <div class="list-item">
+              <div class="list-body">
+                <div class="list-title">${esc(c.word)} <span class="muted">${esc(c.reading || "")}</span></div>
+                <div class="muted">${esc(c.meaning)} · ${esc(c.animeTitle || "")}</div>
+              </div>
+              <button type="button" class="danger" onclick="deleteCard('${c.id}')">删除</button>
+            </div>`).join("")}
+        </div>`;
+    }
+
+    async function deleteCard(id) {
+      await postApi("/api/study/delete_card", { id });
+      window.__studyCards = (window.__studyCards || []).filter(c => c.id !== id);
+      toast("已删除生词卡");
+      renderStudyVocab("");
+    }
+
+    // ==================== 5. 更多（遥控老板键 / 手机伪装 / 片源管理） ====================
+    async function showMore() {
+      const app = document.getElementById("app");
+      app.innerHTML = `
+        <div class="panel col">
+          <strong>🛡️ 手机一键遥控桌面老板键</strong>
+          <p class="muted">离开工位或突然有人路过，用手机远程伪装/隐身电脑上的 FluxPlay</p>
+          <div class="row">
+            <button type="button" class="primary" onclick="remotePrivacy('disguise')">一键伪装桌面</button>
+            <button type="button" onclick="remotePrivacy('office')">切换办公隐身</button>
+            <button type="button" onclick="remotePrivacy('hide_dock')">隐藏 Dock / 防录屏</button>
+            <button type="button" onclick="remotePrivacy('restore')">恢复桌面</button>
+          </div>
+        </div>
+        <div class="panel col">
+          <strong>📱 手机端一键摸鱼伪装</strong>
+          <p class="muted">在地铁或工位看番时，一键将手机屏幕切换成「工作排期备忘录」</p>
+          <div class="row">
+            <button type="button" onclick="toggleMobileDisguise(true)">立即伪装手机屏幕</button>
+            <button type="button" onclick="openHandoff()">接力桌面正在看的视频</button>
+          </div>
+        </div>
+        <div class="panel col">
+          <strong>🧩 第三方片源规则开关</strong>
+          <div id="rulesBox" class="col"><p class="muted">加载片源列表中...</p></div>
+        </div>`;
+      try {
+        const rules = await api("/api/rules");
+        const box = document.getElementById("rulesBox");
+        if (!rules || !rules.length) {
+          box.innerHTML = `<p class="muted">尚未导入第三方片源规则，可在桌面端「片源管理」一键添加。</p>`;
+          return;
+        }
+        box.innerHTML = rules.map(r => `
+          <div class="list-item">
+            <div class="list-body">
+              <div class="list-title">${esc(r.name)}</div>
+              <div class="muted">${r.off ? "已停用" : "已启用"}</div>
+            </div>
+            <button type="button" class="${r.off ? "" : "primary"}" onclick='toggleRule(${JSON.stringify(r.name)}, ${!r.off})'>${r.off ? "启用" : "停用"}</button>
+          </div>`).join("");
+      } catch (e) {
+        document.getElementById("rulesBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      }
+    }
+
+    async function remotePrivacy(action) {
+      try {
+        await postApi("/api/remote/privacy", { action });
+        toast("已发送遥控指令到桌面端");
+      } catch (e) {
+        toast("遥控失败：" + e.message);
+      }
+    }
+
+    function toggleMobileDisguise(on) {
+      document.getElementById("disguiseScreen").classList.toggle("active", on);
+      const vid = document.getElementById("vid");
+      if (on && vid && !vid.paused) vid.pause();
+    }
+
+    async function toggleRule(name, off) {
+      try {
+        await postApi("/api/rules/toggle", { name, off });
+        toast(off ? `已停用 ${name}` : `已启用 ${name}`);
+        showMore();
+      } catch (e) {
+        toast("操作失败：" + e.message);
       }
     }
 
     // TV D-Pad keyboard focus navigation
     document.addEventListener("keydown", (e) => {
-      if (document.activeElement && ["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)) return;
-      if (e.key === "Escape") return showHome();
-      if (!["ArrowRight","ArrowLeft","ArrowDown","ArrowUp"].includes(e.key)) return;
-      const focusables = [...document.querySelectorAll(".card, button, .tab")].filter(el => el.offsetParent !== null);
+      if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) return switchTab(activeTab);
+      if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+      const focusables = [...document.querySelectorAll(".card, button")].filter(el => el.offsetParent !== null);
       if (!focusables.length) return;
       const idx = focusables.indexOf(document.activeElement);
       const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
@@ -427,7 +1374,7 @@
     });
 
     if (location.hash === "#handoff") openHandoff();
-    else showHome();
+    else showAnime();
   </script>
 </body>
 </html>

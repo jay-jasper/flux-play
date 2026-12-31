@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 
-use flux_core::{FeedRequest, Filters, FluxError, FluxResult, PlaybackRequest, SearchRequest};
+use flux_auth::{FavoriteCategory, FavoriteEntry, HistoryEntry};
+use flux_core::{FeedRequest, Filters, FluxError, FluxResult, PlatformId, PlaybackRequest, RoutePolicy, SearchRequest};
+use flux_net::RequestOptions;
 use qrcode::{QrCode, render::svg};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -159,13 +161,46 @@ fn render_qr_svg(text: &str) -> String {
 }
 
 async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>) -> FluxResult<()> {
-    let mut buf = vec![0u8; 16 * 1024];
-    let n = socket.read(&mut buf).await.unwrap_or(0);
-    if n == 0 {
+    let mut raw_bytes: Vec<u8> = Vec::with_capacity(8192);
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_len: usize = 0;
+
+    loop {
+        let n = socket.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw_bytes.extend_from_slice(&chunk[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = raw_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let head_str = String::from_utf8_lossy(&raw_bytes[..pos]);
+                for line in head_str.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse::<usize>().unwrap_or(0).min(512 * 1024);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(end) = header_end {
+            if raw_bytes.len() >= end + content_len {
+                break;
+            }
+        }
+        if raw_bytes.len() >= 512 * 1024 {
+            break;
+        }
+    }
+    if raw_bytes.is_empty() {
         return Ok(());
     }
-    let raw = String::from_utf8_lossy(&buf[..n]);
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let split_at = header_end.unwrap_or(raw_bytes.len());
+    let head = String::from_utf8_lossy(&raw_bytes[..split_at]);
+    let body_end = (split_at + content_len).min(raw_bytes.len());
+    let body = String::from_utf8_lossy(&raw_bytes[split_at..body_end]);
     let mut lines = head.lines();
     let req_line = lines.next().unwrap_or("");
     let mut parts = req_line.split_whitespace();
@@ -192,7 +227,7 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
     }
 
     if path == "/api/auth" && method == "POST" {
-        let given = serde_json::from_str::<Value>(body)
+        let given = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v.get("pin").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_default();
@@ -312,10 +347,87 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             let sid = query.get("sid").cloned().unwrap_or_default();
             answer(Ok(core.streams.torrent_stats(&sid)))
         }
+        "/api/auth" if method == "POST" => {
+            unreachable!()
+        }
+        "/api/feed" => {
+            let plat = query.get("platform").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "bangumi".to_string());
+            let ch = query.get("channel").cloned().filter(|s| !s.is_empty());
+            let req = FeedRequest { channel: ch, cursor: None, filters: Filters::new(), count: 24 };
+            let res = match core.media(&plat) {
+                Ok(p) => p.fetch_feed(req).await,
+                Err(e) => Err(e),
+            };
+            answer(res)
+        }
+        "/api/downloads" => answer(Ok(core.downloads.list())),
+        "/api/history/record" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let plat_id = parsed.get("platform").and_then(Value::as_str).unwrap_or("bangumi");
+            let item_id = parsed.get("item_id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let title = parsed.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
+            let cover_url = parsed.get("cover_url").and_then(Value::as_str).unwrap_or_default().to_string();
+            let ep = parsed.get("episode_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+            let position_ms = parsed.get("position_ms").and_then(Value::as_u64).unwrap_or(0);
+            let duration_ms = parsed.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let res = parse_platform_id(plat_id).and_then(|platform| {
+                core.auth.upsert_history(HistoryEntry {
+                    platform,
+                    item_id,
+                    title,
+                    cover_url,
+                    episode_id: ep,
+                    position_ms,
+                    duration_ms,
+                    updated_at_secs: now_secs,
+                })
+            });
+            answer(res)
+        }
+        "/api/favorites/toggle" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let category = parsed.get("category").and_then(Value::as_str).unwrap_or("video");
+            let plat_id = parsed.get("platform").and_then(Value::as_str).unwrap_or("bangumi");
+            let item_id = parsed.get("item_id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let title = parsed.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
+            let author = parsed.get("author").and_then(Value::as_str).unwrap_or_default().to_string();
+            let cover_url = parsed.get("cover_url").and_then(Value::as_str).unwrap_or_default().to_string();
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let res = FavoriteCategory::parse(category)
+                .ok_or_else(|| FluxError::InvalidArgument(format!("未知分类：{category}")))
+                .and_then(|cat| {
+                    let platform = parse_platform_id(plat_id)?;
+                    core.auth.toggle_favorite(FavoriteEntry {
+                        category: cat,
+                        platform,
+                        item_id,
+                        title,
+                        author,
+                        cover_url,
+                        added_at_secs: now_secs,
+                    })
+                });
+            answer(res)
+        }
+        "/api/handoff" if method == "POST" => {
+            let parsed = serde_json::from_str::<HandoffState>(&body);
+            match parsed {
+                Ok(state) => {
+                    core.lan_web.set_handoff(state);
+                    answer(Ok(true))
+                }
+                Err(e) => answer::<bool>(Err(FluxError::InvalidArgument(e.to_string()))),
+            }
+        }
         "/api/handoff" => answer(Ok(core.lan_web.get_handoff())),
         "/api/dlna/discover" => answer(crate::dlna::discover(&core.router).await),
         "/api/dlna/cast" if method == "POST" => {
-            let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let ctrl = parsed.get("control_url").and_then(Value::as_str).unwrap_or_default().to_string();
             let media = parsed.get("media_url").and_then(Value::as_str).unwrap_or_default().to_string();
             let title = parsed.get("title").and_then(Value::as_str).unwrap_or("FluxPlay").to_string();
@@ -328,13 +440,114 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             answer(crate::dlna::cast(&ctrl, &full_media, &title).await)
         }
         "/api/rules" => answer(Ok(core.providers.mytv().rules().list())),
+        "/api/rules/toggle" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let name = parsed.get("name").and_then(Value::as_str).unwrap_or_default();
+            let off = parsed.get("off").and_then(Value::as_bool).unwrap_or(false);
+            answer(core.providers.mytv().rules().set_off(name, off))
+        }
+        "/api/remote/privacy" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let action = parsed.get("action").and_then(Value::as_str).unwrap_or("disguise");
+            match action {
+                "disguise" => {
+                    crate::privacy::push_event("hotkey", "disguise", 1);
+                }
+                "office" => {
+                    crate::privacy::push_event("hotkey", "office", 1);
+                }
+                "hide_dock" => {
+                    crate::privacy::set_dock_hidden(true);
+                    crate::privacy::set_screen_capture_hidden(true);
+                }
+                "restore" => {
+                    crate::privacy::set_dock_hidden(false);
+                    crate::privacy::set_window_alpha(1.0);
+                    crate::privacy::set_click_through(false);
+                    crate::privacy::push_event("hotkey", "disguise", 1);
+                }
+                _ => {}
+            }
+            answer(Ok(true))
+        }
+        "/api/study/stats" => {
+            let cards_raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
+            let cards: Vec<Value> = serde_json::from_str(&cards_raw).unwrap_or_default();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let due = cards
+                .iter()
+                .filter(|c| c.get("dueAt").and_then(Value::as_u64).unwrap_or(0) <= now_ms)
+                .count();
+            let log_raw = core.auth.get_setting("study_log_v1").unwrap_or_else(|| "{}".to_string());
+            let log: Value = serde_json::from_str(&log_raw).unwrap_or_else(|_| json!({}));
+            answer(Ok(json!({
+                "total": cards.len(),
+                "due": due,
+                "todayCount": log.get("todayCount").and_then(Value::as_u64).unwrap_or(0),
+                "streak": log.get("streak").and_then(Value::as_u64).unwrap_or(0),
+                "hasAiKey": !core.auth.get_setting("ai_api_key").unwrap_or_default().trim().is_empty()
+                    || core.auth.get_setting("ai_base_url").unwrap_or_default().contains("127.0.0.1")
+            })))
+        }
         "/api/study/cards" => {
             let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
             let list: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!([]));
             answer(Ok(list))
         }
+        "/api/study/add_card" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let word = parsed.get("word").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            if word.is_empty() {
+                answer::<bool>(Err(FluxError::InvalidArgument("生词不能为空".into())))
+            } else {
+                let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
+                let mut list: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                let id = format!("m_{now_ms}_{}", list.len());
+                let card = json!({
+                    "id": id,
+                    "word": word,
+                    "reading": parsed.get("reading").and_then(Value::as_str).unwrap_or_default(),
+                    "meaning": parsed.get("meaning").and_then(Value::as_str).unwrap_or_default(),
+                    "level": parsed.get("level").and_then(Value::as_str).unwrap_or_default(),
+                    "sentence": parsed.get("sentence").and_then(Value::as_str).unwrap_or_default(),
+                    "translation": parsed.get("translation").and_then(Value::as_str).unwrap_or_default(),
+                    "grammar": parsed.get("grammar").and_then(Value::as_str).unwrap_or_default(),
+                    "animeTitle": parsed.get("animeTitle").and_then(Value::as_str).unwrap_or("手机端查词"),
+                    "screenshotPath": "",
+                    "audioPath": "",
+                    "createdAt": now_ms,
+                    "reps": 0,
+                    "intervalDays": 0,
+                    "ease": 2.5,
+                    "dueAt": now_ms
+                });
+                list.insert(0, card.clone());
+                let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
+                answer(Ok(card))
+            }
+        }
+        "/api/study/delete_card" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let id = parsed.get("id").and_then(Value::as_str).unwrap_or_default();
+            let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
+            let mut list: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
+            list.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
+            let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
+            answer(Ok(true))
+        }
+        "/api/study/explain" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let line = parsed.get("line").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            let res = explain_line_with_ai(&core, &line).await;
+            answer(res)
+        }
         "/api/study/review" if method == "POST" => {
-            let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let id = parsed.get("id").and_then(Value::as_str).unwrap_or_default();
             let q = parsed.get("quality").and_then(Value::as_u64).unwrap_or(4);
             let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
@@ -364,6 +577,7 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
                 }
             }
             let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
+            bump_study_log(&core);
             answer(Ok(true))
         }
         "/api/favorites" => answer(Ok(core.auth.list_favorites(None))),
@@ -426,4 +640,92 @@ async fn proxy_stream(
     }
     let _ = tokio::io::copy(&mut upstream, client).await;
     Ok(())
+}
+
+fn parse_platform_id(id: &str) -> FluxResult<PlatformId> {
+    PlatformId::parse(id).ok_or_else(|| FluxError::InvalidArgument(format!("未知平台：{id}")))
+}
+
+fn bump_study_log(core: &Core) {
+    let day_num = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400);
+    let today = format!("d{day_num}");
+    let raw = core.auth.get_setting("study_log_v1").unwrap_or_else(|| "{}".to_string());
+    let mut log: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    let last = log.get("lastDay").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut streak = log.get("streak").and_then(Value::as_u64).unwrap_or(0);
+    let mut count = log.get("todayCount").and_then(Value::as_u64).unwrap_or(0);
+    if last == today {
+        count += 1;
+    } else {
+        streak = if streak == 0 { 1 } else { streak + 1 };
+        count = 1;
+    }
+    log["lastDay"] = json!(today);
+    log["streak"] = json!(streak);
+    log["todayCount"] = json!(count);
+    let _ = core.auth.set_setting("study_log_v1", &log.to_string());
+}
+
+async fn explain_line_with_ai(core: &Core, line: &str) -> FluxResult<Value> {
+    if line.is_empty() {
+        return Err(FluxError::InvalidArgument("请输入需要解析的外语句子或生词".into()));
+    }
+    let base = core
+        .auth
+        .get_setting("ai_base_url")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://api.deepseek.com/v1".to_string());
+    let key = core.auth.get_setting("ai_api_key").unwrap_or_default();
+    let model = core
+        .auth
+        .get_setting("ai_model")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "deepseek-chat".to_string());
+    if key.trim().is_empty() && !base.contains("127.0.0.1") && !base.contains("localhost") {
+        return Err(FluxError::AuthRequired("请先在桌面端「设置 → AI 外语学习」配置 API Key".into()));
+    }
+    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let prompt = "你是外语学习助手。请将用户输入的外语句子或词汇拆解为严格 JSON：{\"translation\":\"自然中文翻译\",\"grammar\":\"一句话语法或用法要点\",\"words\":[{\"word\":\"词形\",\"reading\":\"假名/音标\",\"meaning\":\"中文释义\",\"level\":\"N3/CET4等\"}]}。只返回 JSON，不要 markdown 代码块。";
+    let payload = json!({
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            { "role": "system", "content": prompt },
+            { "role": "user", "content": line }
+        ]
+    });
+    let mut headers = HashMap::new();
+    if !key.trim().is_empty() {
+        headers.insert("Authorization".to_string(), format!("Bearer {}", key.trim()));
+    }
+    let opts = RequestOptions {
+        headers,
+        timeout: std::time::Duration::from_secs(30),
+        max_retries: 0,
+    };
+    let resp = core
+        .router
+        .post_bytes(
+            RoutePolicy::Direct,
+            &endpoint,
+            "application/json",
+            payload.to_string().into_bytes(),
+            &opts,
+        )
+        .await?;
+    let v: Value = serde_json::from_slice(&resp.body)
+        .map_err(|e| FluxError::ParseError(format!("AI 响应解析失败：{e}")))?;
+    let content = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let clean = content
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    serde_json::from_str::<Value>(clean)
+        .map_err(|_| FluxError::ParseError(format!("AI 返回格式非 JSON：{clean}")))
 }
