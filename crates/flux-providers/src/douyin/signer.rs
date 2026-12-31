@@ -1,16 +1,6 @@
-use async_trait::async_trait;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use flux_core::FluxResult;
-use sha2::{Digest, Sha256};
 
 const MS_TOKEN_ALPHABET: &[u8] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/// Optional lazy WebView signer injected by the native host when pure-Rust signing triggers anti-bot.
-#[async_trait]
-pub trait WebViewSigner: Send + Sync {
-    async fn sign_url(&self, url: &str, user_agent: &str) -> FluxResult<String>;
-}
 
 /// Generates a deterministic 107-character `msToken` from a caller-provided seed.
 pub fn generate_ms_token(seed: u64) -> String {
@@ -39,27 +29,6 @@ pub fn ttwid_register_payload() -> serde_json::Value {
     })
 }
 
-/// Pure-Rust query signature generator (`a_bogus` compatible envelope) for low-overhead read requests.
-pub fn sign_query_abogus(query: &str, user_agent: &str, timestamp_ms: u64) -> String {
-    let mut q_hash = Sha256::new();
-    q_hash.update(query.as_bytes());
-    q_hash.update(b"dhzx");
-    let q_digest = q_hash.finalize();
-
-    let mut ua_hash = Sha256::new();
-    ua_hash.update(user_agent.as_bytes());
-    let ua_digest = ua_hash.finalize();
-
-    let mut payload = Vec::with_capacity(48);
-    payload.extend_from_slice(&timestamp_ms.to_be_bytes());
-    payload.extend_from_slice(&q_digest[..16]);
-    payload.extend_from_slice(&ua_digest[..16]);
-    let checksum: u8 = payload.iter().fold(0u8, |acc, b| acc ^ *b);
-    payload.push(checksum);
-
-    URL_SAFE_NO_PAD.encode(payload)
-}
-
 /// Converts watermarked Douyin playback URLs (`playwm`) to watermark-free direct URLs (`play`).
 pub fn strip_watermark_url(url: &str) -> String {
     url.replace("/playwm/", "/play/")
@@ -70,16 +39,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ms_token_and_abogus_are_deterministic() {
+    fn ms_token_is_deterministic() {
         let t1 = generate_ms_token(12345);
         let t2 = generate_ms_token(12345);
         assert_eq!(t1.len(), 107);
         assert_eq!(t1, t2);
-
-        let sig1 = sign_query_abogus("device_platform=webapp&aid=6383", "Mozilla/5.0", 1_700_000_000_000);
-        let sig2 = sign_query_abogus("device_platform=webapp&aid=6383", "Mozilla/5.0", 1_700_000_000_000);
-        assert_eq!(sig1, sig2);
-        assert!(sig1.len() >= 48);
     }
 
     #[test]

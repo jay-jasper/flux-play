@@ -14,6 +14,9 @@ pub enum PlatformId {
     MyLive,
     Fanqie,
     Ximalaya,
+    Bangumi,
+    Local,
+    Podcast,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,7 +38,7 @@ pub enum RoutePolicy {
 }
 
 impl PlatformId {
-    pub const ALL: [PlatformId; 10] = [
+    pub const ALL: [PlatformId; 13] = [
         PlatformId::Douyin,
         PlatformId::TikTok,
         PlatformId::Hongguo,
@@ -46,6 +49,9 @@ impl PlatformId {
         PlatformId::MyLive,
         PlatformId::Fanqie,
         PlatformId::Ximalaya,
+        PlatformId::Bangumi,
+        PlatformId::Local,
+        PlatformId::Podcast,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -60,6 +66,9 @@ impl PlatformId {
             PlatformId::MyLive => "mylive",
             PlatformId::Fanqie => "fanqie",
             PlatformId::Ximalaya => "ximalaya",
+            PlatformId::Bangumi => "bangumi",
+            PlatformId::Local => "local",
+            PlatformId::Podcast => "podcast",
         }
     }
 
@@ -75,6 +84,9 @@ impl PlatformId {
             PlatformId::MyLive => "聚合直播",
             PlatformId::Fanqie => "番茄小说",
             PlatformId::Ximalaya => "喜马拉雅",
+            PlatformId::Bangumi => "追番",
+            PlatformId::Local => "本地视频",
+            PlatformId::Podcast => "播客",
         }
     }
 
@@ -90,6 +102,9 @@ impl PlatformId {
             "mylive" | "live" => Some(PlatformId::MyLive),
             "fanqie" => Some(PlatformId::Fanqie),
             "ximalaya" => Some(PlatformId::Ximalaya),
+            "bangumi" => Some(PlatformId::Bangumi),
+            "local" => Some(PlatformId::Local),
+            "podcast" => Some(PlatformId::Podcast),
             _ => None,
         }
     }
@@ -98,10 +113,10 @@ impl PlatformId {
         match self {
             PlatformId::Douyin | PlatformId::TikTok => ModeGroup::ShortVideo,
             PlatformId::Hongguo => ModeGroup::ShortDrama,
-            PlatformId::Bilibili | PlatformId::YouTube => ModeGroup::LongVideo,
-            PlatformId::Renren | PlatformId::MyTv => ModeGroup::CinemaTv,
+            PlatformId::Bilibili | PlatformId::YouTube | PlatformId::Bangumi => ModeGroup::LongVideo,
+            PlatformId::Renren | PlatformId::MyTv | PlatformId::Local => ModeGroup::CinemaTv,
             PlatformId::MyLive => ModeGroup::Live,
-            PlatformId::Fanqie | PlatformId::Ximalaya => ModeGroup::ReadAudio,
+            PlatformId::Fanqie | PlatformId::Ximalaya | PlatformId::Podcast => ModeGroup::ReadAudio,
         }
     }
 
@@ -174,10 +189,40 @@ pub struct EpisodeItem {
     pub is_free: bool,
 }
 
+/// The chosen option of each filter group; a group without one is at its default.
+pub type Filters = HashMap<String, String>;
+
+/// The option chosen in the group `key`, else `default`.
+pub fn chosen<'a>(filters: &'a Filters, key: &str, default: &'a str) -> &'a str {
+    filters.get(key).map_or(default, String::as_str)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterOption {
+    pub id: String,
+    pub name: String,
+}
+
+/// One way to narrow a list, such as its year. The first option is the default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterGroup {
+    pub key: String,
+    pub name: String,
+    pub options: Vec<FilterOption>,
+}
+
+impl FilterGroup {
+    pub fn new<I: Into<String>, N: Into<String>>(key: &str, name: &str, options: impl IntoIterator<Item = (I, N)>) -> Self {
+        let options = options.into_iter().map(|(id, name)| FilterOption { id: id.into(), name: name.into() }).collect();
+        Self { key: key.to_string(), name: name.to_string(), options }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedRequest {
     pub cursor: Option<String>,
     pub channel: Option<String>,
+    pub filters: Filters,
     pub count: u32,
 }
 
@@ -192,7 +237,7 @@ pub struct FeedPage {
 pub struct SearchRequest {
     pub query: String,
     pub cursor: Option<String>,
-    pub sort: Option<String>,
+    pub filters: Filters,
     pub count: u32,
 }
 
@@ -248,9 +293,58 @@ pub struct PlayableSource {
     pub quality_label: String,
     pub drm: Option<CencKey>,
     pub subtitles: Vec<SubtitleTrack>,
+    /// Picture and sound in files of their own; `urls` then holds what plays without them.
+    pub tracks: Vec<DashTrack>,
+    /// The qualities to choose from, best first; empty when there is no choice.
+    pub qualities: Vec<QualityOption>,
 }
 
+impl PlayableSource {
+    /// A web page that plays the video itself.
+    pub fn page(url: String, route_policy: RoutePolicy) -> Self {
+        Self {
+            urls: vec![url],
+            audio_urls: vec![],
+            headers: HashMap::new(),
+            route_policy,
+            mime_type: "text/html".to_string(),
+            quality_label: String::new(),
+            drm: None,
+            subtitles: vec![],
+            tracks: vec![],
+            qualities: vec![],
+        }
+    }
+}
+
+/// One quality of a video. `id` is what `PlaybackRequest::quality` takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityOption {
+    pub id: String,
+    pub label: String,
+    /// Asks for an account, or a paid one.
+    pub locked: bool,
+}
+
+/// A fragmented MP4 with one picture or sound track and an index of its fragments (`sidx`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashTrack {
+    /// The same file on several CDNs.
+    pub urls: Vec<String>,
+    pub is_audio: bool,
+    /// As in RFC 6381, for example `avc1.640028`.
+    pub codecs: String,
+    pub bandwidth: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// First and last byte of the initialization section.
+    pub init: (u64, u64),
+    /// First and last byte of the index.
+    pub index: (u64, u64),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentItem {
     pub id: String,
     pub author: String,
@@ -258,6 +352,10 @@ pub struct CommentItem {
     pub like_count: u64,
     pub created_at: i64,
     pub reply_count: u32,
+    /// The replies told along with it.
+    pub replies: Vec<CommentItem>,
+    /// Where the other replies begin, when they can be asked for.
+    pub reply_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +474,10 @@ pub struct ChapterContent {
     pub paragraphs: Vec<String>,
     pub next_chapter_id: Option<String>,
     pub prev_chapter_id: Option<String>,
+    /// The web font the source draws its private-use characters with.
+    pub font_url: Option<String>,
+    /// Only a preview: the rest needs the source's own app.
+    pub is_preview: bool,
 }
 
 // --- Audio (Audiobook / Podcast) Models ---
@@ -389,6 +491,8 @@ pub struct AudioAlbum {
     pub summary: String,
     pub track_count: u32,
     pub play_count: u64,
+    pub author_id: String,
+    pub is_paid: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,7 +550,7 @@ mod tests {
 
     #[test]
     fn platform_groups_match_six_group_navigation() {
-        assert_eq!(PlatformId::ALL.len(), 10);
+        assert_eq!(PlatformId::ALL.len(), 13);
         assert_eq!(PlatformId::Douyin.group(), ModeGroup::ShortVideo);
         assert_eq!(PlatformId::TikTok.group(), ModeGroup::ShortVideo);
         assert_eq!(PlatformId::Hongguo.group(), ModeGroup::ShortDrama);

@@ -69,16 +69,37 @@ pub struct FavoriteEntry {
     pub added_at_secs: u64,
 }
 
+/// The entries that can be read. Those of a platform the app has no more are left out: one of them
+/// must not cost the user the rest.
+fn readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PersistedState {
     secrets: HashMap<String, String>,
     devices: HashMap<String, DeviceProfile>,
+    #[serde(deserialize_with = "readable")]
     history: Vec<HistoryEntry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable")]
     favorites: Vec<FavoriteEntry>,
     #[serde(default)]
     settings: HashMap<String, String>,
 }
+
+/// What a backup file holds: everything but the logins.
+#[derive(Debug, Serialize, Deserialize)]
+struct Backup {
+    app: String,
+    #[serde(deserialize_with = "readable")]
+    history: Vec<HistoryEntry>,
+    #[serde(deserialize_with = "readable")]
+    favorites: Vec<FavoriteEntry>,
+    settings: HashMap<String, String>,
+}
+
+const APP: &str = "FluxPlay";
 
 /// Resolves the standard OS-native application data directory for FluxPlay (zero telemetry, local only).
 pub fn default_app_data_dir() -> PathBuf {
@@ -137,7 +158,11 @@ impl LocalAuthStore {
         let state = if path.exists() {
             let raw = fs::read_to_string(&path)
                 .map_err(|e| FluxError::Internal(format!("failed to read auth state: {e}")))?;
-            serde_json::from_str(&raw).unwrap_or_default()
+            serde_json::from_str(&raw).unwrap_or_else(|_| {
+                // The next change writes over it: a copy stays.
+                let _ = fs::copy(&path, path.with_extension("unreadable.json"));
+                PersistedState::default()
+            })
         } else {
             PersistedState::default()
         };
@@ -209,6 +234,17 @@ impl LocalAuthStore {
             .collect()
     }
 
+    pub fn remove_history(&self, platform: PlatformId, item_id: &str) -> FluxResult<()> {
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            g.history.retain(|h| h.platform != platform || h.item_id != item_id);
+        }
+        self.flush()
+    }
+
     pub fn clear_history(&self) -> FluxResult<()> {
         {
             let mut g = self
@@ -276,6 +312,51 @@ impl LocalAuthStore {
         self.flush()
     }
 
+    /// Writes the history, favorites and settings to a file; logins stay out of it.
+    pub fn export_to(&self, file: &Path) -> FluxResult<()> {
+        let json = {
+            let g = self.state.read().map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            serde_json::to_string_pretty(&Backup {
+                app: APP.to_string(),
+                history: g.history.clone(),
+                favorites: g.favorites.clone(),
+                settings: g.settings.clone(),
+            })
+            .map_err(|e| FluxError::Internal(e.to_string()))?
+        };
+        fs::write(file, json).map_err(|e| FluxError::Internal(format!("备份没能写入：{e}")))
+    }
+
+    /// Adds what `export_to` wrote to what is here; its settings replace the ones here.
+    pub fn import_from(&self, file: &Path) -> FluxResult<(usize, usize)> {
+        let raw = fs::read_to_string(file).map_err(|e| FluxError::Internal(format!("备份没能读取：{e}")))?;
+        let backup: Backup = serde_json::from_str(&raw)
+            .ok()
+            .filter(|b: &Backup| b.app == APP)
+            .ok_or_else(|| FluxError::InvalidArgument("这不是 FluxPlay 的备份文件".to_string()))?;
+        let added = {
+            let mut g = self.state.write().map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            let before = (g.history.len(), g.favorites.len());
+            for h in backup.history {
+                if !g.history.iter().any(|o| o.platform == h.platform && o.item_id == h.item_id) {
+                    g.history.push(h);
+                }
+            }
+            for f in backup.favorites {
+                if !g.favorites.iter().any(|o| o.platform == f.platform && o.item_id == f.item_id) {
+                    g.favorites.push(f);
+                }
+            }
+            g.history.sort_by_key(|h| std::cmp::Reverse(h.updated_at_secs));
+            g.history.truncate(500);
+            g.favorites.sort_by_key(|f| std::cmp::Reverse(f.added_at_secs));
+            g.settings.extend(backup.settings);
+            (g.history.len() - before.0, g.favorites.len() - before.1)
+        };
+        self.flush()?;
+        Ok(added)
+    }
+
     fn flush(&self) -> FluxResult<()> {
         if self.path.as_os_str().is_empty() {
             return Ok(());
@@ -289,12 +370,23 @@ impl LocalAuthStore {
                 .map_err(|e| FluxError::Internal(format!("serialize auth state failed: {e}")))?
         };
         let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, json)
+        write_private(&tmp, &json)
             .map_err(|e| FluxError::Internal(format!("write auth tmp failed: {e}")))?;
         fs::rename(&tmp, &self.path)
             .map_err(|e| FluxError::Internal(format!("atomic rename auth state failed: {e}")))?;
         Ok(())
     }
+}
+
+/// Writes a file only its owner can read: it holds the logins.
+fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = fs::remove_file(file);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)?.write_all(text.as_bytes())
 }
 
 impl SecretStore for LocalAuthStore {
@@ -332,6 +424,24 @@ impl SecretStore for LocalAuthStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_platform_that_is_gone_costs_only_its_own_entries() {
+        let dir = std::env::temp_dir().join(format!("flux_auth_gone_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = |platform: &str| format!(r#"{{"platform":"{platform}","item_id":"1","title":"t","cover_url":"","episode_id":null,"position_ms":1,"duration_ms":2,"updated_at_secs":3}}"#);
+        let raw = format!(r#"{{"secrets":{{"k":"v"}},"devices":{{}},"history":[{},{}]}}"#, entry("gone"), entry("bilibili"));
+        fs::write(dir.join("fluxplay_state.json"), raw).unwrap();
+        let store = LocalAuthStore::open(&dir).unwrap();
+        assert_eq!(store.get("k").unwrap().as_deref(), Some("v"));
+        assert_eq!(store.list_history(None, 10).iter().map(|h| h.platform).collect::<Vec<_>>(), [PlatformId::Bilibili]);
+
+        fs::write(dir.join("fluxplay_state.json"), "{broken").unwrap();
+        LocalAuthStore::open(&dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("fluxplay_state.unreadable.json")).unwrap(), "{broken");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn persists_secrets_devices_history_favorites_and_settings_atomically() {
@@ -393,6 +503,24 @@ mod tests {
         );
         assert_eq!(reopened.list_history(Some(PlatformId::Douyin), 10).len(), 1);
         assert_eq!(reopened.list_favorites(Some(FavoriteCategory::Drama)).len(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("fluxplay_state.json")).expect("state").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // A backup has all but the login, and brings back what is missing.
+        let file = dir.join("backup.json");
+        reopened.export_to(&file).expect("export");
+        assert!(!fs::read_to_string(&file).expect("backup").contains("sessionid"));
+        let fresh = LocalAuthStore::in_memory();
+        assert_eq!(fresh.import_from(&file), Ok((1, 1)));
+        assert_eq!(fresh.import_from(&file), Ok((0, 0)));
+        assert_eq!(fresh.get_setting("overseas_proxy").as_deref(), Some("http://127.0.0.1:7890"));
+        fs::write(&file, "{}").expect("write");
+        assert!(fresh.import_from(&file).is_err());
 
         // Toggle again removes it.
         let still_fav = reopened

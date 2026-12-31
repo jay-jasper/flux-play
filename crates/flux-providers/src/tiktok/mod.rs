@@ -1,18 +1,110 @@
+//! TikTok as its website shows it to a visitor. The lists come from its API; a video plays in its
+//! own page, the only place its files are served to.
+
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use flux_core::*;
-use flux_net::{NetworkRouter, RequestOptions};
+use flux_net::{NetworkRouter, RequestOptions, DEFAULT_UA};
 use serde_json::Value;
+use tokio::sync::Mutex;
+
+use crate::json::{encode, first_text, list, now_ms, number, random, text};
+
+const SITE: &str = "https://www.tiktok.com/";
+/// The site's "All" category.
+const EXPLORE_ALL: &str = "120";
+/// How long the cookies and what the lists said are used.
+const FRESH: Duration = Duration::from_secs(3 * 3600);
+const MAX_KNOWN: usize = 600;
 
 pub struct TikTokProvider {
     router: Arc<NetworkRouter>,
+    device: String,
+    /// The visitor's cookies.
+    cookies: Mutex<Option<(Instant, String)>>,
+    /// What the lists said about each video.
+    known: RwLock<HashMap<String, (Instant, Arc<Value>)>>,
 }
 
 impl TikTokProvider {
     pub fn new(router: Arc<NetworkRouter>) -> Self {
-        Self { router }
+        Self {
+            router,
+            device: format!("7{:018}", random() % 1_000_000_000_000_000_000),
+            cookies: Mutex::default(),
+            known: RwLock::default(),
+        }
+    }
+
+    async fn cookies(&self) -> FluxResult<String> {
+        let mut known = self.cookies.lock().await;
+        if let Some((_, cookies)) = known.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
+            return Ok(cookies.clone());
+        }
+        let options = RequestOptions { headers: headers(""), timeout: Duration::from_secs(20), ..Default::default() };
+        let page = self.router.get_response(RoutePolicy::Proxy, &format!("{SITE}explore"), &options).await?;
+        let cookies = visitor_cookies(page.headers.get("set-cookie").map_or("", String::as_str));
+        if !cookies.contains("tt_chain_token") {
+            return Err(FluxError::AntiBotChallenge(
+                "TikTok 没有放行这个网络，请在设置里换一个海外代理".to_string(),
+            ));
+        }
+        *known = Some((Instant::now(), cookies.clone()));
+        Ok(cookies)
+    }
+
+    /// Asks the API as the page does; `more` are the parameters of this request.
+    async fn api(&self, path: &str, more: &str) -> FluxResult<Value> {
+        let cookies = self.cookies().await?;
+        let url = format!(
+            "{SITE}api/{path}?aid=1988&app_language=zh-Hans&app_name=tiktok_web&browser_language=zh-CN\
+             &browser_name=Mozilla&browser_online=true&browser_platform=MacIntel&browser_version={}\
+             &channel=tiktok_web&cookie_enabled=true&device_id={}&device_platform=web_pc&focus_state=true\
+             &history_len=2&is_fullscreen=false&is_page_visible=true&language=zh-Hans&os=mac&priority_region=\
+             &referer=&region=US&screen_height=1080&screen_width=1920&tz_name=America%2FNew_York&{more}",
+            encode(DEFAULT_UA.trim_start_matches("Mozilla/")),
+            self.device,
+        );
+        let options = RequestOptions { headers: headers(&cookies), ..Default::default() };
+        let answer = self.router.get_response(RoutePolicy::Proxy, &url, &options).await?;
+        if answer.body.is_empty() {
+            *self.cookies.lock().await = None;
+            return Err(FluxError::AntiBotChallenge("TikTok 没有返回内容，请稍后重试".to_string()));
+        }
+        serde_json::from_slice(&answer.body).map_err(|e| FluxError::ParseError(format!("TikTok：{e}")))
+    }
+
+    /// The videos of a list, which are remembered.
+    fn videos(&self, json: &Value) -> Vec<MediaItem> {
+        let videos = list(json, "/itemList");
+        videos.iter().for_each(|v| drop(self.remember(v)));
+        videos.iter().filter_map(parse_video).collect()
+    }
+
+    fn remember(&self, video: &Value) -> Arc<Value> {
+        let video = Arc::new(video.clone());
+        if let Ok(mut known) = self.known.write() {
+            if known.len() >= MAX_KNOWN {
+                let mut ages: Vec<Instant> = known.values().map(|(at, _)| *at).collect();
+                ages.sort_unstable();
+                let middle = ages[ages.len() / 2];
+                known.retain(|_, (at, _)| *at > middle);
+            }
+            known.insert(text(&video, "/id"), (Instant::now(), video.clone()));
+        }
+        video
+    }
+
+    /// The video as a list told it: its own page is only for browsers.
+    fn video(&self, id: &str) -> FluxResult<Arc<Value>> {
+        let known = self.known.read().ok().and_then(|k| k.get(id).cloned());
+        if let Some((_, video)) = known.filter(|(at, _)| at.elapsed() < FRESH) {
+            return Ok(video);
+        }
+        Err(FluxError::NotFound("这个视频已经不在列表里".to_string()))
     }
 }
 
@@ -25,66 +117,59 @@ impl MediaProvider for TikTokProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             supports_feed: true,
-            supports_search: true,
+            supports_search: false,
             supports_episodes: false,
-            supports_comments: true,
+            supports_comments: false,
             supports_danmaku: false,
-            supports_subtitles: true,
-            supports_download: true,
-            supports_login: true,
+            supports_subtitles: false,
+            supports_download: false,
+            supports_login: false,
             route_policy: Some(RoutePolicy::Proxy),
         }
     }
 
+    /// `channel` is a category of the explore page.
     async fn fetch_feed(&self, req: FeedRequest) -> FluxResult<FeedPage> {
-        let count = if req.count == 0 { 12 } else { req.count.min(24) };
-        let url = format!(
-            "https://www.tiktok.com/api/recommend/item_list/?aid=1988&count={count}&device_platform=web_pc"
-        );
-        let mut headers = HashMap::new();
-        headers.insert("Referer".to_string(), "https://www.tiktok.com/".to_string());
-        let json: Value = self
-            .router
-            .get_json(
-                RoutePolicy::Proxy,
-                &url,
-                &RequestOptions {
-                    headers,
-                    ..Default::default()
-                },
-            )
-            .await?;
-        Ok(parse_tiktok_feed(&json))
+        let category = req.channel.unwrap_or_else(|| EXPLORE_ALL.to_string());
+        let more = format!("categoryType={}&count={}", encode(&category), req.count.clamp(12, 30));
+        let json = self.api("explore/item_list/", &more).await?;
+        let items = self.videos(&json);
+        // Every request brings other videos, so any cursor asks for more.
+        let has_more = !items.is_empty() && json.pointer("/hasMore").and_then(Value::as_bool).unwrap_or(true);
+        Ok(FeedPage { items, next_cursor: has_more.then(|| "more".to_string()), has_more })
     }
 
-    async fn search(&self, req: SearchRequest) -> FluxResult<FeedPage> {
-        let q = url::form_urlencoded::byte_serialize(req.query.as_bytes()).collect::<String>();
-        let url = format!(
-            "https://www.tiktok.com/api/search/general/full/?aid=1988&keyword={q}&offset={}",
-            req.cursor.unwrap_or_else(|| "0".to_string())
-        );
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Proxy, &url, &RequestOptions::default())
-            .await?;
-        Ok(parse_tiktok_feed(&json))
+    async fn search(&self, _req: SearchRequest) -> FluxResult<FeedPage> {
+        Err(FluxError::AuthRequired("TikTok 的搜索只对登录用户开放".to_string()))
+    }
+
+    async fn suggest(&self, query: &str) -> FluxResult<Vec<String>> {
+        if query.trim().is_empty() {
+            return Ok(vec![]);
+        }
+        let json = self.api("search/general/sug/", &format!("keyword={}", encode(query.trim()))).await?;
+        Ok(list(&json, "/sug_list").iter().map(|w| text(w, "/content")).filter(|w| !w.is_empty()).collect())
+    }
+
+    /// `author_id` is the author's `secUid`; the cursor is a time.
+    async fn fetch_author(&self, author_id: &str, cursor: Option<String>) -> FluxResult<FeedPage> {
+        let from = cursor.unwrap_or_else(|| (now_ms()).to_string());
+        let more = format!("secUid={}&count=15&cursor={}&type=1", encode(author_id), encode(&from));
+        let json = self.api("creator/item_list/", &more).await?;
+        let items = self.videos(&json);
+        let oldest = list(&json, "/itemList").iter().map(|v| number(v, "/createTime")).filter(|t| *t > 0).min();
+        let more = json.pointer("/hasMorePrevious").and_then(Value::as_bool).unwrap_or(false);
+        let next_cursor = oldest.filter(|_| more).map(|t| (t * 1000).to_string());
+        Ok(FeedPage { items, has_more: next_cursor.is_some(), next_cursor })
     }
 
     async fn get_detail(&self, item_id: &str) -> FluxResult<MediaDetail> {
-        let url = format!("https://www.tiktok.com/api/item/detail/?aid=1988&itemId={item_id}");
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Proxy, &url, &RequestOptions::default())
-            .await?;
-        let item_val = json
-            .pointer("/itemInfo/itemStruct")
-            .ok_or_else(|| FluxError::NotFound("tiktok itemStruct missing".to_string()))?;
-        let item = parse_tiktok_item(item_val)
-            .ok_or_else(|| FluxError::ParseError("invalid tiktok item".to_string()))?;
+        let video = self.video(item_id)?;
+        let item = parse_video(&video).ok_or_else(|| FluxError::ParseError("TikTok 视频信息不完整".to_string()))?;
         Ok(MediaDetail {
-            description: item.title.clone(),
+            description: text(&video, "/desc"),
             item,
-            publish_time: item_val.get("createTime").and_then(|v| v.as_i64()),
+            publish_time: Some(number(&video, "/createTime") as i64).filter(|t| *t > 0),
             chapters: vec![],
             extra: HashMap::new(),
         })
@@ -95,23 +180,15 @@ impl MediaProvider for TikTokProvider {
     }
 
     async fn resolve_playback(&self, req: PlaybackRequest) -> FluxResult<PlayableSource> {
-        let url = format!(
-            "https://www.tiktok.com/api/item/detail/?aid=1988&itemId={}",
-            req.item_id
-        );
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Proxy, &url, &RequestOptions::default())
-            .await?;
-        parse_tiktok_playable(&json)
+        // The CDN serves its files only to the page itself.
+        if req.item_id.is_empty() || !req.item_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(FluxError::InvalidArgument(format!("不是 TikTok 视频的编号：{}", req.item_id)));
+        }
+        Ok(PlayableSource::page(format!("{SITE}@_/video/{}", req.item_id), RoutePolicy::Proxy))
     }
 
     async fn fetch_comments(&self, _item_id: &str, _cursor: Option<String>) -> FluxResult<CommentPage> {
-        Ok(CommentPage {
-            items: vec![],
-            next_cursor: None,
-            has_more: false,
-        })
+        Err(FluxError::NotFound("这里读不到 TikTok 的评论，可以在“更多”里打开原网页看".to_string()))
     }
 
     async fn fetch_danmaku(&self, _item_id: &str) -> FluxResult<Vec<DanmakuItem>> {
@@ -119,149 +196,48 @@ impl MediaProvider for TikTokProvider {
     }
 }
 
-pub fn parse_tiktok_feed(json: &Value) -> FeedPage {
-    let list = json
-        .get("itemList")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let items = list.iter().filter_map(parse_tiktok_item).collect();
-    let has_more = json.get("hasMore").and_then(|v| v.as_bool()).unwrap_or(false);
-    let next_cursor = json.get("cursor").and_then(|v| v.as_str()).map(|s| s.to_string());
-    FeedPage {
-        items,
-        next_cursor,
-        has_more,
+fn headers(cookies: &str) -> HashMap<String, String> {
+    let mut headers = HashMap::from([("Referer".to_string(), SITE.to_string())]);
+    if !cookies.is_empty() {
+        headers.insert("Cookie".to_string(), cookies.to_string());
     }
+    headers
 }
 
-fn parse_tiktok_item(v: &Value) -> Option<MediaItem> {
-    let id = v.get("id")?.as_str()?.to_string();
-    let title = v.get("desc").and_then(|s| s.as_str()).unwrap_or("").to_string();
-    let author = v
-        .pointer("/author/nickname")
-        .and_then(|s| s.as_str())
-        .unwrap_or("TikTok Creator")
-        .to_string();
-    let author_id = v
-        .pointer("/author/uniqueId")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
-    let cover_url = v
-        .pointer("/video/cover")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
-    let duration_secs = v.pointer("/video/duration").and_then(|n| n.as_u64()).unwrap_or(0);
-    let like_count = v.pointer("/stats/diggCount").and_then(|n| n.as_u64()).unwrap_or(0);
-    let comment_count = v.pointer("/stats/commentCount").and_then(|n| n.as_u64()).unwrap_or(0);
+/// The cookies among the `set-cookie` headers of the page, as a `Cookie` header.
+fn visitor_cookies(set: &str) -> String {
+    let wanted = ["ttwid", "tt_chain_token", "tt_csrf_token", "msToken"];
+    let mut found: Vec<&str> = Vec::new();
+    for part in set.split(';').map(str::trim) {
+        let name = part.split('=').next().unwrap_or("");
+        if wanted.contains(&name) && !found.iter().any(|f| f.starts_with(&format!("{name}="))) {
+            found.push(part);
+        }
+    }
+    found.join("; ")
+}
 
+fn parse_video(v: &Value) -> Option<MediaItem> {
+    let id = text(v, "/id");
+    // Photo posts have no video.
+    if id.is_empty() || v.get("imagePost").is_some() {
+        return None;
+    }
+    let author = first_text(v, &["/author/nickname", "/author/uniqueId"]);
+    let title = text(v, "/desc");
     Some(MediaItem {
         id,
         platform: PlatformId::TikTok,
-        title,
+        title: if title.is_empty() { format!("{author} 的视频") } else { title },
         author,
-        author_id,
-        cover_url,
-        duration_secs,
-        like_count,
-        comment_count,
+        author_id: text(v, "/author/secUid"),
+        cover_url: first_text(v, &["/video/cover", "/video/originCover"]),
+        duration_secs: number(v, "/video/duration"),
+        like_count: number(v, "/statsV2/diggCount").max(number(v, "/stats/diggCount")),
+        comment_count: number(v, "/statsV2/commentCount").max(number(v, "/stats/commentCount")),
         tags: vec![],
         episode_count: None,
     })
-}
-
-pub fn parse_tiktok_playable(json: &Value) -> FluxResult<PlayableSource> {
-    let play_url = json
-        .pointer("/itemInfo/itemStruct/video/playAddr")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| FluxError::NotFound("tiktok playAddr missing".to_string()))?;
-
-    let subtitles = json
-        .pointer("/itemInfo/itemStruct/video/subtitleInfos")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|s| {
-                    Some(SubtitleTrack {
-                        lang: s.get("LanguageCodeName")?.as_str()?.to_string(),
-                        label: s.get("LanguageCodeName")?.as_str()?.to_string(),
-                        format: "vtt".to_string(),
-                        url: s.get("Url").and_then(|u| u.as_str()).map(|u| u.to_string()),
-                        content: None,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut headers = HashMap::new();
-    headers.insert("Referer".to_string(), "https://www.tiktok.com/".to_string());
-
-    Ok(PlayableSource {
-        urls: vec![play_url.to_string()],
-        audio_urls: vec![],
-        headers,
-        route_policy: RoutePolicy::Proxy,
-        mime_type: "video/mp4".to_string(),
-        quality_label: "1080p".to_string(),
-        drm: None,
-        subtitles,
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VttCue {
-    pub start_ms: u64,
-    pub end_ms: u64,
-    pub text: String,
-}
-
-/// Parses WebVTT subtitles used by TikTok (and YouTube captions).
-pub fn parse_webvtt(vtt: &str) -> Vec<VttCue> {
-    let mut cues = Vec::new();
-    let mut lines = vtt.lines().peekable();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim();
-        if let Some((start_s, end_s)) = trimmed.split_once("-->") {
-            let Some(start_ms) = parse_vtt_ts(start_s.trim()) else {
-                continue;
-            };
-            let end_token = end_s.split_whitespace().next().unwrap_or("");
-            let Some(end_ms) = parse_vtt_ts(end_token) else {
-                continue;
-            };
-            let mut text_lines = Vec::new();
-            while let Some(next) = lines.peek() {
-                if next.trim().is_empty() {
-                    lines.next();
-                    break;
-                }
-                text_lines.push(lines.next().unwrap_or("").trim());
-            }
-            if !text_lines.is_empty() {
-                cues.push(VttCue {
-                    start_ms,
-                    end_ms,
-                    text: text_lines.join("\n"),
-                });
-            }
-        }
-    }
-    cues
-}
-
-fn parse_vtt_ts(ts: &str) -> Option<u64> {
-    let (hms, ms_str) = ts.split_once('.').or_else(|| ts.split_once(','))?;
-    let ms: u64 = ms_str.get(..3).unwrap_or(ms_str).parse().ok()?;
-    let parts: Vec<u64> = hms.split(':').filter_map(|p| p.parse().ok()).collect();
-    match parts.as_slice() {
-        [m, s] => Some((m * 60 + s) * 1000 + ms),
-        [h, m, s] => Some((h * 3600 + m * 60 + s) * 1000 + ms),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -269,13 +245,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_webvtt_cues() {
-        let vtt = "WEBVTT\n\n00:00:01.250 --> 00:00:03.500\nHello world\n\n00:04.000 --> 00:06.100\nSecond cue\n";
-        let cues = parse_webvtt(vtt);
-        assert_eq!(cues.len(), 2);
-        assert_eq!(cues[0].start_ms, 1250);
-        assert_eq!(cues[0].end_ms, 3500);
-        assert_eq!(cues[0].text, "Hello world");
-        assert_eq!(cues[1].start_ms, 4000);
+    fn keeps_the_cookies_media_needs() {
+        let set = "ttwid=1%7Ca; Path=/; Domain=.tiktok.com; tt_csrf_token=b; Path=/; tt_chain_token=c==; Max-Age=1; other=d";
+        assert_eq!(visitor_cookies(set), "ttwid=1%7Ca; tt_csrf_token=b; tt_chain_token=c==");
+    }
+
+    #[test]
+    fn leaves_photo_posts_out() {
+        let video = serde_json::json!({ "id": "1", "desc": "a", "statsV2": { "diggCount": "12" } });
+        assert_eq!(parse_video(&video).expect("video").like_count, 12);
+        assert!(parse_video(&serde_json::json!({ "id": "1", "imagePost": {} })).is_none());
     }
 }

@@ -1,0 +1,31 @@
+import { restoreAnime } from "./anime";
+import { restoreSites } from "./sites";
+import { untracked } from "nsh";
+import { restoreLook, setAppearance, setStartScreen } from "./app";
+import { restoreAudio, setAudioRate } from "./audio";
+import { restorePlayer, resetPlayer } from "./player";
+import { resetPrefs, restorePrefs } from "./prefs";
+import { fontSize, resizeText, restoreReader } from "./reader";
+
+const FONT = untracked(fontSize);
+
+/** Takes over the saved settings, at the start and after a backup was read. */
+export function restoreSettings() {
+  restoreLook();
+  restorePrefs();
+  restorePlayer();
+  restoreAnime();
+  restoreSites();
+  restoreAudio();
+  restoreReader();
+}
+
+/** Everything about look and playing as it was at first; accounts, sources, the proxy and folders stay. */
+export function resetSettings() {
+  setAppearance("system");
+  setStartScreen("home");
+  resetPrefs();
+  resetPlayer();
+  setAudioRate(1);
+  resizeText(FONT - untracked(fontSize));
+}

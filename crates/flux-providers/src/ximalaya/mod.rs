@@ -1,81 +1,154 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
+use futures_util::future::join_all;
 use serde_json::Value;
+use tokio::sync::OnceCell;
+
+use crate::json::{encode, first_text, list, number, text};
+
+const SITE: &str = "https://www.ximalaya.com/";
 
 /// Ximalaya audiobook & podcast provider with transcript & persistent mini-player support.
 pub struct XimalayaProvider {
     router: Arc<NetworkRouter>,
+    /// Audio urls by track id, from the album lists.
+    urls: RwLock<HashMap<String, Vec<String>>>,
+    categories: OnceCell<Value>,
 }
 
 impl XimalayaProvider {
     pub fn new(router: Arc<NetworkRouter>) -> Self {
-        Self { router }
+        Self { router, urls: RwLock::new(HashMap::new()), categories: OnceCell::new() }
+    }
+
+    async fn categories(&self) -> FluxResult<&Value> {
+        let options = RequestOptions { timeout: Duration::from_secs(20), ..Default::default() };
+        let url = format!("{SITE}revision/category/allCategoryInfo");
+        self.categories.get_or_try_init(|| async { self.router.get_json(RoutePolicy::Direct, &url, &options).await }).await
+    }
+
+    async fn albums(&self, url: &str) -> FluxResult<Vec<AudioAlbum>> {
+        let json: Value = self.router.get_json(RoutePolicy::Direct, url, &RequestOptions::default()).await?;
+        Ok(parse_ximalaya_albums(&json))
+    }
+
+    /// A page of a list. The free albums are picked out here, so a page of them is made of five.
+    async fn pages(&self, filters: &Filters, page: u32, url: impl Fn(u32) -> String) -> FluxResult<Vec<AudioAlbum>> {
+        let page = page.max(1);
+        if chosen(filters, "price", "") != "free" {
+            return self.albums(&url(page)).await;
+        }
+        let urls: Vec<String> = (page * 5 - 4..=page * 5).map(url).collect();
+        let pages: FluxResult<Vec<_>> = join_all(urls.iter().map(|u| self.albums(u))).await.into_iter().collect();
+        Ok(pages?.into_iter().flatten().filter(|a| !a.is_paid).collect())
     }
 }
 
 #[async_trait]
 impl AudioProvider for XimalayaProvider {
-    async fn fetch_discover(&self, _category: Option<String>, page: u32) -> FluxResult<Vec<AudioAlbum>> {
-        let p = page.max(1);
-        let url = format!(
-            "https://www.ximalaya.com/revision/category/v2/albums?pageNum={p}&pageSize=12&sort=1"
+    /// `category` is one of `list_categories`.
+    async fn fetch_discover(&self, category: Option<String>, filters: &Filters, page: u32) -> FluxResult<Vec<AudioAlbum>> {
+        let category = category.unwrap_or_else(|| "youshengshu".to_string());
+        let base = format!(
+            "{SITE}revision/category/queryCategoryPageAlbums?category={}&subcategory={}&meta=&sort={}&perPage=30",
+            encode(&category),
+            encode(chosen(filters, "sub", "")),
+            encode(chosen(filters, "sort", "0")),
         );
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-            .await?;
-        Ok(parse_ximalaya_albums(&json))
+        self.pages(filters, page, |p| format!("{base}&page={p}")).await
     }
 
-    async fn search_albums(&self, query: &str) -> FluxResult<Vec<AudioAlbum>> {
-        let q = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
-        let url = format!(
-            "https://www.ximalaya.com/revision/search/main?core=album&kw={q}&page=1&rows=12"
+    async fn search_albums(&self, query: &str, filters: &Filters, page: u32) -> FluxResult<Vec<AudioAlbum>> {
+        let base = format!(
+            "https://search.ximalaya.com/front/v1?appid=0&condition={}&device=android&core=album&kw={}&rows=30",
+            encode(chosen(filters, "sort", "relation")),
+            encode(query.trim()),
         );
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-            .await?;
-        Ok(parse_ximalaya_albums(&json))
+        self.pages(filters, page, |p| format!("{base}&page={p}")).await
+    }
+
+    async fn list_categories(&self) -> FluxResult<Vec<FilterOption>> {
+        let groups = self.categories().await?;
+        let all = list(groups, "/data").iter().flat_map(|g| list(g, "/categories"));
+        Ok(all.map(|c| FilterOption { id: text(c, "/pinyin"), name: text(c, "/displayName") }).collect())
+    }
+
+    async fn list_filters(&self, scope: &str) -> FluxResult<Vec<FilterGroup>> {
+        let price = FilterGroup::new("price", "费用", [("", "全部"), ("free", "只看免费")]);
+        if scope == "search" {
+            let sort = FilterGroup::new("sort", "排序", [("relation", "最相关"), ("play", "最多播放"), ("recent", "最近更新")]);
+            return Ok(vec![sort, price]);
+        }
+        let mut all = list(self.categories().await?, "/data").iter().flat_map(|g| list(g, "/categories"));
+        let of = all.find(|c| text(c, "/pinyin") == scope).map_or(&[][..], |c| list(c, "/subcategories"));
+        let subs = of.iter().map(|s| (text(s, "/code"), text(s, "/displayValue")));
+        let subs = std::iter::once((String::new(), "全部类型".to_string())).chain(subs);
+        let sort = FilterGroup::new("sort", "排序", [("0", "综合"), ("1", "最近更新"), ("2", "最多播放")]);
+        Ok(vec![FilterGroup::new("sub", "类型", subs), sort, price])
+    }
+
+    async fn fetch_author(&self, author_id: &str, page: u32) -> FluxResult<Vec<AudioAlbum>> {
+        let url = format!("{SITE}revision/user/pub?page={}&pageSize=30&keyWord=&uid={}&orderType=2", page.max(1), encode(author_id));
+        self.albums(&url).await
+    }
+
+    async fn suggest(&self, query: &str) -> FluxResult<Vec<String>> {
+        let query = query.trim();
+        let (url, words, word) = if query.is_empty() {
+            ("https://search.ximalaya.com/hotWordBillboard?categoryId=-1&size=10".to_string(), "/hotWordResultList", "/word")
+        } else {
+            let url = format!("https://search.ximalaya.com/suggest?kw={}&spellchecker=true", encode(query));
+            (url, "/queryResultList", "/keyword")
+        };
+        let json: Value = self.router.get_json(RoutePolicy::Direct, &url, &RequestOptions::default()).await?;
+        Ok(list(&json, words).iter().map(|w| text(w, word)).filter(|w| !w.is_empty()).collect())
     }
 
     async fn list_tracks(&self, album_id: &str, page: u32) -> FluxResult<Vec<AudioTrack>> {
-        let p = page.max(1);
         let url = format!(
-            "https://www.ximalaya.com/revision/album/v1/getTracksList?albumId={album_id}&pageNum={p}&pageSize=30"
+            "https://mobwsa.ximalaya.com/mobile/playlist/album/page?albumId={album_id}&pageId={}",
+            page.max(1)
         );
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-            .await?;
-        Ok(parse_ximalaya_tracks(album_id, &json))
+        // The service now and then answers "busy" to a request it takes a moment later.
+        for wait in [0, 400, 1200] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let json: Value = self
+                .router
+                .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
+                .await?;
+            if json.get("ret").and_then(Value::as_i64) == Some(0) {
+                let list = parse_ximalaya_tracks(album_id, page.max(1), &json);
+                if let Ok(mut known) = self.urls.write() {
+                    known.extend(list.iter().map(|(t, urls)| (t.id.clone(), urls.clone())));
+                }
+                return Ok(list.into_iter().map(|(t, _)| t).collect());
+            }
+        }
+        Err(FluxError::Network("喜马拉雅繁忙，请稍后重试".to_string()))
     }
 
     async fn resolve_audio_stream(&self, track_id: &str) -> FluxResult<AudioStreamSource> {
-        let url = format!(
-            "https://www.ximalaya.com/revision/play/v1/audio?id={track_id}&ptype=1"
-        );
-        let json: Value = self
-            .router
-            .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-            .await?;
-        let src = json
-            .pointer("/data/src")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| FluxError::NotFound("ximalaya audio src missing".to_string()))?;
+        let urls = self
+            .urls
+            .read()
+            .ok()
+            .and_then(|known| known.get(track_id).cloned())
+            .filter(|urls| !urls.is_empty())
+            .ok_or_else(|| FluxError::NotFound("这一集需要在喜马拉雅付费收听".to_string()))?;
+        let mime_type = if urls[0].ends_with(".mp3") { "audio/mpeg" } else { "audio/mp4" };
         Ok(AudioStreamSource {
             track_id: track_id.to_string(),
-            urls: vec![src.to_string()],
+            urls,
             headers: HashMap::from([(
                 "Referer".to_string(),
                 "https://www.ximalaya.com/".to_string(),
             )]),
-            mime_type: "audio/mp4".to_string(),
+            mime_type: mime_type.to_string(),
             transcript: None,
         })
     }
@@ -84,7 +157,8 @@ impl AudioProvider for XimalayaProvider {
 pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
     let arr = json
         .pointer("/data/albums")
-        .or_else(|| json.pointer("/data/album/docs"))
+        .or_else(|| json.pointer("/response/docs"))
+        .or_else(|| json.pointer("/data/albumList"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
@@ -103,7 +177,7 @@ pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
             let cover_url = if raw_cover.is_empty() {
                 String::new()
             } else if raw_cover.starts_with("http") {
-                raw_cover.to_string()
+                raw_cover.replacen("http://", "https://", 1)
             } else if raw_cover.starts_with("//") {
                 format!("https:{raw_cover}")
             } else {
@@ -120,44 +194,63 @@ pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
                 author: a
                     .get("albumUserNickName")
                     .or_else(|| a.get("anchorName"))
+                    .or_else(|| a.get("anchorNickName"))
                     .or_else(|| a.get("nickname"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("主播")
                     .to_string(),
                 cover_url,
                 summary: a.get("intro").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                track_count: a
-                    .get("albumTrackCount")
-                    .or_else(|| a.get("trackCount"))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32,
-                play_count: a
-                    .get("albumPlayCount")
-                    .or_else(|| a.get("playCount"))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
+                track_count: number(a, "/albumTrackCount").max(number(a, "/trackCount")).max(number(a, "/tracks")) as u32,
+                play_count: number(a, "/albumPlayCount").max(number(a, "/playCount")).max(number(a, "/play")),
+                author_id: first_text(a, &["/uid", "/anchorUid"]),
+                is_paid: ["isPaid", "is_paid"].iter().any(|k| a.get(*k).and_then(Value::as_bool) == Some(true)),
             })
         })
         .collect()
 }
 
-pub fn parse_ximalaya_tracks(album_id: &str, json: &Value) -> Vec<AudioTrack> {
-    json.pointer("/data/tracks")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .filter_map(|(i, t)| {
-                    Some(AudioTrack {
-                        id: t.get("trackId")?.as_i64()?.to_string(),
-                        album_id: album_id.to_string(),
-                        index: (i + 1) as u32,
-                        title: t.get("title")?.as_str()?.to_string(),
-                        duration_secs: t.get("duration").and_then(|v| v.as_u64()).unwrap_or(0),
-                        is_free: !t.get("isPaid").and_then(|v| v.as_bool()).unwrap_or(false),
-                    })
-                })
-                .collect()
+/// The tracks of an album page with the urls each plays from (none when it must be paid for).
+pub fn parse_ximalaya_tracks(album_id: &str, page: u32, json: &Value) -> Vec<(AudioTrack, Vec<String>)> {
+    let size = json.get("pageSize").and_then(Value::as_u64).unwrap_or(20) as u32;
+    json.get("list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let urls: Vec<String> = ["playPathAacv164", "playUrl64", "playUrl32"]
+                .iter()
+                .filter_map(|k| t.get(*k)?.as_str())
+                .filter(|u| !u.is_empty())
+                .map(|u| u.replacen("http://", "https://", 1))
+                .collect();
+            let track = AudioTrack {
+                id: t.get("trackId")?.as_i64()?.to_string(),
+                album_id: album_id.to_string(),
+                index: (page - 1) * size + i as u32 + 1,
+                title: t.get("title")?.as_str()?.to_string(),
+                duration_secs: t.get("duration").and_then(Value::as_u64).unwrap_or(0),
+                is_free: !urls.is_empty(),
+            };
+            Some((track, urls))
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_know_whether_they_play() {
+        let json = serde_json::json!({ "pageSize": 20, "list": [
+            { "trackId": 1, "title": "免费", "duration": 60, "playUrl64": "http://x/a.mp3", "playPathAacv164": "" },
+            { "trackId": 2, "title": "付费", "playUrl64": "" }
+        ]});
+        let list = parse_ximalaya_tracks("9", 2, &json);
+        assert_eq!((list[0].0.index, list[0].0.is_free), (21, true));
+        assert_eq!(list[0].1, vec!["https://x/a.mp3"]);
+        assert!(!list[1].0.is_free);
+    }
 }

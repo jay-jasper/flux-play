@@ -1,2 +1,6 @@
 .nsh/
 target/
+ext/fluxplay-native/target/
+node_modules/
+mobile/node_modules/
+.DS_Store

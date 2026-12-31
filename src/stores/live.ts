@@ -1,0 +1,160 @@
+import { computed, signal, untracked } from "nsh";
+import { api, message, type DanmakuItem, type LiveRoom } from "../bridge/engine";
+import { save, say, saved } from "./app";
+import { record } from "./library";
+import { onSilence, takeSound } from "./sound";
+
+export const MAX_CELLS = 4;
+export const LIVE_NAMES: Record<string, string> = { huya: "虎牙", douyu: "斗鱼", bilibili: "哔哩哔哩", douyin: "抖音" };
+
+export type RoomRef = Pick<LiveRoom, "room_id" | "sub_platform" | "title" | "streamer" | "cover_url">;
+
+export interface Cell {
+  key: string;
+  room: RoomRef;
+  url: string;
+  quality: string;
+  error: string;
+}
+
+export const roomKey = (r: Pick<LiveRoom, "sub_platform" | "room_id">) => `${r.sub_platform}:${r.room_id}`;
+
+export const cells = signal<Cell[]>([]);
+/** The stage covers the window; closed to pick another room, the rooms wait paused. */
+export const stageOpen = signal(false);
+/** The one room heard. */
+export const heard = signal("");
+export const livePaused = signal(false);
+export const liveVolume = signal(1);
+export function setLiveVolume(to: number) {
+  const v = Math.min(1, Math.max(0, to));
+  liveVolume.set(v);
+  if (v > 0) save("live_volume", v.toFixed(2));
+}
+const keptVolume = () => {
+  const v = Number(saved("live_volume") || "1");
+  return v > 0 && v <= 1 ? v : 1;
+};
+export const toggleLiveMute = () => liveVolume.set(untracked(liveVolume) > 0 ? 0 : keptVolume());
+
+export function openRoom(room: RoomRef) {
+  const key = roomKey(room);
+  const list = untracked(cells);
+  if (list.length === 0) liveVolume.set(keptVolume());
+  if (!list.some((c) => c.key === key)) {
+    if (list.length >= MAX_CELLS) return say(`最多同时看 ${MAX_CELLS} 个直播间`);
+    cells.set([...list, { key, room, url: "", quality: "", error: "" }]);
+    void resolve(key, room);
+  }
+  heard.set(key);
+  livePaused.set(false);
+  stageOpen.set(true);
+  takeSound("live");
+}
+
+function patch(key: string, change: Partial<Cell>) {
+  cells.update((list) => list.map((c) => (c.key === key ? { ...c, ...change } : c)));
+}
+
+async function resolve(key: string, room: RoomRef) {
+  patch(key, { url: "", error: "" });
+  try {
+    const p = await api.liveResolve(room.sub_platform, room.room_id);
+    patch(key, { url: p.url, quality: p.quality_label });
+    record({
+      platform: "mylive",
+      item_id: key,
+      title: `${room.streamer}：${room.title}`,
+      cover_url: room.cover_url,
+      episode_id: null,
+      position_ms: 0,
+      duration_ms: 0,
+    });
+  } catch (e) {
+    patch(key, { error: message(e) });
+  }
+}
+
+/** Stream addresses expire: a retry asks for a new one. */
+export function retryRoom(key: string) {
+  const cell = untracked(cells).find((c) => c.key === key);
+  if (cell) void resolve(key, cell.room);
+}
+
+export function failRoom(key: string, text: string) {
+  patch(key, { url: "", error: text || "直播中断" });
+}
+
+export function closeRoom(key: string) {
+  const rest = untracked(cells).filter((c) => c.key !== key);
+  cells.set(rest);
+  if (untracked(heard) === key) heard.set(rest[0]?.key ?? "");
+  if (rest.length === 0) stageOpen.set(false);
+}
+
+export function closeStage() {
+  cells.set([]);
+  talkOpen.set(false);
+  heard.set("");
+  stageOpen.set(false);
+}
+
+export function pickMore() {
+  stageOpen.set(false);
+}
+
+export function toggleLive() {
+  livePaused.update((p) => !p);
+  if (!untracked(livePaused)) takeSound("live");
+}
+
+onSilence("live", () => livePaused.set(true));
+
+// What people say in the room that is heard
+
+/** Those that let visitors listen; 抖音 asks for a signature of its own page. */
+const TALKS = new Set(["bilibili", "huya", "douyu"]);
+export const canTalk = computed(() => TALKS.has(heard().split(":")[0]!));
+/** Whether the line stands; empty while nothing is listened to. */
+export const talk = signal<"" | "connecting" | "on">("");
+/** Its settings are beside the rooms. */
+export const talkOpen = signal(false);
+
+type Hearer = (items: DanmakuItem[]) => void;
+let line = 0;
+/** Listens to the room that is heard, until the answer is called. */
+export function onSaid(hear: Hearer): () => void {
+  const key = heard();
+  const [sub, room] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+  const mine = ++line;
+  if (!TALKS.has(sub)) return () => undefined;
+  let id = 0;
+  void (async () => {
+    talk.set("connecting");
+    for (let wait = 2000; mine === line; wait = Math.min(60_000, wait * 2)) {
+      try {
+        id = await api.chatOpen(sub, room);
+        while (mine === line) {
+          const batch = await api.chatNext(id);
+          if (mine !== line) break;
+          wait = 2000;
+          talk.set(batch.state);
+          if (batch.items.length > 0) hear(batch.items);
+        }
+      } catch {
+        // Asked again in a while; the picture goes on.
+      }
+      if (id) api.chatClose(id);
+      id = 0;
+      if (mine !== line) return;
+      talk.set("connecting");
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  })();
+  return () => {
+    if (mine !== line) return;
+    line++;
+    talk.set("");
+    if (id) api.chatClose(id);
+  };
+}

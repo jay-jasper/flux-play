@@ -4,37 +4,37 @@ use thiserror::Error;
 #[derive(Debug, Error, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", content = "message")]
 pub enum FluxError {
-    #[error("network timeout: {0}")]
+    #[error("网络超时：{0}")]
     NetworkTimeout(String),
 
-    #[error("network error: {0}")]
+    #[error("网络错误：{0}")]
     Network(String),
 
-    #[error("anti-bot challenge triggered: {0}")]
+    #[error("平台拦截了请求：{0}")]
     AntiBotChallenge(String),
 
-    #[error("cdn url expired or forbidden: {0}")]
+    #[error("播放地址已失效：{0}")]
     CdnExpired(String),
 
-    #[error("drm/cenc key error: {0}")]
+    #[error("解密失败：{0}")]
     DrmKeyError(String),
 
-    #[error("parse error: {0}")]
+    #[error("无法识别平台返回的数据：{0}")]
     ParseError(String),
 
-    #[error("not found: {0}")]
+    #[error("{0}")]
     NotFound(String),
 
-    #[error("authentication required: {0}")]
+    #[error("需要登录：{0}")]
     AuthRequired(String),
 
-    #[error("plugin permission denied: {0}")]
+    #[error("插件没有权限：{0}")]
     PluginPermissionDenied(String),
 
-    #[error("invalid argument: {0}")]
+    #[error("{0}")]
     InvalidArgument(String),
 
-    #[error("internal error: {0}")]
+    #[error("内部错误：{0}")]
     Internal(String),
 }
 
