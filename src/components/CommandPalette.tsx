@@ -2,6 +2,7 @@ import { Scroll, Text, View, signal, untracked } from "nsh";
 import { Button, Input } from "nsh/base";
 import { api, message } from "../bridge/engine";
 import { go, say, type Screen } from "../stores/app";
+import { openUserGuide } from "../screens/SettingsScreen";
 import { toggleDisguise, toggleOfficeMode } from "../stores/office";
 import { item, openVideo } from "../stores/player";
 import { addToPlaylist, createPlaylist, playPlaylist, playlists } from "../stores/playlists";
@@ -30,6 +31,7 @@ export function CommandPalette() {
 
   const baseActions = (): ActionItem[] => [
     { id: "go-home", title: "前往首页", sub: "聚合推荐与搜索", run: () => go("home") },
+    { id: "go-guide", title: "📖 打开新手使用说明", sub: "7 大核心场景图文指引 · 小白快速上手", run: () => openUserGuide() },
     { id: "go-anime", title: "前往番剧放送表", sub: "Bangumi 每日新番与一键追番", run: () => go("anime") },
     { id: "go-study", title: "打开 AI 外语学习中心", sub: `待复习 ${study.dueCards().length} 张 · 口语陪练 · 猜番挑战 · 成就徽章`, run: () => go("study") },
     { id: "go-wallpaper", title: "打开壁纸工坊 (WaifuX 风格)", sub: "4K/8K 二次元壁纸 · 色系筛选 · 一键设桌面 · 氛围时钟屏保", run: () => go("wallpaper") },

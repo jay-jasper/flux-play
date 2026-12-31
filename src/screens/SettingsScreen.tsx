@@ -27,6 +27,7 @@ import { Scrubber } from "../ui/Scrubber";
 import { bytes } from "../utils/format";
 
 const PAGES = [
+  { id: "guide", title: "使用说明", icon: "file" },
   { id: "accounts", title: "账号", icon: "user" },
   { id: "general", title: "通用", icon: "settings" },
   { id: "playing", title: "播放", icon: "play" },
@@ -38,7 +39,12 @@ const PAGES = [
   { id: "about", title: "关于", icon: "info" },
 ] as const satisfies readonly { id: string; title: string; icon: IconName }[];
 type Page = (typeof PAGES)[number]["id"];
-const page = signal<Page>("accounts");
+const page = signal<Page>("guide");
+
+export function openUserGuide() {
+  page.set("guide");
+  go("settings");
+}
 
 // Parts
 
@@ -1107,8 +1113,73 @@ function AnimeSourcesPage() {
   );
 }
 
+function UserGuide() {
+  const steps: { title: string; desc: string; action?: string; onAction?: () => void }[] = [
+    {
+      title: "1. 三分钟快速上手（找不到入口按 Cmd+K）",
+      desc: "任意页面按 Cmd+K（Windows 为 Ctrl+K）即可搜索跳转全部功能、片单与生词；看视频时侧栏与红绿灯会自动隐藏，鼠标移到屏幕最左边缘或左上角即可浮现。侧栏觉得图标太多，可去「通用 → 侧栏」按需关闭不用的模块。",
+      action: "去精简侧栏",
+      onAction: () => page.set("general"),
+    },
+    {
+      title: "2. 免费追番与第三方片源",
+      desc: "左侧「追番」看每日新番表；去「动漫片源」可一键导入 Kazumi / Animeko / Stremio / MacCMS / RSS 磁力 / JS 脚本 / Alist 网盘，内置 BT 边下边播、AniSkip 自动跳片头、弹幕高能波形图、防剧透护盾、AI 陪看搭子与电影台词长图拼接。",
+      action: "去管理片源",
+      onAction: () => page.set("sources"),
+    },
+    {
+      title: "3. 手机 / 平板 / 电视随身影院 & 一起看",
+      desc: "在「网络」开启局域网 Web 访问（建议设 PIN 码），手机浏览器打开地址即可无缝追番、DLNA 投屏、双屏遥控+查词、建 Watch Party 一起看房间；出门在外点「Cloudflare HTTPS 隧道」或「Tailscale」即可 5G 远程连家里电脑。",
+      action: "去开随身影院",
+      onAction: () => page.set("network"),
+    },
+    {
+      title: "4. AI 外语学习闭环（看番学日/英/韩语）",
+      desc: "在「通用」配置 DeepSeek / Gemini / OpenAI 或本地 Ollama Key（离线朗读免费免 Key）。播片时点右下角「AI 学」可逐句拆解语法并一键截画面+原声挖闪卡，支持 Whisper 生肉出字幕、AI 视频总结、口语情景陪练、猜番挑战、28 天热力图、成就徽章与 Obsidian 导出。",
+      action: "打开学习中心",
+      onAction: () => go("study"),
+    },
+    {
+      title: "5. 办公隐身与一键老板键",
+      desc: "Cmd+Shift+W 瞬间切换 4 套逼真工作伪装界面；Cmd+Shift+O 开启办公隐身（隐藏 Dock / 防会议共享屏幕录屏 / 无痕 / 限音 25%）；Cmd+Shift+T 鼠标穿透。支持会议软件自动隐身、耳机断开静音与 100% 离线摄像头防偷窥手势。",
+      action: "去配隐私选项",
+      onAction: () => page.set("general"),
+    },
+    {
+      title: "6. 壁纸工坊（WaifuX 风格）& 娱乐广场",
+      desc: "「壁纸工坊」支持 Wallhaven 4K/8K、Bing 每日 4K 直连与 Konachan，支持分辨率/比例/色系筛选、多显示器分别设壁纸、定时轮换与动态视频壁纸。「娱乐广场」集合 30,000+ 全球电台、Navidrome 私人音乐服、全网热榜 & RSS、AI 跑团、2048/扫雷与 EPUB/TXT 电子书；「本地视频」支持海报墙刮削与漫画阅读。",
+      action: "去逛壁纸工坊",
+      onAction: () => go("wallpaper"),
+    },
+    {
+      title: "7. 环境体检与常见问题",
+      desc: "若 MKV 播放、截图、GIF 或音频切片报错，请安装 FFmpeg（macOS 运行 brew install ffmpeg）；YouTube / Wallhaven 等海外源可在「网络 → 海外代理」填写代理地址。随时可在「存储 → 系统诊断中心」一键体检并清理临时缓存。",
+      action: "去一键体检",
+      onAction: () => page.set("storage"),
+    },
+  ];
+
+  return (
+    <Group title="FluxPlay 新手使用说明（完整文档见仓库 docs/USER_GUIDE.md）">
+      <View style={{ paddingTop: 6, paddingBottom: 16, gap: 12 }}>
+        {steps.map((s) => (
+          <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 6 }}>
+            <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
+              <Text class="flex-1 text-[14px] font-semibold text-foreground">{s.title}</Text>
+              {s.action && s.onAction ? <TextButton kind="primary" label={s.action} onPress={s.onAction} /> : null}
+            </View>
+            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 19, userSelect: "text" }}>{s.desc}</Text>
+          </View>
+        ))}
+      </View>
+    </Group>
+  );
+}
+
 function contentOf(at: Page) {
   switch (at) {
+    case "guide":
+      return <UserGuide />;
     case "general":
       return <General />;
     case "playing":

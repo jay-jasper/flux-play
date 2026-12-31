@@ -1,6 +1,8 @@
 # FluxPlay
 
-A cross-platform native desktop media, anime, and AI language-learning player built with `nsh` (TSX) + Rust (`ext/fluxplay-native` + `crates/*`).
+A cross-platform native desktop media, anime, entertainment, and AI language-learning hub built with `nsh` (TSX) + Rust (`ext/fluxplay-native` + `crates/*`).
+
+> 📖 **新手必看详细使用说明**：[中文完整使用指南 (docs/USER_GUIDE.md)](./docs/USER_GUIDE.md) — 涵盖 3 分钟上手、追番/片源、手机随身影院、AI 外语学习、办公隐身、4K 壁纸工坊、全球电台/跑团/小游戏及常见问题排查。应用内也可随时按 `Cmd+K` 或在「设置 → 使用说明」直接查看。
 
 ## Key Capabilities
 

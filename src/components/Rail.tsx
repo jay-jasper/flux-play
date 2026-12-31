@@ -5,6 +5,7 @@ import { track } from "../stores/audio";
 import { downloads, isActive } from "../stores/library";
 import { dueCards } from "../stores/study";
 import { cells, stageOpen } from "../stores/live";
+import { playing } from "../stores/player";
 import { isModuleVisible, railHides, railSide } from "../stores/prefs";
 import { glass, lit, unlit } from "../ui/glass";
 import { hoverIntent } from "../ui/hover";
@@ -63,7 +64,8 @@ const iconSize = () => (entryHeight() < 30 ? 18 : 20);
 const hover = hoverIntent();
 let inside = false;
 const atRight = () => railSide() === "right";
-const away = () => railHides() && !hover.open();
+const autoHide = () => railHides() || playing();
+const away = () => autoHide() && !hover.open();
 const anyNote = () => GROUPS.flat().some((s) => noteOf(s) !== "");
 
 function noteOf(s: Screen): string {
@@ -141,12 +143,12 @@ export function Rail() {
             {visibleGroups().flatMap((g, i) => [...(i > 0 ? [<Line />] : []), ...g.map((s) => <Entry to={s} />)])}
           </Scroll>
         </View>
-        {railHides() ? (
+        {autoHide() ? (
           <Button
             accessibilityLabel="显示侧栏"
             onPress={() => hover.enter()}
             class="justify-center transition-opacity duration-300 focus-visible:ring-2 focus-visible:ring-ring"
-            style={{ position: "absolute", top: 0, bottom: 0, width: STRIP, ...(atRight() ? { right: 0, alignItems: "flex-end" } : { left: 0, alignItems: "flex-start" }), paddingHorizontal: 5, opacity: away() ? 1 : 0 }}
+            style={{ position: "absolute", top: 0, bottom: 0, width: STRIP, ...(atRight() ? { right: 0, alignItems: "flex-end" } : { left: 0, alignItems: "flex-start" }), paddingHorizontal: 5, opacity: away() ? (playing() ? 0.35 : 1) : 0 }}
           >
             {/* Seen on light and dark pictures alike; coloured while something runs. */}
             <View

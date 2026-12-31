@@ -167,7 +167,6 @@ function App() {
       <Ambient url={glow()} strength={QUIET.has(screen()) ? 0.18 : undefined} />
       <View class="flex-1" style={{ minHeight: 0, pointerEvents: covered() ? "none" : "auto" }} accessibilityElementsHidden={covered()}>
         {() => contentOf(screen())}
-        <Rail />
       </View>
       {track() ? <AudioBar /> : null}
       {book() ? <Reader /> : null}
@@ -175,6 +174,7 @@ function App() {
       {stageOpen() ? <LiveStage /> : null}
       {!playing() ? null : tall() ? <ShortPlayer /> : <VideoPlayer />}
       {site() ? <SiteStage /> : null}
+      <Rail />
       {shortcutsOpen() ? <Shortcuts /> : null}
       {paletteOpen() ? <CommandPalette /> : null}
       {asking() ? <SignInSheet /> : null}
