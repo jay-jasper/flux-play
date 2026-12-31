@@ -99,7 +99,49 @@ export const FORMATS: Record<SourceRule["format"], string> = {
   stremio: "Stremio 插件",
   maccms: "苹果CMS",
   custom: "自定义规则",
+  rss: "RSS / 磁力",
 };
+
+/** Built-in one-click public anime RSS/magnet sources. */
+export interface BuiltinSource {
+  id: string;
+  name: string;
+  note: string;
+  payload: string;
+}
+export const BUILTIN_SOURCES: BuiltinSource[] = [
+  {
+    id: "mikan",
+    name: "Mikan 蜜柑计划",
+    note: "热门字幕组新番 RSS / 磁力源（内置 BT 边下边播）",
+    payload: JSON.stringify({ format: "rss", name: "Mikan 蜜柑计划", url: "https://mikanani.me/RSS/Search?searchstr={keyword}" }),
+  },
+  {
+    id: "dmhy",
+    name: "动漫花园（DMHY）",
+    note: "综合动漫资源 RSS / 磁力源（内置 BT 边下边播）",
+    payload: JSON.stringify({ format: "rss", name: "动漫花园（DMHY）", url: "https://share.dmhy.org/topics/rss/rss.xml?keyword={keyword}" }),
+  },
+  {
+    id: "nyaa",
+    name: "Nyaa Anime",
+    note: "国际番剧与生肉/外挂字幕 RSS 磁力源（内置 BT 边下边播）",
+    payload: JSON.stringify({ format: "rss", name: "Nyaa Anime", url: "https://nyaa.si/?page=rss&c=1_0&q={keyword}" }),
+  },
+];
+
+export async function addBuiltinSource(preset: BuiltinSource) {
+  try {
+    const found = await api.rulesFind(preset.payload);
+    const names = found.entries.map((e) => e.name);
+    if (names.length === 0) return say(`未能添加 ${preset.name}`);
+    await api.rulesAdd(names);
+    await loadRules();
+    say(`已添加 ${preset.name}`);
+  } catch (e) {
+    say(message(e));
+  }
+}
 /** What the user typed or pasted. */
 export const typed = signal("");
 export const finding = signal(false);
@@ -116,8 +158,10 @@ export function looksLike(text: string): string {
   if (/kazumi:/i.test(t)) return FORMATS.kazumi;
   if (/^stremio:|\/manifest\.json([?#]|$)/i.test(t)) return FORMATS.stremio;
   if (/\/api\.php\/provide\/vod/i.test(t)) return FORMATS.maccms;
+  if (/(\/rss|page=rss|rss\.xml|torznab)/i.test(t)) return FORMATS.rss;
   if (/^[[{]/.test(t)) {
     if (/"fluxplay"\s*:\s*"rule"/.test(t)) return FORMATS.custom;
+    if (/"format"\s*:\s*"rss"|"rssUrl"/.test(t)) return FORMATS.rss;
     if (/"(api_site|sites)"/.test(t)) return FORMATS.maccms;
     return /"(factoryId|mediaSources)"/.test(t) ? FORMATS.animeko : /"search(URL|ApiConfig)"/.test(t) ? FORMATS.kazumi : "";
   }

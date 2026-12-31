@@ -84,8 +84,24 @@ export function RuleAdder(p: { onAdded?: () => void }) {
   return (
     <View style={{ gap: 12 }}>
       <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>
-        支持 Kazumi 规则、Animeko 订阅、Stremio 插件、苹果CMS 接口和自定义规则，格式会自动识别。地址由你提供，里面的网站不归 FluxPlay 管。
+        支持 Kazumi 规则、Animeko 订阅、Stremio 插件、苹果CMS 接口、RSS/磁力源和自定义规则，格式会自动识别。
       </Text>
+      <View style={{ gap: 6 }}>
+        <Text class="text-[12px] text-muted-foreground">常用公开番剧源（内置 BT 边下边播，一键添加）</Text>
+        <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+          {store.BUILTIN_SOURCES.map((preset) => {
+            const added = () => store.rules().some((r) => r.name === preset.name);
+            return (
+              <TextButton
+                label={`${added() ? "已添加 " : "一键添加 "}${preset.name}`}
+                shown={added() ? `${preset.name} ✓` : `+ ${preset.name}`}
+                disabled={added()}
+                onPress={() => void store.addBuiltinSource(preset).then(() => p.onAdded?.())}
+              />
+            );
+          })}
+        </View>
+      </View>
       <View class="flex-row items-center gap-2">
         <Input class={FIELD} accessibilityLabel="片源地址" placeholder="规则、订阅或插件的地址，也可以粘贴规则内容" value={store.typed()} onChange={(e) => store.type(e.value)} onSubmit={() => void store.findRules()} />
         <TextButton kind="primary" label={store.finding() ? "正在读取" : "查找"} disabled={store.finding() || store.typed().trim() === ""} onPress={() => void store.findRules()} />

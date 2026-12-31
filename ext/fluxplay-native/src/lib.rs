@@ -1,742 +1,982 @@
-//! FluxPlay NSH native extension (`nshm`) bridging TSX UI to the pure-Rust FluxPlay engine.
+//! The native half of FluxPlay: `FluxEngine`, what the TSX interface asks for data and streams.
+//!
+//! Methods that touch the network are `async` and run on the engine's own Tokio runtime, so the
+//! interface never waits for them. Every method answers a JSON envelope: `{ ok, data, error }`.
 
-pub mod player;
+mod web_cookies;
 
+use base64::Engine as _;
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flux_auth::{
     default_app_data_dir, default_download_dir, FavoriteCategory, FavoriteEntry, HistoryEntry,
     LocalAuthStore, SecretStore,
 };
 use flux_core::{
-    AudioProvider, FeedRequest, LiveProvider, LiveSubPlatform, PlatformId, PlaybackRequest,
-    PluginHost, ReaderProvider, SearchRequest,
+    FeedRequest, Filters, FluxError, FluxResult, LiveProvider, LiveSubPlatform,
+    MediaProvider, PlatformId, PlayableSource, PlaybackRequest, QualityOption, ReaderProvider,
+    RoutePolicy, SearchRequest, SubtitleTrack,
 };
 use flux_net::{NetworkRouter, ProxyConfig};
-use flux_plugin::LocalPluginHost;
 use flux_providers::ProviderRegistry;
-use flux_stream::{DownloadManager, StreamMode, StreamProxy};
-use nsh_base::theme;
+use flux_providers::accounts::Site;
+use flux_providers::local;
+use flux_stream::{DownloadManager, DownloadRequest, StreamProxy};
 use nsh_core::prelude::*;
 use serde::Serialize;
 
-use crate::player::{PlayerPool, ScaleMode};
-
 #[native_module("fluxplay-native")]
 fn native(registry: &mut Registry) {
-    registry
-        .register::<NativeVideoView>()
-        .class::<FluxEngine>()
-        .class::<PlayerController>();
-}
-
-/// Props for the cross-platform hardware-accelerated `<NativeVideoView>` surface.
-#[derive(Debug, Clone, PartialEq, Props)]
-pub struct NativeVideoViewProps {
-    /// Player instance identifier (e.g. "main" or "live-cell-0").
-    pub player_id: Prop<SharedString>,
-    /// Current stream title displayed on the overlay HUD.
-    pub title: Prop<SharedString>,
-    /// Stream URL served via local `flux-stream` proxy.
-    pub stream_url: Prop<SharedString>,
-    /// Active platform label (e.g. "抖音", "红果短剧").
-    pub platform_label: Prop<SharedString>,
-    /// Playback status badge ("播放中" / "已暂停" / "缓冲中").
-    pub status_label: Prop<SharedString>,
-}
-
-/// Events emitted by `<NativeVideoView>`.
-#[derive(Debug, Clone, PartialEq, Event)]
-pub enum NativeVideoViewEvent {
-    /// Emitted when the user taps the video viewport to toggle playback.
-    TogglePlay,
-}
-
-/// Native video viewport surface backed by `NativePlayerBackend` (AVFoundation / MF / GStreamer / Media3).
-#[component]
-pub fn NativeVideoView(
-    props: NativeVideoViewProps,
-    cx: Scope<NativeVideoViewEvent>,
-) -> impl IntoElement {
-    view()
-        .flex_1()
-        .rounded_xl()
-        .bg(move || theme().card)
-        .border_1()
-        .border_color(move || theme().border)
-        .p_4()
-        .flex_col()
-        .justify_between()
-        .on_press(move || cx.emit(NativeVideoViewEvent::TogglePlay))
-        .child(
-            view()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .child(text(props.platform_label).text_color(move || theme().primary))
-                .child(text(props.status_label).text_color(move || theme().muted_foreground)),
-        )
-        .child(
-            view()
-                .flex_col()
-                .gap_2()
-                .child(text(props.title).text_color(move || theme().foreground))
-                .child(text(props.stream_url).text_color(move || theme().muted_foreground)),
-        )
+    registry.class::<FluxEngine>();
 }
 
 #[derive(Serialize)]
-struct JsonEnvelope<T: Serialize> {
+struct Envelope<T: Serialize> {
     ok: bool,
     data: Option<T>,
     error: Option<String>,
 }
 
-fn to_json_ok<T: Serialize>(data: T) -> String {
-    serde_json::to_string(&JsonEnvelope {
-        ok: true,
-        data: Some(data),
-        error: None,
-    })
-    .unwrap_or_else(|_| r#"{"ok":false,"data":null,"error":"serialize error"}"#.to_string())
-}
-
-fn to_json_err(msg: impl Into<String>) -> String {
-    serde_json::to_string(&JsonEnvelope::<serde_json::Value> {
-        ok: false,
-        data: None,
-        error: Some(msg.into()),
-    })
-    .unwrap_or_else(|_| r#"{"ok":false,"data":null,"error":"unknown error"}"#.to_string())
+fn answer<T: Serialize>(result: FluxResult<T>) -> String {
+    let envelope = match result {
+        Ok(data) => Envelope { ok: true, data: Some(data), error: None },
+        Err(e) => Envelope { ok: false, data: None, error: Some(e.to_string()) },
+    };
+    serde_json::to_string(&envelope)
+        .unwrap_or_else(|_| r#"{"ok":false,"data":null,"error":"内部错误"}"#.to_string())
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Main Rust engine exported to TSX (`new FluxEngine()`).
+fn some(text: String) -> Option<String> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn platform(raw: &str) -> FluxResult<PlatformId> {
+    PlatformId::parse(raw).ok_or_else(|| FluxError::InvalidArgument(format!("未知平台：{raw}")))
+}
+
+fn live_platform(raw: &str) -> FluxResult<LiveSubPlatform> {
+    LiveSubPlatform::parse(raw)
+        .ok_or_else(|| FluxError::InvalidArgument(format!("未知直播平台：{raw}")))
+}
+
+/// Chosen filters, a JSON object of names; empty for none.
+fn filters(json: &str) -> FluxResult<Filters> {
+    if json.is_empty() {
+        return Ok(Filters::new());
+    }
+    serde_json::from_str(json).map_err(|e| FluxError::InvalidArgument(e.to_string()))
+}
+
+/// What the interface plays. `session_id` is empty for a url the player opens itself.
+#[derive(Default, Serialize)]
+struct Playable {
+    session_id: String,
+    url: String,
+    /// `url` is a web page with its own player.
+    page: bool,
+    quality_label: String,
+    qualities: Vec<QualityOption>,
+    subtitles: Vec<SubtitleTrack>,
+}
+
+struct Core {
+    router: Arc<NetworkRouter>,
+    auth: Arc<LocalAuthStore>,
+    streams: StreamProxy,
+    downloads: DownloadManager,
+    providers: ProviderRegistry,
+}
+
+impl Core {
+    /// Where a picture of this name is kept.
+    fn picture_file(&self, name: &str) -> FluxResult<std::path::PathBuf> {
+        let dir = self.downloads.download_dir().join("截图");
+        std::fs::create_dir_all(&dir).map_err(|e| FluxError::Internal(e.to_string()))?;
+        let name: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).take(80).collect();
+        Ok(dir.join(format!("{}.png", name.trim().trim_start_matches('.'))))
+    }
+
+    fn keep_picture(&self, data: &str, name: &str) -> FluxResult<std::path::PathBuf> {
+        let bad = || FluxError::InvalidArgument("网页没有给出画面".to_string());
+        let bytes = data.strip_prefix("data:image/png;base64,").and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).ok_or_else(bad)?;
+        let file = self.picture_file(name)?;
+        std::fs::write(&file, bytes).map_err(|e| FluxError::Internal(e.to_string()))?;
+        Ok(file)
+    }
+
+    fn media(&self, raw: &str) -> FluxResult<Arc<dyn MediaProvider>> {
+        self.providers
+            .media(platform(raw)?)
+            .ok_or_else(|| FluxError::InvalidArgument(format!("{raw} 不是视频平台")))
+    }
+
+    async fn play(&self, mut source: PlayableSource) -> FluxResult<Playable> {
+        let page = source.mime_type == "text/html";
+        let mut playable = Playable {
+            page,
+            quality_label: std::mem::take(&mut source.quality_label),
+            qualities: std::mem::take(&mut source.qualities),
+            subtitles: std::mem::take(&mut source.subtitles),
+            ..Default::default()
+        };
+        // A playlist names its segments relative to itself: the player must load it from its own url.
+        if page || source.mime_type.contains("mpegurl") {
+            playable.url = source.urls.into_iter().next().unwrap_or_default();
+            return Ok(playable);
+        }
+        let first_url = source.urls.first().cloned().unwrap_or_default();
+        if source.mime_type == "application/x-bittorrent" || flux_stream::is_torrent_url(&first_url) {
+            let stream = self.streams.register_torrent(&first_url).await?;
+            return Ok(Playable { session_id: stream.session_id, url: stream.local_url, ..playable });
+        }
+        let stream = if source.tracks.is_empty() {
+            self.streams.register(source)
+        } else {
+            self.streams.register_tracks(source)
+        };
+        Ok(Playable { session_id: stream.session_id, url: stream.local_url, ..playable })
+    }
+
+    /// Plays a file of this computer; the sounds in it stand where the qualities of others do.
+    async fn play_file(&self, req: &PlaybackRequest) -> FluxResult<Playable> {
+        let plan = self.providers.local().plan(req).await?;
+        let mut playable =
+            Playable { quality_label: plan.label, qualities: plan.sounds, subtitles: plan.subtitles, ..Default::default() };
+        // The system plays the first sound of a file it opens itself.
+        let first = playable.qualities.first().map(|s| s.id.clone());
+        let as_is = plan.audio.is_none_or(|a| Some(a.to_string()) == first);
+        match plan.probe {
+            Some(probe) if !(as_is && probe.plays()) => {
+                let stream = self.streams.register_file(&plan.file, &probe, plan.audio).await?;
+                playable.session_id = stream.session_id;
+                playable.url = stream.local_url;
+            }
+            _ => playable.url = local::file_url(&plan.file),
+        }
+        Ok(playable)
+    }
+
+    /// The first of `urls` that answers with an HLS playlist.
+    async fn working_playlist(&self, urls: Vec<String>) -> FluxResult<String> {
+        let timeout = Duration::from_secs(6);
+        for url in urls {
+            let found = self
+                .router
+                .get_bytes_range(RoutePolicy::Direct, &url, 0, None, &Default::default(), timeout)
+                .await;
+            if found.is_ok_and(|r| r.status < 300 && r.body.starts_with(b"#EXTM3U")) {
+                return Ok(url);
+            }
+        }
+        Err(FluxError::NotFound("直播线路都连接不上，请稍后重试".to_string()))
+    }
+}
+
+/// The FluxPlay engine (`new FluxEngine()`).
 #[class]
 pub struct FluxEngine {
     rt: tokio::runtime::Runtime,
-    router: Arc<NetworkRouter>,
-    auth: Arc<LocalAuthStore>,
-    stream_proxy: Arc<StreamProxy>,
-    downloads: Arc<DownloadManager>,
-    providers: Arc<ProviderRegistry>,
-    plugins: Arc<LocalPluginHost>,
+    core: Arc<Core>,
+}
+
+impl FluxEngine {
+    /// Runs `work` on the engine's runtime and answers its result.
+    async fn run<T, Fut>(this: Instance<Self>, work: impl FnOnce(Arc<Core>) -> Fut) -> String
+    where
+        T: Serialize + Send + 'static,
+        Fut: Future<Output = FluxResult<T>> + Send + 'static,
+    {
+        let task = this.with(|e| e.rt.handle().spawn(work(e.core.clone())));
+        match task.await {
+            Ok(result) => answer(result),
+            Err(e) => answer::<()>(Err(FluxError::Internal(e.to_string()))),
+        }
+    }
 }
 
 #[class]
 impl FluxEngine {
-    /// Initializes the FluxPlay Rust core, local disk persistence, loopback streaming proxy, all 10 platforms, and plugin host.
-    pub fn new() -> Self {
+    /// Opens the engine. `data_dir` holds its state; empty for the user's own.
+    pub fn new(data_dir: String) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
-            .worker_threads(2)
+            .worker_threads(4)
             .build()
-            .expect("fluxplay tokio runtime");
-        let auth = Arc::new(
-            LocalAuthStore::open(default_app_data_dir()).unwrap_or_else(|_| LocalAuthStore::in_memory()),
-        );
-        let saved_proxy = auth
-            .get_setting("overseas_proxy")
-            .filter(|s| !s.trim().is_empty())
-            .map(|url| ProxyConfig { url });
-        let router = Arc::new(NetworkRouter::new(saved_proxy).expect("network router"));
-        let stream_proxy = Arc::new(
-            rt.block_on(StreamProxy::start(router.clone()))
-                .expect("stream proxy"),
-        );
-        let downloads = Arc::new(DownloadManager::new(router.clone(), default_download_dir()));
-        let providers = Arc::new(ProviderRegistry::new(router.clone(), auth.clone()));
-        let plugins = Arc::new(LocalPluginHost::with_builtin_catalog());
-
-        Self {
-            rt,
+            .expect("tokio runtime");
+        let dir = some(data_dir).map_or_else(default_app_data_dir, PathBuf::from);
+        let auth =
+            Arc::new(LocalAuthStore::open(&dir).unwrap_or_else(|_| LocalAuthStore::in_memory()));
+        let proxy = auth.get_setting("overseas_proxy").and_then(some).map(|url| ProxyConfig { url });
+        let router = NetworkRouter::new(proxy).or_else(|_| NetworkRouter::new(None));
+        let router = Arc::new(router.expect("http client"));
+        let core = Core {
+            streams: rt.block_on(StreamProxy::start(router.clone())).expect("loopback port"),
+            downloads: DownloadManager::new(
+                router.clone(),
+                auth.get_setting("download_dir").map_or_else(default_download_dir, PathBuf::from),
+                Some(dir.join("downloads.json")),
+            ),
+            providers: ProviderRegistry::new(router.clone(), auth.clone()),
             router,
             auth,
-            stream_proxy,
-            downloads,
-            providers,
-            plugins,
-        }
-    }
-
-    /// Returns JSON array of all 10 built-in platform descriptors.
-    pub fn list_platforms(&self) -> String {
-        to_json_ok(self.providers.descriptors())
-    }
-
-    /// Updates and persists the isolated overseas proxy URL; empty string clears it.
-    pub fn set_overseas_proxy(&self, proxy_url: String) -> String {
-        let cfg = if proxy_url.trim().is_empty() {
-            None
-        } else {
-            Some(ProxyConfig {
-                url: proxy_url.trim().to_string(),
-            })
         };
-        match self.router.set_overseas_proxy(cfg) {
-            Ok(()) => {
-                let _ = self.auth.set_setting("overseas_proxy", proxy_url.trim());
-                to_json_ok(true)
-            }
-            Err(e) => to_json_err(e.to_string()),
-        }
+        rt.spawn_blocking(local::clear_old_thumbs);
+        Self { rt, core: Arc::new(core) }
     }
 
-    /// Saves a platform cookie/credential in the local zero-telemetry SecretStore.
-    pub fn save_secret(&self, key: String, value: String) -> String {
-        match self.auth.set(&key, &value) {
-            Ok(()) => to_json_ok(true),
-            Err(e) => to_json_err(e.to_string()),
-        }
+    /// The platforms and what each can do.
+    pub fn list_platforms(&self) -> String {
+        answer(Ok(self.core.providers.descriptors()))
     }
 
-    /// Reads a persisted user setting by key.
+    // Settings and accounts
+
+    /// A saved setting, `null` when unset.
     pub fn get_setting(&self, key: String) -> String {
-        to_json_ok(self.auth.get_setting(&key))
+        answer(Ok(self.core.auth.get_setting(&key)))
     }
 
-    /// Writes a persisted user setting by key.
+    /// Saves a setting; empty clears it.
     pub fn set_setting(&self, key: String, value: String) -> String {
-        match self.auth.set_setting(&key, &value) {
-            Ok(()) => to_json_ok(true),
-            Err(e) => to_json_err(e.to_string()),
-        }
+        answer(self.core.auth.set_setting(&key, &value))
     }
 
-    /// Records or updates a watch/read history entry for resume support.
+    /// Sets the proxy of the overseas platforms; empty clears it.
+    pub fn set_overseas_proxy(&self, url: String) -> String {
+        let url = url.trim().to_string();
+        let proxy = some(url.clone()).map(|url| ProxyConfig { url });
+        let set = self.core.router.set_overseas_proxy(proxy);
+        answer(set.and_then(|()| self.core.auth.set_setting("overseas_proxy", &url)))
+    }
+
+    /// Whether an account of `platform` is saved.
+    pub fn has_login(&self, platform: String) -> String {
+        let cookie = self.core.auth.get(&format!("{platform}_cookie"));
+        answer(cookie.map(|c| c.and_then(some).is_some()))
+    }
+
+    /// Saves the cookie of `platform`; empty signs out.
+    pub fn set_login(&self, platform: String, cookie: String) -> String {
+        let key = format!("{platform}_cookie");
+        let cookie = cookie.trim();
+        let cookie = cookie.strip_prefix("Cookie:").unwrap_or(cookie).trim();
+        // A line break would make every request's header invalid.
+        if cookie.contains(['\n', '\r']) {
+            return answer::<()>(Err(FluxError::InvalidArgument("Cookie 不能换行".to_string())));
+        }
+        answer(if cookie.is_empty() {
+            self.core.auth.delete(&key)
+        } else if !Site::of(&platform).is_ok_and(|s| s.accepts(cookie)) {
+            Err(FluxError::InvalidArgument("这段 Cookie 里没有登录信息，请在登录之后再复制".to_string()))
+        } else {
+            self.core.auth.set(&key, cookie)
+        })
+    }
+
+    /// Looks whether the user signed in to `platform` in a web view, and saves the account: whether
+    /// there is one.
+    pub async fn take_web_login(this: Instance<Self>, platform: String) -> String {
+        let site = match Site::of(&platform) {
+            Ok(site) => site,
+            Err(e) => return answer::<bool>(Err(e)),
+        };
+        let header = match web_cookies::all().await {
+            Ok(cookies) => site.header(&cookies),
+            Err(e) => return answer::<bool>(Err(e)),
+        };
+        let Some(header) = header else { return answer(Ok(false)) };
+        let saved = this.with(|e| e.core.auth.set(&format!("{platform}_cookie"), &header));
+        answer(saved.map(|()| true))
+    }
+
+    /// Signs out of `platform`, here and in the web views.
+    pub async fn sign_out(this: Instance<Self>, platform: String) -> String {
+        let site = match Site::of(&platform) {
+            Ok(site) => site,
+            Err(e) => return answer::<()>(Err(e)),
+        };
+        let gone = this.with(|e| e.core.auth.delete(&format!("{platform}_cookie")));
+        // Without web views there is nothing to sign out of in them.
+        let _ = web_cookies::forget(move |domain| site.owns(domain)).await;
+        answer(gone)
+    }
+
+    /// Whose account of `platform` is saved: `{ name, avatar, note }`, empty where the platform does
+    /// not tell, `null` once it has expired.
+    pub async fn account(this: Instance<Self>, platform: String) -> String {
+        Self::run(this, |core| async move { core.providers.profile(&platform).await }).await
+    }
+
+    /// Starts a Bilibili QR login: `{ qrcode_key, rows }`, a string of `0` and `1` per row.
+    pub async fn bilibili_qr(this: Instance<Self>) -> String {
+        Self::run(this, |core| async move {
+            let session = core.providers.bilibili().generate_qr_login().await?;
+            let code = qrcode::QrCode::new(session.url.as_bytes())
+                .map_err(|e| FluxError::Internal(e.to_string()))?;
+            let rows: Vec<String> = code
+                .to_colors()
+                .chunks(code.width())
+                .map(|row| row.iter().map(|c| c.select('1', '0')).collect())
+                .collect();
+            Ok(serde_json::json!({ "qrcode_key": session.qrcode_key, "rows": rows }))
+        })
+        .await
+    }
+
+    /// Asks whether the QR code was scanned; saves the account once confirmed.
+    pub async fn bilibili_qr_poll(this: Instance<Self>, qrcode_key: String) -> String {
+        Self::run(this, |core| async move {
+            core.providers.bilibili().poll_qr_login(&qrcode_key).await
+        })
+        .await
+    }
+
+    /// Writes the history, favorites and settings to a file, without the logins.
+    pub fn export_data(&self, file: String) -> String {
+        answer(self.core.auth.export_to(file.as_ref()))
+    }
+
+    /// Adds what `export_data` wrote: `[history, favorites]`, how many are new.
+    pub fn import_data(&self, file: String) -> String {
+        let added = self.core.auth.import_from(file.as_ref());
+        // Its folder may not be there on this machine.
+        if added.is_ok() {
+            self.set_overseas_proxy(self.core.auth.get_setting("overseas_proxy").unwrap_or_default());
+            let dir = self.core.auth.get_setting("download_dir").unwrap_or_default();
+            if !self.set_download_dir(dir).contains("\"ok\":true") {
+                self.set_download_dir(String::new());
+            }
+        }
+        answer(added)
+    }
+
+    // Library
+
+    /// Saves where the user is in an item.
     pub fn record_history(
         &self,
-        platform: String,
+        platform_id: String,
         item_id: String,
         title: String,
+        cover_url: String,
         episode_id: String,
-        position_ms: u64,
-        duration_ms: u64,
+        position_ms: f64,
+        duration_ms: f64,
     ) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let entry = HistoryEntry {
-            platform: pid,
-            item_id,
-            title,
-            cover_url: String::new(),
-            episode_id: if episode_id.is_empty() {
-                None
-            } else {
-                Some(episode_id)
-            },
-            position_ms,
-            duration_ms,
-            updated_at_secs: now_secs(),
-        };
-        match self.auth.upsert_history(entry) {
-            Ok(()) => to_json_ok(true),
-            Err(e) => to_json_err(e.to_string()),
-        }
+        answer(platform(&platform_id).and_then(|platform| {
+            self.core.auth.upsert_history(HistoryEntry {
+                platform,
+                item_id,
+                title,
+                cover_url,
+                episode_id: some(episode_id),
+                position_ms: position_ms.max(0.0) as u64,
+                duration_ms: duration_ms.max(0.0) as u64,
+                updated_at_secs: now_secs(),
+            })
+        }))
     }
 
-    /// Lists local watch/read history entries (empty platform lists all).
-    pub fn list_history(&self, platform: String, limit: u32) -> String {
-        let filter = if platform.trim().is_empty() {
-            None
-        } else {
-            PlatformId::parse(&platform)
-        };
-        to_json_ok(self.auth.list_history(filter, limit.max(1) as usize))
+    /// The history, latest first.
+    pub fn list_history(&self) -> String {
+        answer(Ok(self.core.auth.list_history(None, 500)))
     }
 
-    /// Clears all local watch/read history entries.
+    /// Forgets one item of the history.
+    pub fn remove_history(&self, platform_id: String, item_id: String) -> String {
+        answer(platform(&platform_id).and_then(|p| self.core.auth.remove_history(p, &item_id)))
+    }
+
+    /// Deletes the whole history.
     pub fn clear_history(&self) -> String {
-        match self.auth.clear_history() {
-            Ok(()) => to_json_ok(true),
-            Err(e) => to_json_err(e.to_string()),
-        }
+        answer(self.core.auth.clear_history())
     }
 
-    /// Toggles a favorite item in the local library; returns `{ favorited: bool }`.
+    /// Adds a favorite, or removes it: whether it is one now.
     pub fn toggle_favorite(
         &self,
         category: String,
-        platform: String,
+        platform_id: String,
         item_id: String,
         title: String,
         author: String,
+        cover_url: String,
     ) -> String {
-        let Some(cat) = FavoriteCategory::parse(&category) else {
-            return to_json_err(format!("unknown favorite category: {category}"));
-        };
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let entry = FavoriteEntry {
-            category: cat,
-            platform: pid,
-            item_id,
-            title,
-            author,
-            cover_url: String::new(),
-            added_at_secs: now_secs(),
-        };
-        match self.auth.toggle_favorite(entry) {
-            Ok(favorited) => to_json_ok(serde_json::json!({ "favorited": favorited })),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists favorited items (empty category lists all).
-    pub fn list_favorites(&self, category: String) -> String {
-        let filter = if category.trim().is_empty() {
-            None
-        } else {
-            FavoriteCategory::parse(&category)
-        };
-        to_json_ok(self.auth.list_favorites(filter))
-    }
-
-    /// Fetches feed items for any video/drama/tv platform.
-    pub fn fetch_feed(&self, platform: String, cursor: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        let req = FeedRequest {
-            cursor: if cursor.is_empty() { None } else { Some(cursor) },
-            channel: None,
-            count: 12,
-        };
-        match self.rt.block_on(provider.fetch_feed(req)) {
-            Ok(page) => to_json_ok(page),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Searches content on any video/drama/tv platform.
-    pub fn search(&self, platform: String, query: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        let req = SearchRequest {
-            query,
-            cursor: None,
-            sort: None,
-            count: 12,
-        };
-        match self.rt.block_on(provider.search(req)) {
-            Ok(page) => to_json_ok(page),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Fetches full media details including chapters and descriptions.
-    pub fn get_detail(&self, platform: String, item_id: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        match self.rt.block_on(provider.get_detail(&item_id)) {
-            Ok(detail) => to_json_ok(detail),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists episodes for drama/series platforms (Hongguo, Bilibili, Renren, MyTV).
-    pub fn list_episodes(&self, platform: String, series_id: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        match self.rt.block_on(provider.list_episodes(&series_id)) {
-            Ok(eps) => to_json_ok(eps),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Fetches paginated comments for an item.
-    pub fn fetch_comments(&self, platform: String, item_id: String, cursor: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        let cur = if cursor.is_empty() { None } else { Some(cursor) };
-        match self.rt.block_on(provider.fetch_comments(&item_id, cur)) {
-            Ok(page) => to_json_ok(page),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Fetches timed danmaku items for an item (e.g. Bilibili XML danmaku).
-    pub fn fetch_danmaku(&self, platform: String, item_id: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        match self.rt.block_on(provider.fetch_danmaku(&item_id)) {
-            Ok(dm) => to_json_ok(dm),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Resolves playback source and registers it with the local loopback `flux-stream` proxy (zero disk cache, CENC auto-decrypt).
-    pub fn resolve_playback(&self, platform: String, item_id: String, episode_id: String) -> String {
-        let Some(pid) = PlatformId::parse(&platform) else {
-            return to_json_err(format!("unknown platform: {platform}"));
-        };
-        let Some(provider) = self.providers.media(pid) else {
-            return to_json_err(format!("platform {platform} is not a MediaProvider"));
-        };
-        let req = PlaybackRequest {
-            item_id,
-            episode_id: if episode_id.is_empty() {
-                None
-            } else {
-                Some(episode_id)
-            },
-            quality: None,
-        };
-        match self.rt.block_on(provider.resolve_playback(req)) {
-            Ok(source) => {
-                let reg = self.stream_proxy.register(source.clone(), StreamMode::CachedVod);
-                to_json_ok(serde_json::json!({
-                    "session_id": reg.session_id,
-                    "local_url": reg.local_url,
-                    "quality_label": source.quality_label,
-                    "has_cenc": source.drm.is_some(),
-                    "subtitles": source.subtitles,
-                }))
-            }
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Fetches live rooms for one of the 4 live platforms (`huya`, `douyu`, `bilibili`, `douyin`).
-    pub fn fetch_live_rooms(&self, sub_platform: String, category: String) -> String {
-        let Some(sub) = LiveSubPlatform::parse(&sub_platform) else {
-            return to_json_err(format!("unknown live platform: {sub_platform}"));
-        };
-        let cat = if category.is_empty() {
-            None
-        } else {
-            Some(category)
-        };
-        match self.rt.block_on(self.providers.live().fetch_rooms(sub, cat, 1)) {
-            Ok(rooms) => to_json_ok(rooms),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Resolves a live stream and registers it in zero-buffer passthrough mode on `flux-stream`.
-    pub fn resolve_live_stream(&self, sub_platform: String, room_id: String) -> String {
-        let Some(sub) = LiveSubPlatform::parse(&sub_platform) else {
-            return to_json_err(format!("unknown live platform: {sub_platform}"));
-        };
-        match self
-            .rt
-            .block_on(self.providers.live().resolve_live_stream(sub, &room_id))
-        {
-            Ok(live) => {
-                let source = flux_core::PlayableSource {
-                    urls: live.stream_urls,
-                    audio_urls: vec![],
-                    headers: live.headers,
-                    route_policy: flux_core::RoutePolicy::Direct,
-                    mime_type: "video/x-flv".to_string(),
-                    quality_label: live.quality_label.clone(),
-                    drm: None,
-                    subtitles: vec![],
-                };
-                let reg = self
-                    .stream_proxy
-                    .register(source, StreamMode::LivePassthrough);
-                to_json_ok(serde_json::json!({
-                    "session_id": reg.session_id,
-                    "local_url": reg.local_url,
-                    "quality_label": live.quality_label,
-                    "danmaku_ws_url": live.danmaku_ws_url,
-                }))
-            }
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Discovers free novels on Fanqie.
-    pub fn reader_discover(&self) -> String {
-        match self.rt.block_on(self.providers.reader().fetch_discover(None, 1)) {
-            Ok(books) => to_json_ok(books),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Searches novels on Fanqie.
-    pub fn reader_search(&self, query: String) -> String {
-        match self.rt.block_on(self.providers.reader().search_books(&query)) {
-            Ok(books) => to_json_ok(books),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists chapters for a Fanqie novel.
-    pub fn reader_chapters(&self, book_id: String) -> String {
-        match self.rt.block_on(self.providers.reader().list_chapters(&book_id)) {
-            Ok(chs) => to_json_ok(chs),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Fetches chapter content for a Fanqie book.
-    pub fn reader_chapter(&self, book_id: String, chapter_id: String) -> String {
-        match self
-            .rt
-            .block_on(self.providers.reader().fetch_chapter_content(&book_id, &chapter_id))
-        {
-            Ok(ch) => to_json_ok(ch),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Discovers audiobooks on Ximalaya.
-    pub fn audio_discover(&self) -> String {
-        match self.rt.block_on(self.providers.audio().fetch_discover(None, 1)) {
-            Ok(albums) => to_json_ok(albums),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Searches audiobooks on Ximalaya.
-    pub fn audio_search(&self, query: String) -> String {
-        match self.rt.block_on(self.providers.audio().search_albums(&query)) {
-            Ok(albums) => to_json_ok(albums),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists tracks for a Ximalaya album.
-    pub fn audio_tracks(&self, album_id: String) -> String {
-        match self.rt.block_on(self.providers.audio().list_tracks(&album_id, 1)) {
-            Ok(tracks) => to_json_ok(tracks),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Resolves an audiobook track stream on Ximalaya via `flux-stream`.
-    pub fn audio_resolve(&self, track_id: String) -> String {
-        match self
-            .rt
-            .block_on(self.providers.audio().resolve_audio_stream(&track_id))
-        {
-            Ok(audio) => {
-                let source = flux_core::PlayableSource {
-                    urls: audio.urls,
-                    audio_urls: vec![],
-                    headers: audio.headers,
-                    route_policy: flux_core::RoutePolicy::Direct,
-                    mime_type: audio.mime_type,
-                    quality_label: "高清音频".to_string(),
-                    drm: None,
-                    subtitles: vec![],
-                };
-                let reg = self.stream_proxy.register(source, StreamMode::CachedVod);
-                to_json_ok(serde_json::json!({
-                    "session_id": reg.session_id,
-                    "local_url": reg.local_url,
-                    "transcript": audio.transcript,
-                }))
-            }
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Loads a user-provided TVBox JSON subscription URL into MyTV.
-    pub fn mytv_load_subscription(&self, url: String) -> String {
-        match self.rt.block_on(self.providers.mytv().load_subscription(&url)) {
-            Ok(count) => to_json_ok(serde_json::json!({
-                "site_count": count,
-                "sites": self.providers.mytv().list_sites(),
-            })),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Loads a user-provided M3U IPTV playlist URL into MyTV.
-    pub fn mytv_load_m3u(&self, url: String) -> String {
-        match self.rt.block_on(self.providers.mytv().load_m3u(&url)) {
-            Ok(count) => to_json_ok(serde_json::json!({ "channel_count": count })),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists files and subdirectories from a WebDAV / OpenList endpoint.
-    pub fn mytv_list_webdav(&self, dir_url: String) -> String {
-        match self.rt.block_on(self.providers.mytv().list_webdav_dir(&dir_url)) {
-            Ok(entries) => to_json_ok(entries),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Generates a Bilibili QR login session (`url` + `qrcode_key`).
-    pub fn bilibili_qr_generate(&self) -> String {
-        match self.rt.block_on(self.providers.bilibili().generate_qr_login()) {
-            Ok(qr) => to_json_ok(qr),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Polls a Bilibili QR login session and persists the returned Cookie on success.
-    pub fn bilibili_qr_poll(&self, qrcode_key: String) -> String {
-        match self.rt.block_on(self.providers.bilibili().poll_qr_login(&qrcode_key)) {
-            Ok(res) => to_json_ok(res),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists all registered plugins in the plugin market (Dongpian, Xiaohongshu, Zhihu, etc.).
-    pub fn list_plugins(&self) -> String {
-        to_json_ok(self.plugins.list_plugins())
-    }
-
-    /// Enables or disables a plugin in the sandboxed HostGuard host.
-    pub fn set_plugin_enabled(&self, plugin_id: String, enabled: bool) -> String {
-        match self.plugins.set_enabled(&plugin_id, enabled) {
-            Ok(state) => to_json_ok(state),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Enqueues a background download task (e.g. watermark-free Douyin video or Bilibili episode).
-    pub fn start_download(&self, platform: String, title: String, url: String) -> String {
-        let policy = PlatformId::parse(&platform)
-            .map(|p| p.default_route_policy())
-            .unwrap_or(flux_core::RoutePolicy::Direct);
-        let _guard = self.rt.enter();
-        match self
-            .downloads
-            .enqueue(platform, title, url, policy, std::collections::HashMap::new())
-        {
-            Ok(task) => to_json_ok(task),
-            Err(e) => to_json_err(e.to_string()),
-        }
-    }
-
-    /// Lists all active and completed local download tasks.
-    pub fn list_downloads(&self) -> String {
-        to_json_ok(self.downloads.list())
-    }
-
-    /// Cancels an active download task by id.
-    pub fn cancel_download(&self, task_id: String) -> String {
-        to_json_ok(self.downloads.cancel(&task_id))
-    }
-
-    /// Returns diagnostic information (stream proxy address, storage path, OS target, platform/plugin counts).
-    pub fn get_diagnostics(&self) -> String {
-        to_json_ok(serde_json::json!({
-            "version": "0.2.0",
-            "nsh_version": "0.11.1",
-            "target_os": std::env::consts::OS,
-            "target_arch": std::env::consts::ARCH,
-            "stream_proxy_addr": self.stream_proxy.addr().to_string(),
-            "storage_path": self.auth.storage_path(),
-            "platform_count": self.providers.descriptors().len(),
-            "plugin_count": self.plugins.list_plugins().len(),
-            "overseas_proxy": self.router.overseas_proxy().map(|p| p.url),
-            "zero_telemetry": true,
+        let category = FavoriteCategory::parse(&category)
+            .ok_or_else(|| FluxError::InvalidArgument(format!("未知分类：{category}")));
+        answer(category.and_then(|category| {
+            self.core.auth.toggle_favorite(FavoriteEntry {
+                category,
+                platform: platform(&platform_id)?,
+                item_id,
+                title,
+                author,
+                cover_url,
+                added_at_secs: now_secs(),
+            })
         }))
     }
-}
 
-/// Multi-instance native player controller exported to TSX (`new PlayerController()`).
-#[class]
-pub struct PlayerController {
-    pool: PlayerPool,
-}
-
-#[class]
-impl PlayerController {
-    /// Creates an empty multi-instance native player pool.
-    pub fn new() -> Self {
-        Self {
-            pool: PlayerPool::new(),
-        }
+    /// The favorites, latest first.
+    pub fn list_favorites(&self) -> String {
+        answer(Ok(self.core.auth.list_favorites(None)))
     }
 
-    /// Loads a local stream URL into the named player instance.
-    pub fn load(&self, player_id: String, url: String) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.load(&url);
-        to_json_ok(p.snapshot(&player_id))
+    // Video
+
+    /// How a list can be narrowed: `[{ key, name, options: [{ id, name }] }]`, the first option
+    /// of each being what holds without a choice. `scope` is a channel, or `search`.
+    pub async fn list_filters(this: Instance<Self>, platform: String, scope: String) -> String {
+        Self::run(this, |core| async move {
+            match platform.as_str() {
+                "fanqie" => core.providers.reader().list_filters(&scope).await,
+                "ximalaya" | "podcast" => core.providers.audio(&platform).list_filters(&scope).await,
+                _ => core.media(&platform)?.list_filters(&scope).await,
+            }
+        })
+        .await
     }
 
-    /// Starts or resumes playback on the named player instance.
-    pub fn play(&self, player_id: String) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.play();
-        to_json_ok(p.snapshot(&player_id))
+    /// Searches that begin with `query`; for an empty one, what others search now.
+    pub async fn suggest(this: Instance<Self>, platform: String, query: String) -> String {
+        Self::run(this, |core| async move {
+            match platform.as_str() {
+                "ximalaya" | "podcast" => core.providers.audio(&platform).suggest(&query).await,
+                _ => core.media(&platform)?.suggest(&query).await,
+            }
+        })
+        .await
     }
 
-    /// Pauses playback on the named player instance.
-    pub fn pause(&self, player_id: String) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.pause();
-        to_json_ok(p.snapshot(&player_id))
+    /// A page of a platform's feed; `channel` empty for its default. `chosen` is a JSON object of
+    /// the filters' keys and chosen options, here and below.
+    pub async fn fetch_feed(
+        this: Instance<Self>,
+        platform: String,
+        channel: String,
+        chosen: String,
+        cursor: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let filters = filters(&chosen)?;
+            let req = FeedRequest { cursor: some(cursor), channel: some(channel), filters, count: 24 };
+            core.media(&platform)?.fetch_feed(req).await
+        })
+        .await
     }
 
-    /// Sets playback rate (0.25x to 4.0x) on the named player instance.
-    pub fn set_rate(&self, player_id: String, rate: f64) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.set_rate(rate);
-        to_json_ok(p.snapshot(&player_id))
+    /// A page of search results.
+    pub async fn search(
+        this: Instance<Self>,
+        platform: String,
+        query: String,
+        chosen: String,
+        cursor: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let filters = filters(&chosen)?;
+            let req = SearchRequest { query, cursor: some(cursor), filters, count: 24 };
+            core.media(&platform)?.search(req).await
+        })
+        .await
     }
 
-    /// Sets volume gain (0.0 to 3.0) on the named player instance.
-    pub fn set_volume(&self, player_id: String, volume: f64) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.set_volume(volume);
-        to_json_ok(p.snapshot(&player_id))
+    /// A page of what the platform shows beside an item.
+    pub async fn fetch_related(
+        this: Instance<Self>,
+        platform: String,
+        item_id: String,
+        cursor: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.media(&platform)?.fetch_related(&item_id, some(cursor)).await
+        })
+        .await
     }
 
-    /// Sets one of the 7 scale/crop presets on the named player instance.
-    pub fn set_scale_mode(&self, player_id: String, mode: String) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.set_scale_mode(ScaleMode::parse(&mode));
-        to_json_ok(p.snapshot(&player_id))
+    /// A page of an author's videos, by the `author_id` of an item.
+    pub async fn fetch_author(
+        this: Instance<Self>,
+        platform: String,
+        author_id: String,
+        cursor: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.media(&platform)?.fetch_author(&author_id, some(cursor)).await
+        })
+        .await
     }
 
-    /// Suspends or resumes background hardware video decoding for 0% GPU power saving.
-    pub fn suspend(&self, player_id: String, suspended: bool) -> String {
-        let p = self.pool.get_or_create(&player_id);
-        p.set_background_suspended(suspended);
-        to_json_ok(p.snapshot(&player_id))
+    /// An item's details.
+    pub async fn get_detail(this: Instance<Self>, platform: String, item_id: String) -> String {
+        Self::run(this, |core| async move { core.media(&platform)?.get_detail(&item_id).await }).await
     }
 
-    /// Returns a JSON snapshot of the named player instance.
-    pub fn snapshot(&self, player_id: String) -> String {
-        to_json_ok(self.pool.snapshot(&player_id))
+    /// The episodes of an item.
+    pub async fn list_episodes(this: Instance<Self>, platform: String, item_id: String) -> String {
+        Self::run(this, |core| async move { core.media(&platform)?.list_episodes(&item_id).await })
+            .await
     }
 
-    /// Destroys the named player instance and returns the remaining active instance count.
-    pub fn destroy(&self, player_id: String) -> u32 {
-        self.pool.destroy(&player_id);
-        self.pool.active_count() as u32
+    /// A page of an item's comments.
+    pub async fn fetch_comments(
+        this: Instance<Self>,
+        platform: String,
+        item_id: String,
+        cursor: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.media(&platform)?.fetch_comments(&item_id, some(cursor)).await
+        })
+        .await
+    }
+
+    /// More replies to a comment, from its `reply_cursor` or the cursor of a page of them.
+    pub async fn fetch_replies(
+        this: Instance<Self>,
+        platform: String,
+        item_id: String,
+        comment_id: String,
+        cursor: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.media(&platform)?.fetch_replies(&item_id, &comment_id, &cursor).await
+        })
+        .await
+    }
+
+    /// The danmaku of an item, or of one of its episodes.
+    pub async fn fetch_danmaku(
+        this: Instance<Self>,
+        platform: String,
+        item_id: String,
+        episode_id: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let id = some(episode_id).unwrap_or(item_id);
+            core.media(&platform)?.fetch_danmaku(&id).await
+        })
+        .await
+    }
+
+    /// Finds an item's stream: `{ session_id, url, page, quality_label, qualities, subtitles }`.
+    /// `quality` is the id of one of the qualities, empty for the best.
+    pub async fn resolve_playback(
+        this: Instance<Self>,
+        platform: String,
+        item_id: String,
+        episode_id: String,
+        quality: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let req = PlaybackRequest { item_id, episode_id: some(episode_id), quality: some(quality) };
+            if platform == PlatformId::Local.as_str() {
+                return core.play_file(&req).await;
+            }
+            core.play(core.media(&platform)?.resolve_playback(req).await?).await
+        })
+        .await
+    }
+
+    /// The cues of a subtitle of `resolve_playback`: `[{ start_ms, end_ms, text }]`.
+    pub async fn fetch_subtitle(this: Instance<Self>, platform_id: String, url: String) -> String {
+        Self::run(this, |core| async move {
+            let platform = platform(&platform_id)?;
+            if platform == PlatformId::Local {
+                return core.providers.local().subtitle(&url).await;
+            }
+            let route = platform.default_route_policy();
+            let file = core.router.get_text(route, &url, &Default::default()).await?;
+            Ok(flux_providers::subtitles::parse(&file))
+        })
+        .await
+    }
+
+    /// Loads the start of a stream of `resolve_playback` that will probably play next.
+    pub fn warm_stream(&self, session_id: String) {
+        let _in_runtime = self.rt.enter();
+        self.core.streams.prefetch(&session_id, 1 << 20);
+    }
+
+    /// Ends a stream of `resolve_playback` or `audio_resolve` that no longer plays.
+    pub fn release_stream(&self, session_id: String) {
+        self.core.streams.unregister(&session_id);
+    }
+
+    // Live
+
+    /// The categories of a live platform.
+    pub async fn live_categories(this: Instance<Self>, live: String) -> String {
+        Self::run(this, |core| async move {
+            core.providers.live().list_categories(live_platform(&live)?).await
+        })
+        .await
+    }
+
+    /// The filters of a category, as `list_filters`.
+    pub async fn live_filters(this: Instance<Self>, live: String, category: String) -> String {
+        Self::run(this, |core| async move {
+            core.providers.live().list_filters(live_platform(&live)?, &category).await
+        })
+        .await
+    }
+
+    /// A page of the rooms on air, from page 1.
+    pub async fn live_rooms(
+        this: Instance<Self>,
+        live: String,
+        category: String,
+        chosen: String,
+        page: u32,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let live = live_platform(&live)?;
+            core.providers.live().fetch_rooms(live, some(category), &filters(&chosen)?, page).await
+        })
+        .await
+    }
+
+    /// Finds a room's stream, as `resolve_playback`.
+    pub async fn live_resolve(this: Instance<Self>, live: String, room_id: String) -> String {
+        Self::run(this, |core| async move {
+            let source =
+                core.providers.live().resolve_live_stream(live_platform(&live)?, &room_id).await?;
+            Ok(Playable {
+                session_id: String::new(),
+                url: core.working_playlist(source.stream_urls).await?,
+                quality_label: source.quality_label,
+                ..Default::default()
+            })
+        })
+        .await
+    }
+
+    /// Listens to what people say in a room: a number for `live_chat_next`.
+    pub async fn live_chat_open(this: Instance<Self>, live: String, room_id: String) -> String {
+        Self::run(this, |core| async move { core.providers.live().chat_open(live_platform(&live)?, &room_id).await }).await
+    }
+
+    /// What was said since the last call, waiting for it up to 20 seconds: `{ items, state }`.
+    pub async fn live_chat_next(this: Instance<Self>, id: u32) -> String {
+        Self::run(this, |core| async move { core.providers.live().chat_next(id.into()).await }).await
+    }
+
+    /// Stops to listen.
+    pub fn live_chat_close(&self, id: u32) {
+        self.core.providers.live().chat_close(id.into());
+    }
+
+    /// Searches the rooms on air of a live platform, from page 1.
+    pub async fn live_search(this: Instance<Self>, live: String, query: String, page: u32) -> String {
+        Self::run(this, |core| async move {
+            core.providers.live().search_rooms(live_platform(&live)?, &query, page).await
+        })
+        .await
+    }
+
+    // Novels
+
+    /// A page of novels, from page 1.
+    pub async fn reader_discover(
+        this: Instance<Self>,
+        category: String,
+        chosen: String,
+        page: u32,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.providers.reader().fetch_discover(some(category), &filters(&chosen)?, page).await
+        })
+        .await
+    }
+
+    /// The novel of a link or number.
+    pub async fn reader_search(this: Instance<Self>, query: String) -> String {
+        Self::run(this, |core| async move { core.providers.reader().search_books(&query).await })
+            .await
+    }
+
+    /// The chapters of a novel.
+    pub async fn reader_chapters(this: Instance<Self>, book_id: String) -> String {
+        Self::run(this, |core| async move { core.providers.reader().list_chapters(&book_id).await })
+            .await
+    }
+
+    /// The text of a chapter.
+    pub async fn reader_chapter(
+        this: Instance<Self>,
+        book_id: String,
+        chapter_id: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.providers.reader().fetch_chapter_content(&book_id, &chapter_id).await
+        })
+        .await
+    }
+
+    // Audio: `platform` is `ximalaya` or `podcast`
+
+    /// The categories of albums: `[{ id, name }]`.
+    pub async fn audio_categories(this: Instance<Self>, platform: String) -> String {
+        Self::run(this, |core| async move { core.providers.audio(&platform).list_categories().await }).await
+    }
+
+    /// A page of albums, from page 1.
+    pub async fn audio_discover(
+        this: Instance<Self>,
+        platform: String,
+        category: String,
+        chosen: String,
+        page: u32,
+    ) -> String {
+        Self::run(this, |core| async move {
+            core.providers.audio(&platform).fetch_discover(some(category), &filters(&chosen)?, page).await
+        })
+        .await
+    }
+
+    /// Searches albums, from page 1.
+    pub async fn audio_search(this: Instance<Self>, platform: String, query: String, chosen: String, page: u32) -> String {
+        Self::run(this, |core| async move {
+            core.providers.audio(&platform).search_albums(&query, &filters(&chosen)?, page).await
+        })
+        .await
+    }
+
+    /// The albums of the author with this `author_id`, from page 1.
+    pub async fn audio_author(this: Instance<Self>, platform: String, author_id: String, page: u32) -> String {
+        Self::run(this, |core| async move { core.providers.audio(&platform).fetch_author(&author_id, page).await })
+            .await
+    }
+
+    /// A page of an album's tracks, from page 1.
+    pub async fn audio_tracks(this: Instance<Self>, platform: String, album_id: String, page: u32) -> String {
+        Self::run(this, |core| async move { core.providers.audio(&platform).list_tracks(&album_id, page).await })
+            .await
+    }
+
+    /// Finds the stream of a track `audio_tracks` listed, as `resolve_playback`.
+    pub async fn audio_resolve(this: Instance<Self>, platform: String, track_id: String) -> String {
+        Self::run(this, |core| async move {
+            let audio = core.providers.audio(&platform).resolve_audio_stream(&track_id).await?;
+            core.play(PlayableSource {
+                urls: audio.urls,
+                audio_urls: vec![],
+                headers: audio.headers,
+                route_policy: RoutePolicy::Direct,
+                mime_type: audio.mime_type,
+                quality_label: String::new(),
+                drm: None,
+                subtitles: vec![],
+                tracks: vec![],
+                qualities: vec![],
+            })
+            .await
+        })
+        .await
+    }
+
+    // Files of this computer
+
+    /// `{ folders, ffmpeg }`: the folders whose videos `fetch_feed` lists for `local`, and whether
+    /// ffmpeg is there to play what the system does not.
+    pub fn local_state(&self) -> String {
+        answer(Ok(serde_json::json!({
+            "folders": self.core.providers.local().folders(),
+            "ffmpeg": flux_stream::probe::has_ffmpeg(),
+        })))
+    }
+
+    /// Adds a folder: all of them.
+    pub fn local_add_folder(&self, path: String) -> String {
+        answer(self.core.providers.local().add_folder(&path))
+    }
+
+    /// Leaves a folder out from now on, its files stay: all that are left.
+    pub fn local_remove_folder(&self, path: String) -> String {
+        answer(self.core.providers.local().remove_folder(&path))
+    }
+
+    /// The item of a file or folder: `{ item, episode }`, `episode` empty when it is the only video.
+    pub async fn local_open(this: Instance<Self>, path: String) -> String {
+        Self::run(this, |core| async move { core.providers.local().open(&path).await }).await
+    }
+
+    // The user's own TV sources
+
+    /// The sources in use: `{ sites, channel_count, server }`, `server` the name of the media server or `null`.
+    pub async fn tv_sources(this: Instance<Self>) -> String {
+        Self::run(this, |core| async move {
+            let tv = core.providers.mytv();
+            tv.restore().await;
+            Ok(serde_json::json!({ "sites": tv.list_sites(), "channel_count": tv.channel_count(), "server": tv.server().name(), "rules": tv.rules().list() }))
+        })
+        .await
+    }
+
+    /// Loads and saves a source, `kind` `m3u` or `tvbox`: how many channels or sites it has.
+    pub async fn tv_add_source(this: Instance<Self>, kind: String, url: String) -> String {
+        Self::run(this, |core| async move {
+            let tv = core.providers.mytv();
+            match kind.as_str() {
+                "m3u" => tv.load_m3u(url.trim()).await,
+                _ => tv.load_subscription(url.trim()).await,
+            }
+        })
+        .await
+    }
+
+    /// Signs in to a Jellyfin or Emby server and keeps it: its name.
+    pub async fn tv_add_server(this: Instance<Self>, url: String, user: String, password: String) -> String {
+        Self::run(this, |core| async move { core.providers.mytv().server().connect(&url, &user, &password).await }).await
+    }
+
+    /// Signs out of the server of `tv_add_server`.
+    pub fn tv_forget_server(&self) -> String {
+        answer(self.core.providers.mytv().server().forget())
+    }
+
+    /// The source rules at an address, or pasted: `{ entries, skipped }`. None is added yet.
+    pub async fn tv_preview_rules(this: Instance<Self>, what: String) -> String {
+        Self::run(this, |core| async move { core.providers.mytv().rules().preview(&what).await }).await
+    }
+
+    /// Adds those of the last preview whose names are in `names`, a JSON list: how many.
+    pub fn tv_add_rules(&self, names: String) -> String {
+        let names: Vec<String> = serde_json::from_str(&names).unwrap_or_default();
+        answer(self.core.providers.mytv().rules().add(&names))
+    }
+
+    /// Brings all rules anew from where they came: how many.
+    pub async fn tv_refresh_rules(this: Instance<Self>) -> String {
+        Self::run(this, |core| async move { core.providers.mytv().rules().refresh().await }).await
+    }
+
+    /// The added rules as text that `tv_preview_rules` reads again.
+    pub fn tv_export_rules(&self) -> String {
+        answer(Ok(self.core.providers.mytv().rules().export()))
+    }
+
+    /// How far a rule comes with `words`: `{ titles, episodes, plays, why }`.
+    pub async fn tv_check_rule(this: Instance<Self>, name: String, words: String) -> String {
+        Self::run(this, |core| async move { core.providers.mytv().rules().check(&name, &words).await }).await
+    }
+
+    /// Leaves a rule out of searches, or takes it in again.
+    pub fn tv_set_rule(&self, name: String, off: bool) -> String {
+        answer(self.core.providers.mytv().rules().set_off(&name, off))
+    }
+
+    /// Forgets a rule; all of them for an empty name.
+    pub fn tv_remove_rule(&self, name: String) -> String {
+        answer(self.core.providers.mytv().rules().remove(&name))
+    }
+
+    /// Where an anime of Bangumi may be watched: `{ names, places }`.
+    pub async fn anime_places(this: Instance<Self>, id: String) -> String {
+        Self::run(this, |core| async move { core.providers.places().of(&id).await }).await
+    }
+
+    /// Forgets a source, `kind` as `tv_add_source`.
+    pub fn tv_clear_source(&self, kind: String) -> String {
+        answer(self.core.providers.mytv().clear_source(kind == "m3u"))
+    }
+
+    /// The files and folders of a WebDAV folder.
+    pub async fn tv_list_webdav(this: Instance<Self>, url: String) -> String {
+        Self::run(this, |core| async move { core.providers.mytv().list_webdav_dir(url.trim()).await })
+            .await
+    }
+
+    // Downloads
+
+    /// Starts to download an item or episode.
+    pub async fn start_download(
+        this: Instance<Self>,
+        platform: String,
+        item_id: String,
+        episode_id: String,
+        title: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let mut source = core
+                .media(&platform)?
+                .resolve_playback(PlaybackRequest {
+                    item_id: item_id.clone(),
+                    episode_id: some(episode_id.clone()),
+                    quality: None,
+                })
+                .await?;
+            // One file: picture and sound apart would have to be put together.
+            source.tracks.clear();
+            if source.urls.is_empty() {
+                return Err(FluxError::InvalidArgument("这个视频没有可以下载的文件".to_string()));
+            }
+            let stream = core.play(source).await?;
+            if stream.page {
+                return Err(FluxError::InvalidArgument("这个平台只能在网页里播放，不能下载".to_string()));
+            }
+            if stream.session_id.is_empty() {
+                return Err(FluxError::InvalidArgument("分段视频（m3u8）暂不支持下载".to_string()));
+            }
+            // Through the loopback stream: it changes CDN on failure and decrypts.
+            let (after, session) = (core.clone(), stream.session_id);
+            core.downloads.enqueue(
+                DownloadRequest { platform, item_id, episode_id, title, url: stream.url },
+                move || after.streams.unregister(&session),
+            )
+        })
+        .await
+    }
+
+    /// The downloads, latest first.
+    pub fn list_downloads(&self) -> String {
+        answer(Ok(self.core.downloads.list()))
+    }
+
+    /// Sets the folder of the next downloads; empty for the usual one.
+    pub fn set_download_dir(&self, dir: String) -> String {
+        let to = some(dir.clone()).map_or_else(default_download_dir, PathBuf::from);
+        let set = self.core.downloads.set_download_dir(to);
+        answer(set.and_then(|()| self.core.auth.set_setting("download_dir", &dir)))
+    }
+
+    /// Stops a running download.
+    pub fn cancel_download(&self, task_id: String) -> String {
+        answer(Ok(self.core.downloads.cancel(&task_id)))
+    }
+
+    /// Takes an ended download off the list; its file stays.
+    pub fn remove_download(&self, task_id: String) {
+        self.core.downloads.remove(&task_id);
+    }
+
+    /// Saves the picture at `seconds` of what plays at `url` beside the downloads: the file.
+    pub async fn save_frame(this: Instance<Self>, url: String, seconds: f64, name: String) -> String {
+        Self::run(this, |core| async move {
+            let file = core.picture_file(&name)?;
+            flux_stream::probe::save_frame(&url, seconds, &file).await.map(|()| file)
+        })
+        .await
+    }
+
+    /// Saves a picture that a page drew, `data` a base64 `data:` URL, beside those of `save_frame`: its file.
+    pub fn save_picture(&self, data: String, name: String) -> String {
+        answer(self.core.keep_picture(&data, &name))
+    }
+
+    /// Where the app keeps things: `{ data_path, download_dir }`.
+    pub fn paths(&self) -> String {
+        answer(Ok(serde_json::json!({
+            "data_path": self.core.auth.storage_path(),
+            "download_dir": self.core.downloads.download_dir(),
+        })))
     }
 }
 
@@ -745,20 +985,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_lists_ten_platforms_and_three_plugins() {
-        let engine = FluxEngine::new();
-        let plats: serde_json::Value = serde_json::from_str(&engine.list_platforms()).unwrap();
-        assert_eq!(plats["ok"], true);
-        assert_eq!(plats["data"].as_array().unwrap().len(), 10);
+    fn engine_keeps_login_and_library_in_its_directory() {
+        let dir = std::env::temp_dir().join(format!("flux_engine_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.display().to_string();
+        let engine = FluxEngine::new(path.clone());
+        assert!(engine.set_login("douyin".into(), "sessionid=1\nb".into()).contains("\"ok\":false"));
+        assert!(engine.set_login("douyin".into(), "ttwid=1".into()).contains("没有登录信息"));
+        assert!(engine.set_login("douyin".into(), " Cookie: a=1; sessionid=2 ".into()).contains("\"ok\":true"));
+        let saved = engine.record_history(
+            "bilibili".into(), "BV1".into(), "标题".into(), "c".into(), String::new(), 1500.7, -1.0,
+        );
+        assert!(saved.contains("\"ok\":true"));
+        let folder = dir.join("films").display().to_string();
+        assert!(engine.set_download_dir(folder.clone()).contains("\"ok\":true"));
+        assert!(engine.set_download_dir("/dev/null/x".into()).contains("\"ok\":false"));
+        drop(engine);
 
-        let plugins: serde_json::Value = serde_json::from_str(&engine.list_plugins()).unwrap();
-        assert_eq!(plugins["data"].as_array().unwrap().len(), 3);
-
-        let ctrl = PlayerController::new();
-        let snap: serde_json::Value =
-            serde_json::from_str(&ctrl.load("main".to_string(), "http://127.0.0.1:9999/s/1".to_string()))
-                .unwrap();
-        assert_eq!(snap["data"]["playing"], true);
-        assert_eq!(snap["data"]["zero_disk_cache"], true);
+        let engine = FluxEngine::new(path);
+        assert!(engine.has_login("douyin".into()).contains("\"data\":true"));
+        assert!(engine.list_history().contains("\"position_ms\":1500"));
+        assert!(engine.paths().contains(&folder));
+        engine.remove_history("bilibili".into(), "BV1".into());
+        assert!(engine.list_history().contains("\"data\":[]"));
+        assert_eq!(filters(r#"{"sort":"new"}"#).unwrap()["sort"], "new");
+        assert!(filters("[]").is_err() && filters("").unwrap().is_empty());
+        engine.set_login("douyin".into(), String::new());
+        assert!(engine.has_login("douyin".into()).contains("\"data\":false"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
