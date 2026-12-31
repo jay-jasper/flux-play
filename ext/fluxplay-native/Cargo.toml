@@ -24,3 +24,6 @@ url = "2"
 block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSHTTPCookie", "NSString"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"

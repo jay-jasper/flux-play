@@ -1,0 +1,272 @@
+// Native macOS Window Privacy (NSWindowSharingNone, alpha, title) and
+// Local Offline Camera Vision Engine (Apple Vision HandPose + Multi-Face Guard).
+// Runs 100% locally on Apple Neural Engine; zero frames are ever saved or transmitted.
+
+#import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <Vision/Vision.h>
+
+typedef void (*FluxVisionCallback)(const char *kind, const char *name, int count);
+
+// ---------------- Window Privacy ----------------
+
+void flux_macos_set_screen_capture_hidden(bool hidden) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindowSharingType mode = hidden ? NSWindowSharingNone : NSWindowSharingReadOnly;
+        for (NSWindow *win in [NSApp windows]) {
+            [win setSharingType:mode];
+        }
+    });
+}
+
+void flux_macos_set_window_alpha(double alpha) {
+    double clamped = alpha < 0.25 ? 0.25 : (alpha > 1.0 ? 1.0 : alpha);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSWindow *win in [NSApp windows]) {
+            [win setAlphaValue:(CGFloat)clamped];
+        }
+    });
+}
+
+void flux_macos_set_window_title(const char *title_utf8) {
+    if (!title_utf8) return;
+    NSString *title = [NSString stringWithUTF8String:title_utf8];
+    if (!title) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSWindow *win in [NSApp windows]) {
+            [win setTitle:title];
+        }
+    });
+}
+
+// ---------------- Camera Vision Engine ----------------
+
+@interface FluxVisionRunner : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@property (nonatomic, strong) AVCaptureSession *session;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, assign) BOOL enableGestures;
+@property (nonatomic, assign) BOOL enableFaceGuard;
+@property (nonatomic, assign) FluxVisionCallback callback;
+@property (nonatomic, assign) NSTimeInterval lastFrameTime;
+@property (nonatomic, assign) NSTimeInterval lastGestureTime;
+@property (nonatomic, assign) NSTimeInterval lastPeekTime;
+@property (nonatomic, assign) NSInteger peekStreak;
+@property (nonatomic, copy) NSString *pendingStatic;
+@property (nonatomic, assign) NSInteger staticStreak;
+@property (nonatomic, assign) BOOL hasSwipeAnchor;
+@property (nonatomic, assign) CGFloat swipeAnchorY;
+@property (nonatomic, assign) NSTimeInterval swipeAnchorTime;
+@end
+
+static FluxVisionRunner *g_runner = nil;
+
+static CGFloat distPts(CGPoint a, CGPoint b) {
+    CGFloat dx = a.x - b.x;
+    CGFloat dy = a.y - b.y;
+    return hypot(dx, dy);
+}
+
+static BOOL isExtended(VNHumanHandPoseObservation *obs, VNHumanHandPoseObservationJointName tipKey, VNHumanHandPoseObservationJointName pipKey, CGPoint wrist) {
+    NSError *err1 = nil, *err2 = nil;
+    VNRecognizedPoint *tip = [obs recognizedPointForJointName:tipKey error:&err1];
+    VNRecognizedPoint *pip = [obs recognizedPointForJointName:pipKey error:&err2];
+    if (!tip || !pip || tip.confidence < 0.35 || pip.confidence < 0.35) return NO;
+    return distPts(tip.location, wrist) > distPts(pip.location, wrist) * 1.15;
+}
+
+@implementation FluxVisionRunner
+
+- (void)emitKind:(const char *)kind name:(const char *)name count:(int)count {
+    if (self.callback) {
+        self.callback(kind, name, count);
+    }
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output
+didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+       fromConnection:(AVCaptureConnection *)connection {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - self.lastFrameTime < 0.125) return; // ~8 FPS cap
+    self.lastFrameTime = now;
+
+    CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pixelBuffer) return;
+
+    NSMutableArray<VNRequest *> *requests = [NSMutableArray array];
+    VNDetectFaceRectanglesRequest *faceReq = nil;
+    VNDetectHumanHandPoseRequest *handReq = nil;
+
+    if (self.enableFaceGuard) {
+        faceReq = [[VNDetectFaceRectanglesRequest alloc] init];
+        [requests addObject:faceReq];
+    }
+    if (self.enableGestures) {
+        handReq = [[VNDetectHumanHandPoseRequest alloc] init];
+        handReq.maximumHandCount = 1;
+        [requests addObject:handReq];
+    }
+    if (requests.count == 0) return;
+
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixelBuffer options:@{}];
+    NSError *error = nil;
+    if (![handler performRequests:requests error:&error]) return;
+
+    // 1. Multi-face peek detection
+    if (faceReq) {
+        NSUInteger faces = faceReq.results.count;
+        if (faces >= 2) {
+            self.peekStreak += 1;
+            if (self.peekStreak >= 2 && (now - self.lastPeekTime) > 4.0) {
+                self.lastPeekTime = now;
+                self.peekStreak = 0;
+                [self emitKind:"peek" name:"multi_face" count:(int)faces];
+            }
+        } else {
+            self.peekStreak = 0;
+        }
+    }
+
+    // 2. Hand pose gesture classification
+    if (handReq) {
+        VNHumanHandPoseObservation *obs = handReq.results.firstObject;
+        if (!obs) {
+            self.staticStreak = 0;
+            self.pendingStatic = nil;
+            self.hasSwipeAnchor = NO;
+            return;
+        }
+
+        NSError *wErr = nil;
+        VNRecognizedPoint *wristPt = [obs recognizedPointForJointName:VNHumanHandPoseObservationJointNameWrist error:&wErr];
+        if (!wristPt || wristPt.confidence < 0.35) return;
+        CGPoint wrist = wristPt.location;
+
+        // Dynamic vertical swipe detection (wrist Y in Vision is 0=bottom, 1=top)
+        if (!self.hasSwipeAnchor || (now - self.swipeAnchorTime) > 0.50) {
+            self.hasSwipeAnchor = YES;
+            self.swipeAnchorY = wrist.y;
+            self.swipeAnchorTime = now;
+        } else if ((now - self.lastGestureTime) > 1.1) {
+            CGFloat dy = wrist.y - self.swipeAnchorY;
+            if (fabs(dy) > 0.22) {
+                self.lastGestureTime = now;
+                self.hasSwipeAnchor = NO;
+                self.staticStreak = 0;
+                [self emitKind:"gesture" name:(dy > 0 ? "swipe_up" : "swipe_down") count:1];
+                return;
+            }
+        }
+
+        BOOL idxExt = isExtended(obs, VNHumanHandPoseObservationJointNameIndexTip, VNHumanHandPoseObservationJointNameIndexPIP, wrist);
+        BOOL midExt = isExtended(obs, VNHumanHandPoseObservationJointNameMiddleTip, VNHumanHandPoseObservationJointNameMiddlePIP, wrist);
+        BOOL rngExt = isExtended(obs, VNHumanHandPoseObservationJointNameRingTip, VNHumanHandPoseObservationJointNameRingPIP, wrist);
+        BOOL litExt = isExtended(obs, VNHumanHandPoseObservationJointNameLittleTip, VNHumanHandPoseObservationJointNameLittlePIP, wrist);
+
+        VNRecognizedPoint *thumbTip = [obs recognizedPointForJointName:VNHumanHandPoseObservationJointNameThumbTip error:nil];
+        VNRecognizedPoint *thumbIP = [obs recognizedPointForJointName:VNHumanHandPoseObservationJointNameThumbIP error:nil];
+        BOOL thumbUp = (thumbTip && thumbIP && thumbTip.confidence > 0.35 && (thumbTip.location.y - wrist.y) > 0.14 && thumbTip.location.y > thumbIP.location.y);
+
+        NSString *detected = nil;
+        if (idxExt && midExt && rngExt && litExt) {
+            detected = @"palm";
+        } else if (idxExt && midExt && !rngExt && !litExt) {
+            detected = @"peace";
+        } else if (!idxExt && !midExt && !rngExt && !litExt && thumbUp) {
+            detected = @"thumb_up";
+        } else if (!idxExt && !midExt && !rngExt && !litExt) {
+            detected = @"fist";
+        }
+
+        if (detected && [detected isEqualToString:self.pendingStatic]) {
+            self.staticStreak += 1;
+            if (self.staticStreak >= 3 && (now - self.lastGestureTime) > 1.2) {
+                self.lastGestureTime = now;
+                self.staticStreak = 0;
+                self.pendingStatic = nil;
+                [self emitKind:"gesture" name:[detected UTF8String] count:1];
+            }
+        } else {
+            self.pendingStatic = detected;
+            self.staticStreak = detected ? 1 : 0;
+        }
+    }
+}
+
+@end
+
+bool flux_macos_vision_start(bool gestures, bool face_guard, FluxVisionCallback callback) {
+    if (!gestures && !face_guard) {
+        return false;
+    }
+    @synchronized([FluxVisionRunner class]) {
+        if (g_runner && g_runner.session.isRunning) {
+            g_runner.enableGestures = gestures;
+            g_runner.enableFaceGuard = face_guard;
+            g_runner.callback = callback;
+            return true;
+        }
+        AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+        if (status == AVAuthorizationStatusDenied || status == AVAuthorizationStatusRestricted) {
+            return false;
+        }
+        void (^startSession)(void) = ^{
+            @synchronized([FluxVisionRunner class]) {
+                AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+                if (!device) return;
+                NSError *err = nil;
+                AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&err];
+                if (!input || err) return;
+
+                AVCaptureSession *session = [[AVCaptureSession alloc] init];
+                if ([session canSetSessionPreset:AVCaptureSessionPresetLow]) {
+                    session.sessionPreset = AVCaptureSessionPresetLow;
+                }
+                if (![session canAddInput:input]) return;
+                [session addInput:input];
+
+                FluxVisionRunner *runner = [[FluxVisionRunner alloc] init];
+                runner.session = session;
+                runner.enableGestures = gestures;
+                runner.enableFaceGuard = face_guard;
+                runner.callback = callback;
+                dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+                runner.queue = dispatch_queue_create("dev.fluxplay.vision", attr);
+
+                AVCaptureVideoDataOutput *output = [[AVCaptureVideoDataOutput alloc] init];
+                output.alwaysDiscardsLateVideoFrames = YES;
+                [output setSampleBufferDelegate:runner queue:runner.queue];
+                if (![session canAddOutput:output]) return;
+                [session addOutput:output];
+
+                g_runner = runner;
+                [session startRunning];
+            }
+        };
+
+        if (status == AVAuthorizationStatusNotDetermined) {
+            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+                if (granted) startSession();
+            }];
+        } else {
+            startSession();
+        }
+        return true;
+    }
+}
+
+void flux_macos_vision_stop(void) {
+    @synchronized([FluxVisionRunner class]) {
+        if (g_runner) {
+            [g_runner.session stopRunning];
+            g_runner.callback = NULL;
+            g_runner = nil;
+        }
+    }
+}
+
+bool flux_macos_vision_running(void) {
+    @synchronized([FluxVisionRunner class]) {
+        return g_runner != nil && g_runner.session.isRunning;
+    }
+}

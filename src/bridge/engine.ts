@@ -235,6 +235,15 @@ export interface DlnaDevice {
   location: string;
   control_url: string;
 }
+export interface VisionEvent {
+  kind: "gesture" | "peek";
+  name: string;
+  count: number;
+}
+export interface VisionPoll {
+  running: boolean;
+  events: VisionEvent[];
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -418,4 +427,10 @@ export const api = {
   dlnaCast: (controlUrl: string, mediaUrl: string, title: string) =>
     wait<void>(native().dlnaCast(controlUrl, mediaUrl, title)),
   ruleDebug: (url: string, expr: string) => wait<string[]>(native().ruleDebug(url, expr)),
+  setScreenCaptureHidden: (hidden: boolean) => open<boolean>(native().setScreenCaptureHidden(hidden)),
+  setWindowAlpha: (alpha: number) => open<boolean>(native().setWindowAlpha(alpha)),
+  setWindowTitle: (title: string) => open<boolean>(native().setWindowTitle(title)),
+  visionStart: (gestures: boolean, faceGuard: boolean) => open<boolean>(native().visionStart(gestures, faceGuard)),
+  visionStop: () => open<boolean>(native().visionStop()),
+  visionPoll: () => open<VisionPoll>(native().visionPoll()),
 };

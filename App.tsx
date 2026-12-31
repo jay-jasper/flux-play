@@ -1,223 +1,191 @@
-import { mount, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { Window } from "nsh/desktop";
-import { CommandPalette } from "./src/components/CommandPalette";
-import { LoginModal } from "./src/components/LoginModal";
-import { MiniAudioBar } from "./src/components/MiniAudioBar";
-import { PlatformSwitcher } from "./src/components/PlatformSwitcher";
-import { SettingsView } from "./src/components/SettingsView";
-import { ShortcutModal } from "./src/components/ShortcutModal";
-import { ToastBanner } from "./src/components/ToastBanner";
-import { TopIsland } from "./src/components/TopIsland";
-import { VideoStage } from "./src/components/VideoStage";
-import { WebViewSignerHost } from "./src/components/WebViewSignerHost";
-import { AudioMode } from "./src/modes/AudioMode";
-import { DownloadsMode } from "./src/modes/DownloadsMode";
-import { LibraryMode } from "./src/modes/LibraryMode";
-import { LiveGridMode } from "./src/modes/LiveGridMode";
-import { PluginMarketMode } from "./src/modes/PluginMarketMode";
-import { ReaderMode } from "./src/modes/ReaderMode";
-import { VideoFeedMode } from "./src/modes/VideoFeedMode";
-import {
-  activeMode,
-  closePipWindow,
-  pipWindow,
-  stealthMode,
-  themeMode,
-  toggleStealthMode,
-} from "./src/stores/appStore";
-import { applyTheme } from "./src/stores/theme";
-import { glass } from "./src/styles/glass";
-import { registerNativeMenus } from "./src/utils/appMenu";
-import { registerGlobalShortcuts } from "./src/utils/shortcuts";
+import { Text, View, mount, untracked } from "nsh";
+import { Application, Window } from "nsh/desktop";
+import { AudioBar } from "./src/components/AudioBar";
+import { DisguiseOverlay } from "./src/components/DisguiseOverlay";
+import { WebVisionHost } from "./src/components/WebVisionHost";
+import { LiveStage } from "./src/components/LiveStage";
+import { Shortcuts } from "./src/components/Shortcuts";
+import { SiteStage } from "./src/components/SiteStage";
+import { SignInSheet } from "./src/components/SignInSheet";
+import { Rail } from "./src/components/Rail";
+import { TrafficLights } from "./src/components/TrafficLights";
+import { Toasts } from "./src/components/Toasts";
+import { ShortPlayer } from "./src/components/ShortPlayer";
+import { Surface, VideoPlayer, closePlayer } from "./src/components/VideoPlayer";
+import { AnimeScreen } from "./src/screens/AnimeScreen";
+import { AudioScreen } from "./src/screens/AudioScreen";
+import { HomeScreen } from "./src/screens/HomeScreen";
+import { DownloadsScreen, FavoritesScreen, HistoryScreen } from "./src/screens/LibraryScreens";
+import { LiveScreen } from "./src/screens/LiveScreen";
+import { LocalScreen } from "./src/screens/LocalScreen";
+import { NovelScreen } from "./src/screens/NovelScreen";
+import { Reader } from "./src/screens/Reader";
+import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { SourcesScreen, openRules } from "./src/screens/SourcesScreen";
+import { VideoScreen } from "./src/screens/VideoScreen";
+import { MIN_SIZE, onGo, restoreApp, screen, shortcutsOpen, type Screen } from "./src/stores/app";
+import { asking, onAccount, restoreAccounts } from "./src/stores/accounts";
+import { closeSite, site } from "./src/stores/anime";
+import { track } from "./src/stores/audio";
+import { loadDownloads, loadFavorites, loadHistory } from "./src/stores/library";
+import { stageOpen } from "./src/stores/live";
+import { dragging, drop, openPaths } from "./src/stores/local";
+import { accountChanged, enterIfWanted } from "./src/stores/feeds";
+import * as player from "./src/stores/player";
+import { item, pip, playing, tall } from "./src/stores/player";
+import { book, reopenChapter } from "./src/stores/reader";
+import { disguised, onWindowHover, restoreOffice } from "./src/stores/office";
+import { takeRules } from "./src/stores/rules";
+import { restoreSettings } from "./src/stores/settings";
+import { aurora, glass } from "./src/ui/glass";
+import { glow } from "./src/ui/hover";
+import { Ambient } from "./src/ui/kit";
+import { applyTheme } from "./src/ui/theme";
+import { bindKeys } from "./src/utils/keys";
+import { installMenus } from "./src/utils/menus";
 
-applyTheme(themeMode());
-registerGlobalShortcuts();
-registerNativeMenus();
+applyTheme();
+restoreApp();
+restoreSettings();
+restoreOffice();
+restoreAccounts();
+loadHistory();
+loadFavorites();
+loadDownloads();
+bindKeys();
+onGo((to) => {
+  // What plays in its small window goes on.
+  if (untracked(item) && !untracked(pip)) closePlayer();
+  closeSite();
+  enterIfWanted(to);
+});
+onAccount((platform) => {
+  accountChanged(platform);
+  player.accountChanged(platform);
+  if (platform === "fanqie") reopenChapter();
+});
+installMenus();
+Application.on("openFiles", (e) => void openPaths(e.paths));
 
-function renderActiveScreen() {
-  const mode = activeMode();
-  switch (mode) {
-    case "douyin":
-      return <VideoFeedMode platform="douyin" />;
-    case "tiktok":
-      return <VideoFeedMode platform="tiktok" />;
-    case "hongguo":
-      return <VideoFeedMode platform="hongguo" />;
-    case "bilibili":
-      return <VideoFeedMode platform="bilibili" />;
-    case "youtube":
-      return <VideoFeedMode platform="youtube" />;
-    case "renren":
-      return <VideoFeedMode platform="renren" />;
-    case "mytv":
-      return <VideoFeedMode platform="mytv" />;
-    case "mylive":
-      return <LiveGridMode />;
-    case "fanqie":
-      return <ReaderMode />;
-    case "ximalaya":
-      return <AudioMode />;
-    case "library":
-      return <LibraryMode />;
+// Not a component: under `nsh run` one's body runs once, and the content would never change.
+function contentOf(at: Screen) {
+  switch (at) {
+    case "home":
+      return <HomeScreen />;
+    case "live":
+      return <LiveScreen />;
+    case "sources":
+      return <SourcesScreen />;
+    case "novel":
+      return <NovelScreen />;
+    case "audio":
+      return <AudioScreen platform="ximalaya" />;
+    case "podcast":
+      return <AudioScreen platform="podcast" />;
+    case "anime":
+      return <AnimeScreen />;
+    case "local":
+      return <LocalScreen />;
+    case "history":
+      return <HistoryScreen />;
+    case "favorites":
+      return <FavoritesScreen />;
     case "downloads":
-      return <DownloadsMode />;
-    case "plugins":
-      return <PluginMarketMode />;
+      return <DownloadsScreen />;
     case "settings":
-      return <SettingsView />;
+      return <SettingsScreen />;
+    default:
+      return <VideoScreen platform={at} />;
   }
 }
 
-function App() {
+/** Files are held over the window: where they go. */
+function DropHere() {
   return (
-    <View style={{ flex: 1 }} class="bg-background">
-      {() => {
-        const g = glass();
-        return stealthMode() ? (
-          <View
-            macos={{ backdrop: { material: "hudWindow", blending: "behindWindow", state: "active" } }}
-            style={{
-              flex: 1,
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 14,
-              padding: 24,
-              ...g.canvasBg,
-            }}
-          >
-            <View
-              style={{
-                paddingVertical: 22,
-                paddingHorizontal: 28,
-                borderRadius: 22,
-                alignItems: "center",
-                gap: 12,
-                ...g.modalSheet,
-              }}
-            >
-              <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
-                隐身模式已开启 · 播放已自动暂停
-              </Text>
-              <Button
-                onPress={toggleStealthMode}
-                style={{ paddingVertical: 8, paddingHorizontal: 18, borderRadius: 12, ...g.prismActive }}
-              >
-                <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                  恢复画面
-                </Text>
-              </Button>
-            </View>
-          </View>
-        ) : (
-          <View
-            macos={{ backdrop: { material: "underWindowBackground", blending: "behindWindow", state: "active" } }}
-            style={{
-              flex: 1,
-              flexDirection: "column",
-              paddingTop: "env(safe-area-inset-top)",
-              paddingRight: "env(safe-area-inset-right)",
-              paddingBottom: "env(safe-area-inset-bottom)",
-              paddingLeft: "env(safe-area-inset-left)",
-              ...g.canvasBg,
-            }}
-          >
-            {() => TopIsland()}
-            <View
-              style={{
-                flex: 1,
-                minWidth: 0,
-                minHeight: 0,
-                paddingHorizontal: 14,
-                paddingBottom: 12,
-                flexDirection: "column",
-              }}
-            >
-              <View
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 0,
-                  overflow: "hidden",
-                  borderRadius: 24,
-                  ...g.glassCard,
-                }}
-              >
-                {() => renderActiveScreen()}
-              </View>
-              {() => MiniAudioBar()}
-            </View>
-            {() => PlatformSwitcher()}
-            {() => CommandPalette()}
-            {() => LoginModal()}
-            {() => ShortcutModal()}
-            {() => WebViewSignerHost()}
-            {() => ToastBanner()}
-          </View>
-        );
-      }}
+    <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none", backgroundColor: "rgba(3,8,18,0.45)" }}>
+      <View style={{ ...glass("sheet"), borderRadius: 24, paddingHorizontal: 32, paddingVertical: 24, gap: 4, alignItems: "center" }}>
+        <Text class="text-[16px] font-semibold text-foreground">松手就播放</Text>
+        <Text class="text-[13px] text-muted-foreground">视频直接放，字幕加到正在放的视频上，文件夹收进本地视频</Text>
+      </View>
     </View>
   );
 }
 
-function PipStageWindow() {
+/** Screens of words rather than pictures: the light behind them is weaker, so they read well. */
+const QUIET = new Set<string>(["history", "favorites", "downloads", "settings", "sources"]);
+/** A player or novel is over the lists, which wait under it as they were. */
+const covered = () => book() !== null || stageOpen() || item() !== null || site() !== null;
+
+const isRulesFile = (name: string) => /\.json$/i.test(name);
+/** A link or list was dropped: shown where sources are added. */
+function dropRules(text: string) {
+  dragging.set(false);
+  openRules();
+  void takeRules(text);
+}
+
+function App() {
   return (
-    <View style={{ flex: 1, padding: 12, gap: 8 }} class="bg-background">
-      {() => {
-        const pip = pipWindow();
-        if (!pip) return <View />;
-        return (
-          <View style={{ flex: 1, gap: 8 }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-              <Text class="text-foreground" style={{ fontSize: 14, fontWeight: "700" }}>
-                {`独立副窗口 · ${pip.platformLabel}`}
-              </Text>
-              <Button
-                onPress={closePipWindow}
-                style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 7 }}
-                class="bg-primary"
-              >
-                <Text class="text-primary-foreground" style={{ fontSize: 11 }}>
-                  收回主窗口
-                </Text>
-              </Button>
-            </View>
-            <VideoStage
-              playerId="pip"
-              platformLabel={pip.platformLabel}
-              title={pip.title}
-              streamUrl={pip.streamUrl}
-              compact={true}
-            />
-          </View>
-        );
+    <View
+      testID="window"
+      class="flex-1"
+      style={aurora()}
+      onMouseEnter={() => onWindowHover(true)}
+      onMouseLeave={() => onWindowHover(false)}
+      onFileDragEnter={(e) => dragging.set(e.uris.some((u) => !isRulesFile(u)))}
+      onFileDragLeave={() => dragging.set(false)}
+      onFileDrop={(e) => {
+        if (e.links[0]) return dropRules(e.links.join("\n"));
+        const list = e.files.find((f) => f.file && isRulesFile(f.name));
+        if (list) return void list.file!.text().then(dropRules);
+        drop(e.uris);
       }}
+    >
+      <Ambient url={glow()} strength={QUIET.has(screen()) ? 0.18 : undefined} />
+      <View class="flex-1" style={{ minHeight: 0, pointerEvents: covered() ? "none" : "auto" }} accessibilityElementsHidden={covered()}>
+        {() => contentOf(screen())}
+        <Rail />
+      </View>
+      {track() ? <AudioBar /> : null}
+      {book() ? <Reader /> : null}
+      {stageOpen() ? <LiveStage /> : null}
+      {!playing() ? null : tall() ? <ShortPlayer /> : <VideoPlayer />}
+      {site() ? <SiteStage /> : null}
+      {shortcutsOpen() ? <Shortcuts /> : null}
+      {asking() ? <SignInSheet /> : null}
+      {dragging() ? <DropHere /> : null}
+      {disguised() ? <DisguiseOverlay /> : null}
+      <WebVisionHost />
+      <TrafficLights />
+      <Toasts />
     </View>
   );
 }
 
 mount(() => (
-  <View style={{ flex: 1 }}>
+  <View class="flex-1">
     <Window
       id="main"
       title="FluxPlay"
       titleBar={{ style: "hidden", controls: "app" }}
-      defaultSize={{ width: 1220, height: 780 }}
-      minSize={{ width: 760, height: 520 }}
+      defaultSize={{ width: 1240, height: 800 }}
+      minSize={MIN_SIZE}
+      restoreBounds
     >
       {App}
     </Window>
-    {() =>
-      pipWindow() ? (
-        <Window
-          id="pip-stage"
-          title={`FluxPlay 副屏 — ${pipWindow()!.title}`}
-          titleBar={{ style: "hidden", controls: "system" }}
-          defaultSize={{ width: 560, height: 360 }}
-        >
-          {PipStageWindow}
-        </Window>
-      ) : null
-    }
+    {pip() && item() ? (
+      <Window
+        id="pip"
+        title={item()!.title}
+        level="floating"
+        defaultSize={{ width: 480, height: 270 }}
+        minSize={{ width: 280, height: 160 }}
+        titleBar={{ style: "hidden", controls: "system" }}
+        onClosePress={() => pip.set(false)}
+      >
+        {Surface}
+      </Window>
+    ) : null}
   </View>
 ));

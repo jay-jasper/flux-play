@@ -14,6 +14,7 @@ import * as prefs from "../stores/prefs";
 import { fontSize, resizeText } from "../stores/reader";
 import { forgetAllSearches } from "../stores/searches";
 import { loadRules, removeAllRules, rules } from "../stores/rules";
+import * as office from "../stores/office";
 import { resetSettings, restoreSettings } from "../stores/settings";
 import { beam, glass, lit, unlit } from "../ui/glass";
 import type { IconName } from "../ui/icons";
@@ -186,6 +187,43 @@ function General() {
           <Pick label="侧栏位置" items={SIDES} value={prefs.railSide()} onChange={(v) => prefs.setRailSide(v as prefs.Side)} />
         </Row>
         <PrefRow title="收到边缘" hint="平时只留一条短线，鼠标移到那一侧边缘时滑出；关掉后一直显示图标" of={prefs.railHides} />
+      </Group>
+      <Group title="办公隐私与摄像头手势">
+        <Row first title="办公隐私模式（Cmd+Shift+O）" hint="一键隐藏于会议共享屏幕、伪装窗口标题为 Workspace 并降低透明度">
+          <Toggle label="办公隐私模式" on={office.officeMode()} onChange={() => office.toggleOfficeMode()} />
+        </Row>
+        <Row title="一键伪装工作界面（Cmd+Shift+W）" hint="瞬间静音暂停并切换为逼真的工作笔记界面，再按一次秒恢复">
+          <TextButton label="立即伪装" onPress={office.toggleDisguise} />
+        </Row>
+        <Row title="防共享屏幕隐形" hint="腾讯会议 / 飞书 / Zoom 共享整个屏幕或系统录屏时窗口完全不可见（macOS / Windows）">
+          <Toggle label="防共享屏幕隐形" on={office.screenShareHidden()} onChange={office.setScreenShareHidden} />
+        </Row>
+        <Row title="鼠标移出自动半透明" hint="鼠标离开窗口自动降至 25% 透明度，移回窗口瞬间清晰">
+          <Toggle label="鼠标移出自动半透明" on={office.hoverPeek()} onChange={office.setHoverPeek} />
+        </Row>
+        <Row title="窗口透明度">
+          <View class="flex-row" style={{ gap: 6 }}>
+            {[0.4, 0.6, 0.8, 1.0].map((v) => (
+              <TextButton
+                kind={Math.abs(office.windowOpacity() - v) < 0.05 ? "primary" : undefined}
+                label={`${Math.round(v * 100)}%`}
+                onPress={() => office.setWindowOpacity(v)}
+              />
+            ))}
+          </View>
+        </Row>
+        <Row
+          title="摄像头隔空手势（本地离线）"
+          hint="macOS 走 Apple Vision，Windows/Linux 自动切 MediaPipe：✋暂停/播放 · 👆👇切集 · ✌️静音 · 👍收藏 · ✊一键伪装"
+        >
+          <Toggle label="摄像头隔空手势" on={office.cameraGestures()} onChange={office.setCameraGestures} />
+        </Row>
+        <Row
+          title="背后多人防窥守护"
+          hint={office.cameraRunning() ? "摄像头运行中 · 检测到 ≥2 张人脸自动静音暂停并切入工作伪装" : "检测到背后出现第二张人脸时 0.3 秒内自动切入伪装界面"}
+        >
+          <Toggle label="背后防窥守护" on={office.faceGuard()} onChange={office.setFaceGuard} />
+        </Row>
       </Group>
       <Group title="启动与阅读">
         <Row first title="打开应用时显示">

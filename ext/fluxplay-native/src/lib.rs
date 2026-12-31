@@ -5,6 +5,7 @@
 
 mod dlna;
 mod lan_web;
+mod privacy;
 mod web_cookies;
 
 use base64::Engine as _;
@@ -1053,6 +1054,43 @@ impl FluxEngine {
             core.providers.mytv().rules().debug_extract(&url, &expr).await
         })
         .await
+    }
+
+    /// Hides or reveals FluxPlay windows from screen sharing and screenshots (macOS `NSWindowSharingNone`).
+    pub fn set_screen_capture_hidden(&self, hidden: bool) -> String {
+        privacy::set_screen_capture_hidden(hidden);
+        answer(Ok(true))
+    }
+
+    /// Sets window opacity (`0.25` .. `1.0`).
+    pub fn set_window_alpha(&self, alpha: f64) -> String {
+        privacy::set_window_alpha(alpha);
+        answer(Ok(true))
+    }
+
+    /// Sets window title (e.g., `"Workspace — Notes"` in office mode).
+    pub fn set_window_title(&self, title: String) -> String {
+        privacy::set_window_title(&title);
+        answer(Ok(true))
+    }
+
+    /// Starts offline Apple Vision camera hand-gesture recognition and/or multi-face peek guard.
+    pub fn vision_start(&self, gestures: bool, face_guard: bool) -> String {
+        answer(Ok(privacy::vision_start(gestures, face_guard)))
+    }
+
+    /// Stops the camera Vision session and immediately releases the hardware camera.
+    pub fn vision_stop(&self) -> String {
+        privacy::vision_stop();
+        answer(Ok(true))
+    }
+
+    /// Drains pending camera Vision events (`[{ kind, name, count }]`) and reports whether camera is active.
+    pub fn vision_poll(&self) -> String {
+        answer(Ok(serde_json::json!({
+            "running": privacy::vision_running(),
+            "events": privacy::drain_events(),
+        })))
     }
 }
 
