@@ -1,0 +1,228 @@
+import { readFile, writeFile } from "fs/promises";
+import { Clipboard, signal, untracked } from "nsh";
+import { FileDialog } from "nsh/desktop";
+import { api, message, type RulesFound, type SourceRule } from "../bridge/engine";
+import { rulesChanged } from "./anime";
+import { say } from "./app";
+import { chosenSites, toggleSite } from "./sites";
+
+/** The sources the user added as rules, for every place that shows or changes them. */
+export const rules = signal<SourceRule[]>([]);
+
+/** Takes in what the engine has. */
+export function setRules(to: SourceRule[]) {
+  const inUse = (all: SourceRule[]) => all.filter((r) => !r.off).map((r) => r.name);
+  const before = inUse(untracked(rules));
+  const now = inUse(to);
+  rules.set(to);
+  if (before.join("\n") !== now.join("\n")) rulesChanged(now, now.some((n) => !before.includes(n)));
+}
+export async function loadRules() {
+  try {
+    setRules((await api.tvSources()).rules);
+  } catch (e) {
+    say(message(e));
+  }
+}
+
+function change(work: () => void) {
+  try {
+    work();
+  } catch (e) {
+    say(message(e));
+  }
+  return loadRules();
+}
+export const switchRule = (r: SourceRule) => change(() => api.ruleSet(r.name, !r.off));
+export const removeRule = (name: string) => change(() => api.ruleRemove(name));
+export const removeAllRules = () => change(() => api.ruleRemove(""));
+
+// Checking
+
+/** What the last check said of each; `null` while it is asked. */
+export const checks = signal<Record<string, { good: boolean; said: string } | null>>({});
+/** All of them are checked or brought anew. */
+export const rulesBusy = signal(false);
+
+export async function checkRule(name: string) {
+  const tell = (to: { good: boolean; said: string } | null) => checks.update((c) => ({ ...c, [name]: to }));
+  tell(null);
+  try {
+    // Known everywhere: a site that has not even this is of no use.
+    const c = await api.ruleCheck(name, "海贼王");
+    if (c.plays) tell({ good: true, said: c.plays === "stream" ? "能用 · 直接播放" : "能用 · 网页播放" });
+    else tell({ good: false, said: c.titles > 0 ? `搜得到，放不了：${c.why || "没有播放地址"}` : "搜不到东西" });
+  } catch (e) {
+    tell({ good: false, said: message(e) });
+  }
+}
+
+export async function checkAllRules() {
+  rulesBusy.set(true);
+  const names = untracked(rules).map((r) => r.name);
+  const next = async (): Promise<void> => {
+    const name = names.shift();
+    if (name === undefined) return;
+    await checkRule(name);
+    return next();
+  };
+  await Promise.all(Array.from({ length: 6 }, next));
+  rulesBusy.set(false);
+}
+
+const isBad = (r: SourceRule) => !r.off && checks()[r.name]?.good === false;
+export const anyBadRule = () => rules().some(isBad);
+export function dropBadRules() {
+  const bad = untracked(() => rules().filter(isBad));
+  say(`已停用 ${bad.length} 个`);
+  return change(() => bad.forEach((r) => api.ruleSet(r.name, true)));
+}
+
+export async function refreshRules() {
+  rulesBusy.set(true);
+  try {
+    say(`已更新 ${await api.rulesRefresh()} 个片源`);
+    await loadRules();
+  } catch (e) {
+    say(message(e));
+  } finally {
+    rulesBusy.set(false);
+  }
+}
+
+// Adding
+
+export const FORMATS: Record<SourceRule["format"], string> = {
+  kazumi: "Kazumi 规则",
+  animeko: "Animeko 订阅",
+  animekojson: "Animeko 订阅",
+  stremio: "Stremio 插件",
+  maccms: "苹果CMS",
+  custom: "自定义规则",
+};
+/** What the user typed or pasted. */
+export const typed = signal("");
+export const finding = signal(false);
+export const findError = signal("");
+/** What is there, to choose from. */
+export const found = signal<RulesFound | null>(null);
+/** The names of the chosen ones. */
+export const chosen = signal<string[]>([]);
+let run = 0;
+
+/** What `text` looks like before it is read; empty when that is not told by it. */
+export function looksLike(text: string): string {
+  const t = text.trim();
+  if (/kazumi:/i.test(t)) return FORMATS.kazumi;
+  if (/^stremio:|\/manifest\.json([?#]|$)/i.test(t)) return FORMATS.stremio;
+  if (/\/api\.php\/provide\/vod/i.test(t)) return FORMATS.maccms;
+  if (/^[[{]/.test(t)) {
+    if (/"fluxplay"\s*:\s*"rule"/.test(t)) return FORMATS.custom;
+    if (/"(api_site|sites)"/.test(t)) return FORMATS.maccms;
+    return /"(factoryId|mediaSources)"/.test(t) ? FORMATS.animeko : /"search(URL|ApiConfig)"/.test(t) ? FORMATS.kazumi : "";
+  }
+  return "";
+}
+
+export function type(text: string) {
+  typed.set(text);
+  dropFound();
+}
+export function dropFound() {
+  run++;
+  finding.set(false);
+  findError.set("");
+  found.set(null);
+  chosen.set([]);
+  foundSites.set([]);
+}
+
+export async function findRules() {
+  const what = untracked(typed).trim();
+  dropFound();
+  if (!what) return findError.set("先填写地址，或粘贴规则");
+  const mine = run;
+  finding.set(true);
+  const own = ownSites(what);
+  try {
+    // A list may be of licensed sites alone.
+    const all = own.length > 0 && !/"rules":\[\{/.test(what) ? { entries: [], skipped: 0 } : await api.rulesFind(what);
+    if (mine !== run) return;
+    foundSites.set(own);
+    found.set(all);
+    // Of many, the user chooses.
+    if (all.entries.length === 1) chosen.set([all.entries[0]!.name]);
+  } catch (e) {
+    if (mine === run) findError.set(message(e));
+  } finally {
+    if (mine === run) finding.set(false);
+  }
+}
+
+export function choose(name: string) {
+  chosen.update((all) => (all.includes(name) ? all.filter((n) => n !== name) : [...all, name]));
+}
+/** The licensed sites in a list that was exported, which are added with it. */
+export const foundSites = signal<string[]>([]);
+function ownSites(text: string): string[] {
+  try {
+    const all = JSON.parse(text) as { fluxplay?: string; sites?: string[] };
+    return all.fluxplay === "sources" ? (all.sites ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Reads what was pasted, dropped or in a file. */
+export function takeRules(text: string) {
+  type(text);
+  return findRules();
+}
+export async function pasteRules() {
+  const text = await Clipboard.readText().catch(() => "");
+  if (!text.trim()) return say("剪贴板里没有文字");
+  return takeRules(text.trim());
+}
+
+const FILES = [{ name: "片源列表", extensions: ["json", "txt"] }];
+export async function openRulesFile() {
+  try {
+    const path = await FileDialog.openFile({ title: "导入片源", buttonLabel: "导入", filters: FILES });
+    if (path) await takeRules(await readFile(path, "utf8"));
+  } catch (e) {
+    say(message(e));
+  }
+}
+/** All the user added, sites and rules, as text for another computer. */
+export function exported(): string {
+  return JSON.stringify({ ...(JSON.parse(api.rulesExport()) as object), sites: untracked(chosenSites) }, null, 1);
+}
+export async function saveRulesFile() {
+  try {
+    const path = await FileDialog.saveFile({ title: "导出片源", fileName: "FluxPlay 片源.json", filters: FILES });
+    if (!path) return;
+    await writeFile(path, exported());
+    say("片源已导出");
+  } catch (e) {
+    say(message(e));
+  }
+}
+
+export const chooseAll = () => chosen.set(untracked(found)?.entries.map((e) => e.name) ?? []);
+export const chooseNone = () => chosen.set([]);
+
+/** Whether they were added. */
+export async function addChosen(): Promise<boolean> {
+  try {
+    const sites = untracked(foundSites);
+    sites.filter((id) => !untracked(chosenSites).includes(id)).forEach(toggleSite);
+    const n = untracked(chosen).length > 0 ? api.rulesAdd(untracked(chosen)) : 0;
+    say(`已添加 ${n + sites.length} 个片源`);
+  } catch (e) {
+    findError.set(message(e));
+    return false;
+  }
+  type("");
+  await loadRules();
+  return true;
+}

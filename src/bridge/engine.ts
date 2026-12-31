@@ -1,128 +1,105 @@
-import { FluxEngine, PlayerController } from "fluxplay-native";
+import { FluxEngine } from "fluxplay-native";
 
-export type PlatformKey =
-  | "douyin"
-  | "tiktok"
-  | "hongguo"
-  | "bilibili"
-  | "youtube"
-  | "renren"
-  | "mytv"
-  | "mylive"
-  | "fanqie"
-  | "ximalaya";
-
-export type ModeKey = PlatformKey | "library" | "downloads" | "plugins" | "settings";
-
-export type ModeGroupKey =
-  | "short_video"
-  | "short_drama"
-  | "long_video"
-  | "cinema_tv"
-  | "live"
-  | "read_audio";
-
-export type FavoriteCategoryKey = "video" | "drama" | "live" | "book" | "audio";
-
-export interface PlatformDescriptor {
-  id: PlatformKey;
-  name: string;
-  group: ModeGroupKey;
-  route_policy: "direct" | "proxy";
-  capabilities: {
-    supports_feed: boolean;
-    supports_search: boolean;
-    supports_episodes: boolean;
-    supports_comments: boolean;
-    supports_danmaku: boolean;
-    supports_subtitles: boolean;
-    supports_download: boolean;
-    supports_login: boolean;
-  };
-}
+// What the Rust engine answers (`crates/flux-core/src/models.rs`).
 
 export interface MediaItem {
   id: string;
-  platform: PlatformKey;
+  platform: string;
   title: string;
   author: string;
+  /** Asks for the author's videos; empty when unknown. */
   author_id: string;
   cover_url: string;
   duration_secs: number;
   like_count: number;
   comment_count: number;
   tags: string[];
-  episode_count?: number | null;
+  episode_count: number | null;
 }
-
-export interface ChapterMarker {
-  title: string;
-  start_ms: number;
+export interface FilterOption {
+  id: string;
+  name: string;
 }
-
+export interface FilterGroup {
+  key: string;
+  name: string;
+  /** The first holds without a choice. */
+  options: FilterOption[];
+}
+export interface FeedPage {
+  items: MediaItem[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
 export interface MediaDetail {
   item: MediaItem;
   description: string;
-  publish_time?: number | null;
-  chapters: ChapterMarker[];
+  publish_time: number | null;
+  /** What only some platforms tell, by its name. */
+  extra?: Record<string, string>;
 }
-
-export interface EpisodeItem {
+export interface Episode {
   id: string;
   index: number;
   title: string;
   duration_secs: number;
   is_free: boolean;
 }
-
-export interface FeedPage {
-  items: MediaItem[];
-  next_cursor?: string | null;
-  has_more: boolean;
-}
-
-export interface CommentItem {
+export interface Comment {
   id: string;
   author: string;
   text: string;
   like_count: number;
   created_at: number;
   reply_count: number;
+  /** The replies told along with it. */
+  replies: Comment[];
+  /** Asks for the others. */
+  reply_cursor: string | null;
 }
-
 export interface CommentPage {
-  items: CommentItem[];
-  next_cursor?: string | null;
+  items: Comment[];
+  next_cursor: string | null;
   has_more: boolean;
 }
-
 export interface DanmakuItem {
   time_ms: number;
   text: string;
   color_rgb: number;
   mode: number;
-  sender?: string | null;
 }
-
-export interface SubtitleTrack {
+export interface Quality {
+  id: string;
+  label: string;
+  /** Asks for an account, or a paid one. */
+  locked: boolean;
+}
+export interface Subtitle {
   lang: string;
   label: string;
-  format: string;
-  url?: string | null;
-  content?: string | null;
+  url: string | null;
 }
-
-export interface ResolvedPlayback {
+export interface Cue {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+export interface Playable {
   session_id: string;
-  local_url: string;
+  url: string;
+  /** `url` is a web page with its own player. */
+  page: boolean;
   quality_label: string;
-  has_cenc: boolean;
-  subtitles: SubtitleTrack[];
+  qualities: Quality[];
+  subtitles: Subtitle[];
 }
-
+export interface LiveCategory {
+  id: string;
+  name: string;
+}
 export interface LiveRoom {
   room_id: string;
-  sub_platform: "huya" | "douyu" | "bilibili" | "douyin";
+  sub_platform: string;
   title: string;
   streamer: string;
   cover_url: string;
@@ -130,44 +107,40 @@ export interface LiveRoom {
   is_live: boolean;
   category: string;
 }
-
-export interface BookItem {
+export interface Book {
   id: string;
   title: string;
   author: string;
-  cover_url?: string;
+  cover_url: string;
   summary: string;
   category: string;
   word_count: number;
+  status: string;
 }
-
-export interface ChapterItem {
+export interface Chapter {
   id: string;
   index: number;
   title: string;
-  word_count: number;
   is_free: boolean;
 }
-
 export interface ChapterContent {
-  book_id: string;
-  chapter_id: string;
   title: string;
   paragraphs: string[];
-  next_chapter_id?: string | null;
-  prev_chapter_id?: string | null;
+  font_url: string | null;
+  is_preview: boolean;
 }
-
-export interface AudioAlbum {
+export interface Album {
   id: string;
   title: string;
   author: string;
-  cover_url?: string;
+  cover_url: string;
   summary: string;
   track_count: number;
+  play_count: number;
+  author_id: string;
+  is_paid: boolean;
 }
-
-export interface AudioTrack {
+export interface Track {
   id: string;
   album_id: string;
   index: number;
@@ -175,303 +148,245 @@ export interface AudioTrack {
   duration_secs: number;
   is_free: boolean;
 }
-
 export interface HistoryEntry {
-  platform: PlatformKey;
+  platform: string;
   item_id: string;
   title: string;
   cover_url: string;
-  episode_id?: string | null;
+  episode_id: string | null;
   position_ms: number;
   duration_ms: number;
   updated_at_secs: number;
 }
-
+export type FavoriteCategory = "video" | "drama" | "live" | "book" | "audio";
 export interface FavoriteEntry {
-  category: FavoriteCategoryKey;
-  platform: PlatformKey;
+  category: FavoriteCategory;
+  platform: string;
   item_id: string;
   title: string;
   author: string;
   cover_url: string;
   added_at_secs: number;
 }
-
+export type DownloadStatus = "queued" | "downloading" | "completed" | "failed" | "cancelled";
 export interface DownloadTask {
   id: string;
   platform: string;
+  item_id: string;
+  episode_id: string;
   title: string;
-  url: string;
   save_path: string;
   downloaded_bytes: number;
   total_bytes: number;
-  status: "queued" | "downloading" | "completed" | "failed" | "cancelled";
-  error?: string | null;
-}
-
-export interface PluginState {
-  manifest: {
-    id: string;
-    name: string;
-    version: string;
-    description: string;
-    group: ModeGroupKey;
-    allowed_hosts: string[];
-    entry: string;
-  };
-  enabled: boolean;
-  installed: boolean;
-}
-
-export interface DiagnosticsInfo {
-  version: string;
-  nsh_version: string;
-  target_os: string;
-  target_arch: string;
-  stream_proxy_addr: string;
-  storage_path: string;
-  platform_count: number;
-  plugin_count: number;
-  overseas_proxy: string | null;
-  zero_telemetry: boolean;
-}
-
-export interface PlayerSnapshot {
-  player_id: string;
-  backend_name: string;
-  hardware_decode: boolean;
-  zero_disk_cache: boolean;
-  url: string | null;
-  playing: boolean;
-  suspended: boolean;
-  rate: number;
-  volume: number;
-  scale_mode: string;
-}
-
-interface Envelope<T> {
-  ok: boolean;
-  data: T | null;
+  status: DownloadStatus;
   error: string | null;
 }
-
-function unwrap<T>(raw: string): { ok: true; data: T } | { ok: false; error: string } {
-  try {
-    const parsed = JSON.parse(raw) as Envelope<T>;
-    if (parsed.ok && parsed.data !== null) {
-      return { ok: true, data: parsed.data };
-    }
-    return { ok: false, error: parsed.error ?? "Unknown Rust engine error" };
-  } catch (e) {
-    return { ok: false, error: String(e) };
-  }
+export interface TvSite {
+  key: string;
+  name: string;
+}
+/** A site the user added as a rule. */
+export interface SourceRule {
+  name: string;
+  format: "kazumi" | "animeko" | "animekojson" | "stremio" | "maccms" | "custom";
+  site: string;
+  off: boolean;
+}
+/** How far a source comes with a well-known title. */
+export interface RuleCheck {
+  titles: number;
+  episodes: number;
+  plays: "stream" | "page" | "";
+  why: string;
+}
+/** What an address or pasted text holds, to choose from. */
+export interface RulesFound {
+  entries: { name: string; format: SourceRule["format"]; site: string; had: boolean }[];
+  /** How many there cannot be used. */
+  skipped: number;
+}
+/** Where an anime may be watched. */
+export interface Place {
+  site: string;
+  name: string;
+  url: string;
+  /** Countries; empty for no limit known. */
+  regions: string[];
+  /** Empty for a site that only its own page plays. */
+  platform: string;
+  item_id: string;
+}
+export interface DavEntry {
+  name: string;
+  href: string;
+  is_dir: boolean;
 }
 
-export const rustEngine = new FluxEngine();
-export const playerController = new PlayerController();
+/** The engine's methods the app uses, so tests can stand in for it. */
+export type EngineLike = { [K in keyof FluxEngine]: FluxEngine[K] };
 
-export const bridge = {
-  listPlatforms(): PlatformDescriptor[] {
-    const r = unwrap<PlatformDescriptor[]>(rustEngine.listPlatforms());
-    return r.ok ? r.data : [];
+let engine: EngineLike | null = null;
+
+/** Puts `e` in the place of the native engine; before anything asks it. */
+export function useEngine(e: EngineLike) {
+  engine = e;
+}
+
+function native(): EngineLike {
+  engine ??= new FluxEngine("") as EngineLike;
+  return engine;
+}
+
+function open<T>(json: string): T {
+  const answer = JSON.parse(json) as { ok: boolean; data: T; error: string | null };
+  if (!answer.ok) throw new Error(answer.error || "出错了");
+  return answer.data;
+}
+
+async function wait<T>(json: Promise<string>): Promise<T> {
+  return open<T>(await json);
+}
+
+export function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export const api = {
+  getSetting: (key: string) => open<string | null>(native().getSetting(key)) ?? "",
+  setSetting: (key: string, value: string) => void open(native().setSetting(key, value)),
+  setProxy: (url: string) => void open(native().setOverseasProxy(url)),
+  hasLogin: (platform: string) => open<boolean>(native().hasLogin(platform)),
+  setLogin: (platform: string, cookie: string) => void open(native().setLogin(platform, cookie)),
+  /** Saves the account the user signed in to in a web view: whether there is one. */
+  takeWebLogin: (platform: string) => wait<boolean>(native().takeWebLogin(platform)),
+  signOut: (platform: string) => wait<unknown>(native().signOut(platform)),
+  /** `null` once the login has expired. */
+  account: (platform: string) => wait<{ name: string; avatar: string; note: string } | null>(native().account(platform)),
+  bilibiliQr: () => wait<{ qrcode_key: string; rows: string[] }>(native().bilibiliQr()),
+  bilibiliQrPoll: (key: string) =>
+    wait<{ code: number; message: string; logged_in: boolean }>(native().bilibiliQrPoll(key)),
+
+  recordHistory: (h: Omit<HistoryEntry, "updated_at_secs">) =>
+    void open(
+      native().recordHistory(
+        h.platform,
+        h.item_id,
+        h.title,
+        h.cover_url,
+        h.episode_id ?? "",
+        Math.max(0, Math.round(h.position_ms)),
+        Number.isFinite(h.duration_ms) ? Math.max(0, Math.round(h.duration_ms)) : 0,
+      ),
+    ),
+  history: () => open<HistoryEntry[]>(native().listHistory()),
+  removeHistory: (platform: string, id: string) => void open(native().removeHistory(platform, id)),
+  clearHistory: () => void open(native().clearHistory()),
+  toggleFavorite: (f: Omit<FavoriteEntry, "added_at_secs">) =>
+    open<boolean>(native().toggleFavorite(f.category, f.platform, f.item_id, f.title, f.author, f.cover_url)),
+  favorites: () => open<FavoriteEntry[]>(native().listFavorites()),
+
+  /** `scope` is a channel, or `search`. */
+  filters: (platform: string, scope: string) => wait<FilterGroup[]>(native().listFilters(platform, scope)),
+  /** Without a query, what others search now. */
+  suggest: (platform: string, query: string) => wait<string[]>(native().suggest(platform, query)),
+  /** `chosen`, here and below, is what `chosenIn` of `stores/filters` gives. */
+  feed: (platform: string, channel: string, chosen: string, cursor: string) =>
+    wait<FeedPage>(native().fetchFeed(platform, channel, chosen, cursor)),
+  search: (platform: string, query: string, chosen: string, cursor: string) =>
+    wait<FeedPage>(native().search(platform, query, chosen, cursor)),
+  related: (platform: string, id: string, cursor: string) =>
+    wait<FeedPage>(native().fetchRelated(platform, id, cursor)),
+  author: (platform: string, author: string, cursor: string) =>
+    wait<FeedPage>(native().fetchAuthor(platform, author, cursor)),
+  detail: (platform: string, id: string) => wait<MediaDetail>(native().getDetail(platform, id)),
+  episodes: (platform: string, id: string) => wait<Episode[]>(native().listEpisodes(platform, id)),
+  comments: (platform: string, id: string, cursor: string) =>
+    wait<CommentPage>(native().fetchComments(platform, id, cursor)),
+  replies: (platform: string, id: string, comment: string, cursor: string) =>
+    wait<CommentPage>(native().fetchReplies(platform, id, comment, cursor)),
+  danmaku: (platform: string, id: string, episode: string) =>
+    wait<DanmakuItem[]>(native().fetchDanmaku(platform, id, episode)),
+  resolve: (platform: string, id: string, episode: string, quality: string) =>
+    wait<Playable>(native().resolvePlayback(platform, id, episode, quality)),
+  subtitle: (platform: string, url: string) => wait<Cue[]>(native().fetchSubtitle(platform, url)),
+  /** Loads the start of a stream that will probably play next. */
+  warm: (session: string) => {
+    if (session) native().warmStream(session);
+  },
+  release: (session: string) => {
+    if (session) native().releaseStream(session);
   },
 
-  setOverseasProxy(url: string) {
-    return unwrap<boolean>(rustEngine.setOverseasProxy(url));
-  },
+  liveCategories: (live: string) => wait<LiveCategory[]>(native().liveCategories(live)),
+  liveFilters: (live: string, category: string) => wait<FilterGroup[]>(native().liveFilters(live, category)),
+  liveRooms: (live: string, category: string, chosen: string, page: number) =>
+    wait<LiveRoom[]>(native().liveRooms(live, category, chosen, page)),
+  liveSearch: (live: string, query: string, page: number) =>
+    wait<LiveRoom[]>(native().liveSearch(live, query, page)),
+  /** Listens to what people say in a room: a number for `chatNext`. */
+  chatOpen: (live: string, room: string) => wait<number>(native().liveChatOpen(live, room)),
+  /** What was said since; waits for it a while. */
+  chatNext: (id: number) => wait<{ items: DanmakuItem[]; state: "connecting" | "on" }>(native().liveChatNext(id)),
+  chatClose: (id: number) => native().liveChatClose(id),
+  liveResolve: (live: string, room: string) => wait<Playable>(native().liveResolve(live, room)),
 
-  saveSecret(key: string, value: string) {
-    return unwrap<boolean>(rustEngine.saveSecret(key, value));
-  },
+  books: (category: string, chosen: string, page: number) =>
+    wait<Book[]>(native().readerDiscover(category, chosen, page)),
+  findBook: (query: string) => wait<Book[]>(native().readerSearch(query)),
+  chapters: (book: string) => wait<Chapter[]>(native().readerChapters(book)),
+  chapter: (book: string, chapter: string) => wait<ChapterContent>(native().readerChapter(book, chapter)),
 
-  getSetting(key: string): string | null {
-    const r = unwrap<string | null>(rustEngine.getSetting(key));
-    return r.ok ? r.data : null;
-  },
+  /** `platform`, here and below: `ximalaya` or `podcast`. */
+  audioCategories: (platform: string) => wait<FilterOption[]>(native().audioCategories(platform)),
+  albums: (platform: string, category: string, chosen: string, page: number) =>
+    wait<Album[]>(native().audioDiscover(platform, category, chosen, page)),
+  findAlbums: (platform: string, query: string, chosen: string, page: number) =>
+    wait<Album[]>(native().audioSearch(platform, query, chosen, page)),
+  albumsOf: (platform: string, author: string, page: number) => wait<Album[]>(native().audioAuthor(platform, author, page)),
+  tracks: (platform: string, album: string, page: number) => wait<Track[]>(native().audioTracks(platform, album, page)),
+  audio: (platform: string, track: string) => wait<Playable>(native().audioResolve(platform, track)),
 
-  setSetting(key: string, value: string) {
-    return unwrap<boolean>(rustEngine.setSetting(key, value));
-  },
+  /** The folders whose videos are listed, and whether ffmpeg is there for what the system does not play. */
+  localState: () => open<{ folders: string[]; ffmpeg: boolean }>(native().localState()),
+  localAdd: (folder: string) => open<string[]>(native().localAddFolder(folder)),
+  localRemove: (folder: string) => open<string[]>(native().localRemoveFolder(folder)),
+  /** The item of a file or folder; `episode` is the file among the item's. */
+  localOpen: (path: string) => wait<{ item: MediaItem; episode: string }>(native().localOpen(path)),
 
-  recordHistory(
-    platform: PlatformKey,
-    itemId: string,
-    title: string,
-    episodeId = "",
-    positionMs = 0,
-    durationMs = 0,
-  ) {
-    return unwrap<boolean>(
-      rustEngine.recordHistory(platform, itemId, title, episodeId, positionMs, durationMs),
-    );
-  },
+  /** Of an anime of Bangumi; `names` are its titles in several languages. */
+  animePlaces: (id: string) => wait<{ names: string[]; places: Place[] }>(native().animePlaces(id)),
 
-  listHistory(platform = "", limit = 50): HistoryEntry[] {
-    const r = unwrap<HistoryEntry[]>(rustEngine.listHistory(platform, limit));
-    return r.ok ? r.data : [];
-  },
+  /** `server` is the name of the Jellyfin or Emby server. */
+  tvSources: () => wait<{ sites: TvSite[]; channel_count: number; server: string | null; rules: SourceRule[] }>(native().tvSources()),
+  rulesFind: (what: string) => wait<RulesFound>(native().tvPreviewRules(what)),
+  /** Adds those of the last `rulesFind` with these names. */
+  rulesAdd: (names: string[]) => open<number>(native().tvAddRules(JSON.stringify(names))),
+  rulesRefresh: () => wait<number>(native().tvRefreshRules()),
+  /** The added ones as text that `rulesFind` reads again. */
+  rulesExport: () => open<string>(native().tvExportRules()),
+  ruleCheck: (name: string, words: string) => wait<RuleCheck>(native().tvCheckRule(name, words)),
+  ruleSet: (name: string, off: boolean) => void open(native().tvSetRule(name, off)),
+  /** All of them for an empty name. */
+  ruleRemove: (name: string) => void open(native().tvRemoveRule(name)),
+  tvAddServer: (url: string, user: string, password: string) => wait<string>(native().tvAddServer(url, user, password)),
+  tvForgetServer: () => void open(native().tvForgetServer()),
+  tvAdd: (kind: "m3u" | "tvbox", url: string) => wait<number>(native().tvAddSource(kind, url)),
+  tvClear: (kind: "m3u" | "tvbox") => void open(native().tvClearSource(kind)),
+  webdav: (url: string) => wait<DavEntry[]>(native().tvListWebdav(url)),
 
-  clearHistory() {
-    return unwrap<boolean>(rustEngine.clearHistory());
-  },
-
-  toggleFavorite(
-    category: FavoriteCategoryKey,
-    platform: PlatformKey,
-    itemId: string,
-    title: string,
-    author = "",
-  ) {
-    return unwrap<{ favorited: boolean }>(
-      rustEngine.toggleFavorite(category, platform, itemId, title, author),
-    );
-  },
-
-  listFavorites(category = ""): FavoriteEntry[] {
-    const r = unwrap<FavoriteEntry[]>(rustEngine.listFavorites(category));
-    return r.ok ? r.data : [];
-  },
-
-  fetchFeed(platform: PlatformKey, cursor = "") {
-    return unwrap<FeedPage>(rustEngine.fetchFeed(platform, cursor));
-  },
-
-  search(platform: PlatformKey, query: string) {
-    return unwrap<FeedPage>(rustEngine.search(platform, query));
-  },
-
-  getDetail(platform: PlatformKey, itemId: string) {
-    return unwrap<MediaDetail>(rustEngine.getDetail(platform, itemId));
-  },
-
-  listEpisodes(platform: PlatformKey, seriesId: string) {
-    return unwrap<EpisodeItem[]>(rustEngine.listEpisodes(platform, seriesId));
-  },
-
-  fetchComments(platform: PlatformKey, itemId: string, cursor = "") {
-    return unwrap<CommentPage>(rustEngine.fetchComments(platform, itemId, cursor));
-  },
-
-  fetchDanmaku(platform: PlatformKey, itemId: string) {
-    return unwrap<DanmakuItem[]>(rustEngine.fetchDanmaku(platform, itemId));
-  },
-
-  resolvePlayback(platform: PlatformKey, itemId: string, episodeId = "") {
-    return unwrap<ResolvedPlayback>(rustEngine.resolvePlayback(platform, itemId, episodeId));
-  },
-
-  fetchLiveRooms(sub: "huya" | "douyu" | "bilibili" | "douyin", category = "") {
-    return unwrap<LiveRoom[]>(rustEngine.fetchLiveRooms(sub, category));
-  },
-
-  resolveLiveStream(sub: "huya" | "douyu" | "bilibili" | "douyin", roomId: string) {
-    return unwrap<{ session_id: string; local_url: string; quality_label: string; danmaku_ws_url?: string }>(
-      rustEngine.resolveLiveStream(sub, roomId),
-    );
-  },
-
-  readerDiscover() {
-    return unwrap<BookItem[]>(rustEngine.readerDiscover());
-  },
-
-  readerSearch(query: string) {
-    return unwrap<BookItem[]>(rustEngine.readerSearch(query));
-  },
-
-  readerChapters(bookId: string) {
-    return unwrap<ChapterItem[]>(rustEngine.readerChapters(bookId));
-  },
-
-  readerChapter(bookId: string, chapterId: string) {
-    return unwrap<ChapterContent>(rustEngine.readerChapter(bookId, chapterId));
-  },
-
-  audioDiscover() {
-    return unwrap<AudioAlbum[]>(rustEngine.audioDiscover());
-  },
-
-  audioSearch(query: string) {
-    return unwrap<AudioAlbum[]>(rustEngine.audioSearch(query));
-  },
-
-  audioTracks(albumId: string) {
-    return unwrap<AudioTrack[]>(rustEngine.audioTracks(albumId));
-  },
-
-  audioResolve(trackId: string) {
-    return unwrap<{ session_id: string; local_url: string; transcript?: string | null }>(
-      rustEngine.audioResolve(trackId),
-    );
-  },
-
-  mytvLoadSubscription(url: string) {
-    return unwrap<{ site_count: number; sites: { key: string; name: string; api: string }[] }>(
-      rustEngine.mytvLoadSubscription(url),
-    );
-  },
-
-  mytvLoadM3u(url: string) {
-    return unwrap<{ channel_count: number }>(rustEngine.mytvLoadM3u(url));
-  },
-
-  mytvListWebdav(dirUrl: string) {
-    return unwrap<{ name: string; href: string; is_dir: boolean }[]>(rustEngine.mytvListWebdav(dirUrl));
-  },
-
-  bilibiliQrGenerate() {
-    return unwrap<{ url: string; qrcode_key: string }>(rustEngine.bilibiliQrGenerate());
-  },
-
-  bilibiliQrPoll(qrcodeKey: string) {
-    return unwrap<{ code: number; message: string; logged_in: boolean }>(
-      rustEngine.bilibiliQrPoll(qrcodeKey),
-    );
-  },
-
-  listPlugins(): PluginState[] {
-    const r = unwrap<PluginState[]>(rustEngine.listPlugins());
-    return r.ok ? r.data : [];
-  },
-
-  setPluginEnabled(id: string, enabled: boolean) {
-    return unwrap<PluginState>(rustEngine.setPluginEnabled(id, enabled));
-  },
-
-  startDownload(platform: PlatformKey, title: string, url: string) {
-    return unwrap<DownloadTask>(rustEngine.startDownload(platform, title, url));
-  },
-
-  listDownloads(): DownloadTask[] {
-    const r = unwrap<DownloadTask[]>(rustEngine.listDownloads());
-    return r.ok ? r.data : [];
-  },
-
-  cancelDownload(taskId: string) {
-    return unwrap<boolean>(rustEngine.cancelDownload(taskId));
-  },
-
-  getDiagnostics(): DiagnosticsInfo | null {
-    const r = unwrap<DiagnosticsInfo>(rustEngine.getDiagnostics());
-    return r.ok ? r.data : null;
-  },
-
-  loadPlayer(playerId: string, url: string) {
-    return unwrap<PlayerSnapshot>(playerController.load(playerId, url));
-  },
-
-  play(playerId: string) {
-    return unwrap<PlayerSnapshot>(playerController.play(playerId));
-  },
-
-  pause(playerId: string) {
-    return unwrap<PlayerSnapshot>(playerController.pause(playerId));
-  },
-
-  setRate(playerId: string, rate: number) {
-    return unwrap<PlayerSnapshot>(playerController.setRate(playerId, rate));
-  },
-
-  setScaleMode(playerId: string, mode: string) {
-    return unwrap<PlayerSnapshot>(playerController.setScaleMode(playerId, mode));
-  },
+  download: (platform: string, id: string, episode: string, title: string) =>
+    wait<unknown>(native().startDownload(platform, id, episode, title)),
+  downloads: () => open<DownloadTask[]>(native().listDownloads()),
+  cancelDownload: (id: string) => void open(native().cancelDownload(id)),
+  removeDownload: (id: string) => native().removeDownload(id),
+  /** Empty for the usual one. */
+  setDownloadDir: (dir: string) => void open(native().setDownloadDir(dir)),
+  exportData: (file: string) => void open(native().exportData(file)),
+  /** How many entries of the history and favorites are new. */
+  importData: (file: string) => open<[number, number]>(native().importData(file)),
+  /** The file the picture was saved to. */
+  saveFrame: (url: string, seconds: number, name: string) => wait<string>(native().saveFrame(url, seconds, name)),
+  /** Saves what a page drew, a `data:` URL, as `saveFrame` does. */
+  savePicture: (data: string, name: string) => open<string>(native().savePicture(data, name)),
+  paths: () => open<{ data_path: string; download_dir: string }>(native().paths()),
 };
