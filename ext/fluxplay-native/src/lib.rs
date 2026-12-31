@@ -1001,7 +1001,7 @@ impl FluxEngine {
         model: String,
         lang: String,
     ) -> String {
-        Self::run(this, |_core| async move {
+        Self::run(this, |core| async move {
             let endpoint = endpoint.trim().to_string();
             if !endpoint.starts_with("http") {
                 return Err(FluxError::InvalidArgument("请先配置 Whisper 语音识别接口地址".to_string()));
@@ -1027,23 +1027,26 @@ impl FluxEngine {
             body.extend_from_slice(&bytes);
             body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-            let parsed_url = url::Url::parse(&endpoint).map_err(|_| FluxError::InvalidArgument("Whisper 地址无效".to_string()))?;
-            let host = parsed_url.host_str().unwrap_or_default();
-            let port = parsed_url.port_or_known_default().unwrap_or(443);
-            let mut cmd = tokio::process::Command::new("curl");
-            cmd.args(["-sS", "--max-time", "120", "-X", "POST", &endpoint, "-H", &format!("Content-Type: multipart/form-data; boundary={boundary}")]);
+            let mut headers = std::collections::HashMap::new();
             if !api_key.trim().is_empty() {
-                cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+                headers.insert("Authorization".to_string(), format!("Bearer {}", api_key.trim()));
             }
-            let tmp_body = std::env::temp_dir().join(format!("flux_asr_req_{}_{host}_{port}.bin", now_secs()));
-            std::fs::write(&tmp_body, &body).map_err(|e| FluxError::Internal(e.to_string()))?;
-            cmd.args(["--data-binary", &format!("@{}", tmp_body.display())]);
-            let out = cmd.output().await.map_err(|e| FluxError::Network(e.to_string()))?;
-            let _ = std::fs::remove_file(&tmp_body);
-            if !out.status.success() {
-                return Err(FluxError::Network(format!("Whisper 请求失败：{}", String::from_utf8_lossy(&out.stderr))));
-            }
-            let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+            let opts = flux_net::RequestOptions {
+                headers,
+                timeout: Duration::from_secs(120),
+                max_retries: 0,
+            };
+            let resp = core
+                .router
+                .post_bytes(
+                    RoutePolicy::Direct,
+                    &endpoint,
+                    &format!("multipart/form-data; boundary={boundary}"),
+                    body,
+                    &opts,
+                )
+                .await?;
+            let json: serde_json::Value = serde_json::from_slice(&resp.body)
                 .map_err(|_| FluxError::ParseError("Whisper 返回的不是有效 JSON".to_string()))?;
             if let Some(err) = json.pointer("/error/message").and_then(|v| v.as_str()) {
                 return Err(FluxError::Network(format!("Whisper 报错：{err}")));

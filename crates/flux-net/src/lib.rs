@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -42,6 +43,10 @@ pub struct HttpResponse {
 
 pub struct NetworkRouter {
     direct_client: reqwest::Client,
+    /// Hands bodies over as sent, for servers that mislabel their compression.
+    undecoded_client: reqwest::Client,
+    /// Speaks HTTP/1.1 alone, from which a connection can go on as a socket.
+    socket_client: reqwest::Client,
     proxy_state: RwLock<(Option<ProxyConfig>, reqwest::Client)>,
 }
 
@@ -51,6 +56,20 @@ impl NetworkRouter {
         let proxy_client = build_client(overseas_proxy.as_ref())?;
         Ok(Self {
             direct_client,
+            socket_client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(8))
+                .http1_only()
+                .no_proxy()
+                .build()
+                .map_err(|e| FluxError::Internal(format!("failed to build http client: {e}")))?,
+            undecoded_client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .no_proxy()
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .build()
+                .map_err(map_reqwest_error)?,
             proxy_state: RwLock::new((overseas_proxy, proxy_client)),
         })
     }
@@ -109,7 +128,14 @@ impl NetworkRouter {
                         tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
                         continue;
                     }
-                    return collect_response(resp).await;
+                    // A body that breaks off is asked for again too.
+                    match collect_response(resp).await {
+                        Err(err) if attempt + 1 < attempts => {
+                            last_err = Some(err);
+                            tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
+                        }
+                        done => return done,
+                    }
                 }
                 Err(err) => {
                     let mapped = map_reqwest_error(err);
@@ -185,6 +211,101 @@ impl NetworkRouter {
         collect_response(resp).await
     }
 
+    /// Opens a response without reading its body, for bodies too large to hold in memory.
+    /// Only connecting is bounded in time; the caller reads chunks with `Response::chunk`.
+    pub async fn open_stream(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        headers: &HashMap<String, String>,
+    ) -> FluxResult<reqwest::Response> {
+        self.client_for(policy)
+            .get(url)
+            .headers(build_headers(headers)?)
+            .send()
+            .await
+            .map_err(map_reqwest_error)
+    }
+
+    /// Opens a WebSocket at `url` (`https`), directly: the connection after its handshake.
+    pub async fn open_socket(&self, url: &str, headers: &HashMap<String, String>) -> FluxResult<reqwest::Upgraded> {
+        let answer = self
+            .socket_client
+            .get(url)
+            .headers(build_headers(headers)?)
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            // Any 16 bytes in base64: it only keeps caches from answering.
+            .header("Sec-WebSocket-Key", "Zmx1eHBsYXktc29ja2V0IQ==")
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        if answer.status().as_u16() != 101 {
+            return Err(FluxError::Network(format!("HTTP {}", answer.status().as_u16())));
+        }
+        answer.upgrade().await.map_err(map_reqwest_error)
+    }
+
+    /// The text of a body sent as raw DEFLATE (HTTP's `deflate` means zlib, which `get_text` reads).
+    pub async fn get_raw_deflate_text(&self, url: &str) -> FluxResult<String> {
+        let resp = self
+            .undecoded_client
+            .get(url)
+            .headers(build_headers(&HashMap::new())?)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        let resp = collect_response(resp).await?;
+        if resp.status >= 400 {
+            return Err(FluxError::Network(format!("HTTP {} for {url}", resp.status)));
+        }
+        let mut text = String::new();
+        // A plain body stays as it is.
+        match flate2::read::DeflateDecoder::new(&resp.body[..]).read_to_string(&mut text) {
+            Ok(_) => Ok(text),
+            Err(_) => String::from_utf8(resp.body.to_vec())
+                .map_err(|e| FluxError::ParseError(e.to_string())),
+        }
+    }
+
+    /// Lists a WebDAV collection one level deep.
+    pub async fn propfind(&self, policy: RoutePolicy, url: &str) -> FluxResult<HttpResponse> {
+        let method = reqwest::Method::from_bytes(b"PROPFIND")
+            .map_err(|e| FluxError::Internal(e.to_string()))?;
+        let resp = self
+            .client_for(policy)
+            .request(method, url)
+            .headers(build_headers(&HashMap::new())?)
+            .header("Depth", "1")
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        collect_response(resp).await
+    }
+
+    /// Posts `form` as a web form.
+    pub async fn post_form(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        form: &[(&str, &str)],
+        opts: &RequestOptions,
+    ) -> FluxResult<HttpResponse> {
+        let resp = self
+            .client_for(policy)
+            .post(url)
+            .headers(build_headers(&opts.headers)?)
+            .form(form)
+            .timeout(opts.timeout)
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        collect_response(resp).await
+    }
+
     pub async fn post_json(
         &self,
         policy: RoutePolicy,
@@ -198,6 +319,30 @@ impl NetworkRouter {
             .post(url)
             .headers(header_map)
             .json(body)
+            .timeout(opts.timeout)
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        collect_response(resp).await
+    }
+
+    pub async fn post_bytes(
+        &self,
+        policy: RoutePolicy,
+        url: &str,
+        content_type: &str,
+        body: Vec<u8>,
+        opts: &RequestOptions,
+    ) -> FluxResult<HttpResponse> {
+        let client = self.client_for(policy);
+        let mut header_map = build_headers(&opts.headers)?;
+        if let Ok(val) = HeaderValue::from_str(content_type) {
+            header_map.insert(reqwest::header::CONTENT_TYPE, val);
+        }
+        let resp = client
+            .post(url)
+            .headers(header_map)
+            .body(body)
             .timeout(opts.timeout)
             .send()
             .await
@@ -248,7 +393,19 @@ async fn collect_response(resp: reqwest::Response) -> FluxResult<HttpResponse> {
     let mut headers = HashMap::new();
     for (k, v) in resp.headers() {
         if let Ok(s) = v.to_str() {
-            headers.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+            let name = k.as_str().to_ascii_lowercase();
+            // A response sets several cookies in separate headers: keep them all.
+            if name == "set-cookie" {
+                headers
+                    .entry(name)
+                    .and_modify(|all: &mut String| {
+                        all.push_str("; ");
+                        all.push_str(s);
+                    })
+                    .or_insert_with(|| s.to_string());
+            } else {
+                headers.insert(name, s.to_string());
+            }
         }
     }
     let body = resp.bytes().await.map_err(map_reqwest_error)?;
@@ -327,6 +484,27 @@ mod tests {
 
         assert_eq!(body, "ok");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_body_that_breaks_off_is_asked_for_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for body in ["o", "ok"] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}");
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        let router = NetworkRouter::new(None).expect("router");
+        let body = router
+            .get_text(RoutePolicy::Direct, &format!("http://{addr}/"), &RequestOptions::default())
+            .await
+            .expect("whole on the second try");
+        assert_eq!(body, "ok");
     }
 
     #[tokio::test]
