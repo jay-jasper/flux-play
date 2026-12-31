@@ -370,3 +370,126 @@ async fn maccms_json_and_xml_probe_search_episodes_and_bulk_import() {
     });
     assert_eq!(bring(&rules, &libretv.to_string()).await, (1, 1));
 }
+
+fn custom_pages(path: &str, got: &str) -> Option<String> {
+    let low = got.to_lowercase();
+    let host = low.lines().find_map(|l| l.strip_prefix("host: ")).unwrap_or_default().to_string();
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    Some(match route {
+        "/search" => r#"<div class="list"><article class="card"><a href="/show/101"><img data-src="/img/101.jpg"><span class="t">孤独摇滚</span></a></article></div>"#.into(),
+        "/show/101" => r#"<div class="playlist"><a href="/watch/101-1">第1话</a><a href="/watch/101-2">第2话</a></div><div class="playlist"><a href="/watch/101-1-b">第1话</a></div>"#.into(),
+        "/watch/101-1" => format!(r#"<script>window.__PLAY__ = {{"stream":"http://{host}/media/101-1.m3u8"}};</script>"#),
+        "/media/101-1.m3u8" if low.contains("referer: https://custom.example/") => "#EXTM3U\n".into(),
+        "/api/s" if query.contains("q=") => r#"{"data":{"items":[{"id":"k7","name":"药屋少女的呢喃","cover":"/p.jpg"}]}}"#.into(),
+        "/api/ep/k7" => r#"{"lines":[{"eps":[{"ep_id":"e1","title":"第1集"},{"ep_id":"e2","title":"第2集"}]}]}"#.into(),
+        "/api/play" if query.contains("id=e1") => format!(r#"{{"play":{{"src":"http://{host}/media/k7.mp4"}}}}"#),
+        "/media/k7.mp4" if low.contains("x-token: secret") => "video-bytes".into(),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn custom_rule_html_css_xpath_regex_and_json_api() {
+    let at = site(custom_pages).await;
+    let rules = rules();
+
+    // 1. HTML Custom Rule with CSS selectors + regex play extractor + custom Referer
+    let html_rule = json!({
+        "fluxplay": "rule",
+        "name": "自定HTML",
+        "baseUrl": at,
+        "search": {
+            "request": "/search?wd={keyword}",
+            "list": "css:.card",
+            "title": "css:.t@text",
+            "url": "css:a@href",
+            "cover": "css:img@data-src"
+        },
+        "episodes": {
+            "lines": "css:.playlist",
+            "items": "css:a",
+            "title": "@text",
+            "url": "@href"
+        },
+        "play": {
+            "url": r#"regex:"stream":"(?<v>https?://[^"]+\.m3u8)""#,
+            "headers": { "Referer": "https://custom.example/" }
+        }
+    });
+    assert_eq!(bring(&rules, &html_rule.to_string()).await, (1, 0));
+    assert_eq!(rules.list()[0].format, Format::Custom);
+    let found = rules.search("孤独").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "孤独摇滚");
+    assert_eq!(found[0].cover_url, format!("{at}/img/101.jpg"));
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    let stream = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/media/101-1.m3u8")]);
+    assert_eq!(stream.headers["Referer"], "https://custom.example/");
+    rules.remove("").unwrap();
+
+    // 2. HTML Custom Rule with XPath selectors
+    let xpath_rule = json!({
+        "fluxplay": "rule",
+        "name": "自定XPath",
+        "baseUrl": at,
+        "search": {
+            "request": "/search?wd={keyword}",
+            "list": "xpath://article[@class='card']",
+            "title": "xpath:.//span",
+            "url": "xpath:.//a/@href"
+        },
+        "episodes": {
+            "lines": "xpath://div[@class='playlist']",
+            "items": "xpath:.//a",
+            "title": "xpath:.",
+            "url": "xpath:./@href"
+        }
+    });
+    assert_eq!(bring(&rules, &xpath_rule.to_string()).await, (1, 0));
+    let found = rules.search("孤独").await;
+    assert_eq!(found[0].title, "孤独摇滚");
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    rules.remove("").unwrap();
+
+    // 3. JSON API Custom Rule with secondary play request + custom headers
+    let json_rule = json!({
+        "fluxplay": "rule",
+        "name": "自定API",
+        "baseUrl": at,
+        "search": {
+            "request": { "url": "/api/s", "query": { "q": "{keyword}" } },
+            "list": "json:$.data.items[*]",
+            "title": "json:$.name",
+            "url": "json:$.id",
+            "cover": "json:$.cover"
+        },
+        "episodes": {
+            "request": { "url": "/api/ep/{url}" },
+            "lines": "json:$.lines[*]",
+            "items": "json:$.eps[*]",
+            "title": "json:$.title",
+            "url": "json:$.ep_id"
+        },
+        "play": {
+            "request": { "url": "/api/play", "query": { "id": "{url}" } },
+            "url": "json:$.play.src",
+            "headers": { "X-Token": "secret" }
+        }
+    });
+    assert_eq!(bring(&rules, &json_rule.to_string()).await, (1, 0));
+    let found = rules.search("药屋").await;
+    assert_eq!(found[0].title, "药屋少女的呢喃");
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    let stream = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/media/k7.mp4")]);
+    assert_eq!(stream.headers["X-Token"], "secret");
+    rules.remove("").unwrap();
+
+    // 4. Invalid custom rule (missing search.list) is skipped
+    let bad = json!([{ "fluxplay": "rule", "name": "坏规则", "search": { "request": "/s" } }, html_rule]);
+    assert_eq!(bring(&rules, &bad.to_string()).await, (1, 1));
+}

@@ -2,6 +2,7 @@
 //! formats are those of Kazumi, Animeko and Stremio's addons; the app brings no rules of its own.
 
 mod address;
+mod custom;
 mod maccms;
 mod read;
 mod xpath;
@@ -51,6 +52,8 @@ pub enum Format {
     Stremio,
     /// MacCMS v10 (苹果CMS) JSON or XML collection API.
     MacCms,
+    /// FluxPlay universal lightweight JSON custom rule.
+    Custom,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +161,7 @@ impl Rule {
             Format::AnimekoJson => first_text(&self.rule, &["/baseUrl", "/search/request/url"]),
             Format::Stremio => self.get("/base"),
             Format::MacCms => self.get("/api"),
+            Format::Custom => custom::site_url(self),
         };
         // `{keyword}` may stand anywhere in it.
         url::Url::parse(&url).map(|u| format!("{}/", u.origin().ascii_serialization())).unwrap_or_default()
@@ -576,6 +580,7 @@ impl Rules {
             }
             Format::Stremio => self.stremio_titles(rule, words).await?,
             Format::MacCms => maccms::search(self, rule, words).await?,
+            Format::Custom => custom::search(self, rule, words).await?,
         };
         let mut seen = std::collections::HashSet::new();
         Ok(found
@@ -633,6 +638,7 @@ impl Rules {
             }
             Format::Stremio => vec![self.stremio_line(&rule, &at).await?],
             Format::MacCms => maccms::episodes(self, &rule, &at).await?,
+            Format::Custom => custom::episodes(self, &rule, &at).await?,
         };
         let all = merged(lines);
         if all.is_empty() && rule.format != Format::Stremio { Err(nothing("这个片源没有给出剧集")) } else { Ok(all) }
@@ -655,11 +661,28 @@ impl Rules {
         for line in episode.lines().take(6) {
             let found = match line.strip_prefix(PLAY) {
                 Some(told) => self.animeko_json_stream(&rule, &at, told).await.map(|(url, headers)| vec![(url, headers)]),
-                None if is_video(line) => Ok(vec![(line.to_string(), own.clone())]),
-                None => self.videos_of(&rule, line, &own).await.map(|(page, videos)| {
-                    page_of.get_or_insert(page);
-                    videos
-                }),
+                None => match line.strip_prefix(custom::CUSTOM_PLAY) {
+                    Some(told) => match custom::play_stream(self, &rule, told).await {
+                        Ok((url, headers)) => Ok(vec![(url, headers)]),
+                        Err(e) => {
+                            // Fall back to sniffing the episode page if custom extraction missed.
+                            let fallback_url = serde_json::from_str::<Value>(told).ok().map(|v| text(&v, "/url")).unwrap_or_default();
+                            if fallback_url.starts_with("http") {
+                                self.videos_of(&rule, &fallback_url, &own).await.map(|(page, videos)| {
+                                    page_of.get_or_insert(page);
+                                    videos
+                                })
+                            } else {
+                                Err(e)
+                            }
+                        }
+                    },
+                    None if is_video(line) => Ok(vec![(line.to_string(), own.clone())]),
+                    None => self.videos_of(&rule, line, &own).await.map(|(page, videos)| {
+                        page_of.get_or_insert(page);
+                        videos
+                    }),
+                },
             };
             match found {
                 Ok(all) => {
@@ -982,6 +1005,9 @@ fn rules_in(v: &Value, from: &str) -> (Vec<Rule>, usize) {
         let own: Vec<Rule> = list(v, "/rules").iter().filter_map(|r| serde_json::from_value(r.clone()).ok()).collect();
         let skipped = list(v, "/rules").len() - own.len();
         return (own, skipped);
+    }
+    if let Some(found) = custom::from_value(v, from) {
+        return found;
     }
     if let Some(found) = maccms::from_value(v, from) {
         return found;
