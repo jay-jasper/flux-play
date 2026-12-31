@@ -737,6 +737,7 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             answer(Ok(crate::tools::clear_cache_lru(&core.downloads.download_dir(), max_mb)))
         }
         "/api/diagnostics" => answer(Ok(crate::tools::run_diagnostics(&core).await)),
+        "/api/growth_report" => answer(Ok(crate::tools::growth_report(&core))),
         "/api/study/summarize" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let title = parsed.get("title").and_then(Value::as_str).unwrap_or_default();

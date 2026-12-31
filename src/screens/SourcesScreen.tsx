@@ -190,6 +190,7 @@ function AddForm() {
             }}
           />
           <RulePlayground />
+          <RulePatrol />
         </>
       ) : <View class="flex-row items-center gap-2">
         <Input
@@ -287,6 +288,48 @@ function RulePlayground() {
           ) : null}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function RulePatrol() {
+  const busy = signal(false);
+  const results = signal<{ name: string; ok: boolean; ms: number; why: string; disabled: boolean }[]>([]);
+
+  async function runPatrol(disableDead: boolean) {
+    busy.set(true);
+    try {
+      const res = await api.patrolRules(disableDead);
+      results.set(res);
+      const dead = res.filter((r) => !r.ok).length;
+      say(disableDead ? `巡检完成：已自动停用 ${dead} 个失效源` : `巡检完成：${res.length - dead} 个可用，${dead} 个异常`);
+    } catch (e) {
+      say(message(e));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  return (
+    <View style={{ ...glass("panel"), borderRadius: 18, padding: 14, gap: 10 }}>
+      <View class="flex-row items-center justify-between">
+        <Text class="text-[14px] font-semibold text-foreground">第三方片源自动巡检 & 死源淘汰</Text>
+        <View class="flex-row" style={{ gap: 8 }}>
+          <TextButton label={busy() ? "巡检中…" : "一键巡检"} disabled={busy()} onPress={() => void runPatrol(false)} />
+          <TextButton kind="danger" label="巡检并停用死源" disabled={busy()} onPress={() => void runPatrol(true)} />
+        </View>
+      </View>
+      {results().length > 0 ? (
+        <View style={{ gap: 4 }}>
+          {results().map((r) => (
+            <Text class={`text-[12px] ${r.ok ? "text-foreground" : "text-destructive"}`}>
+              {`${r.ok ? "✓" : "✕"} ${r.name} · ${r.ms}ms · ${r.why}${r.disabled ? "（已自动停用）" : ""}`}
+            </Text>
+          ))}
+        </View>
+      ) : (
+        <Text class="text-[12px] text-muted-foreground">批量探测所有已启用片源的连通性与延迟，自动淘汰长期 404/超时的死源。</Text>
+      )}
     </View>
   );
 }

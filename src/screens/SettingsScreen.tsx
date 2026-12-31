@@ -561,6 +561,40 @@ function Network() {
   const lanPort = signal(saved("lan_web_port") || String(lanStatus().port || 18999));
   const lanPin = signal(saved("lan_web_pin") || "");
   const lanBusy = signal(false);
+  const tunStatus = signal(
+    told(() => api.tunnelStatus(), {
+      running: false,
+      provider: "",
+      url: "",
+      qr_svg: "",
+      has_cloudflared: false,
+      has_tailscale: false,
+      note: "",
+    }),
+  );
+  const tunBusy = signal(false);
+
+  async function startTunnel(provider: "cloudflared" | "tailscale") {
+    tunBusy.set(true);
+    try {
+      if (!lanStatus().running) {
+        const portNum = Math.max(1024, Math.min(65535, Number.parseInt(lanPort().trim(), 10) || 18999));
+        lanStatus.set(await api.lanWebStart(portNum, lanPin().trim()));
+      }
+      const st = await api.tunnelStart(provider);
+      tunStatus.set(st);
+      say(`公网安全隧道已开启：${st.url}`);
+    } catch (e) {
+      say(message(e));
+    } finally {
+      tunBusy.set(false);
+    }
+  }
+
+  function stopTunnel() {
+    tunStatus.set(api.tunnelStop());
+    say("公网隧道已停止");
+  }
 
   async function toggleLanWeb() {
     lanBusy.set(true);
@@ -609,6 +643,31 @@ function Network() {
               </View>
             ) : null
           }
+        </View>
+      </Group>
+      <Group title="出门公网安全穿透（Cloudflare Tunnel / Tailscale）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            出门在外也能用手机浏览器安全连接家里电脑的 4K 本地片库、BT 缓存、AI 生词本与一起看房间。开启前建议在上方设置 PIN 码。
+          </Text>
+          <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+            {tunStatus().running ? (
+              <TextButton kind="danger" label="停止公网隧道" onPress={stopTunnel} />
+            ) : (
+              <>
+                <TextButton kind="primary" label={tunBusy() ? "正在建立隧道…" : "Cloudflare HTTPS 隧道"} disabled={tunBusy()} onPress={() => void startTunnel("cloudflared")} />
+                <TextButton label="Tailscale 组网地址" disabled={tunBusy()} onPress={() => void startTunnel("tailscale")} />
+              </>
+            )}
+          </View>
+          <Text class="text-[12px] text-muted-foreground">{tunStatus().note}</Text>
+          {tunStatus().running ? (
+            <View class="flex-row items-center" style={{ gap: 8 }}>
+              <Text class="flex-1 text-[13px] font-medium text-primary" style={{ userSelect: "text" }}>{tunStatus().url}</Text>
+              <TextButton label="复制公网链接" onPress={() => void Clipboard.writeText(tunStatus().url).then(() => say("公网链接已复制"))} />
+              <TextButton label="打开" onPress={() => void openUrl(tunStatus().url)} />
+            </View>
+          ) : null}
         </View>
       </Group>
       <Group title="海外代理">

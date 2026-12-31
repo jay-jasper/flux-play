@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>FluxPlay Mobile</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#161f30; --fg:#f1f5f9; --muted:#8c9ab5; --accent:#38bdf8; --border:rgba(255,255,255,.08); }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      background: var(--bg); color: var(--fg); min-height: 100dvh;
+      display: flex; align-items: center; justify-content: center;
+      padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+    }
+    .box { width: min(100%, 400px); background: var(--card); border: 1px solid var(--border); border-radius: 24px; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+    h1 { font-size: 22px; color: var(--accent); }
+    p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    input, button { font: inherit; border-radius: 14px; border: 1px solid var(--border); padding: 12px 14px; min-height: 46px; }
+    input { background: #0f1624; color: var(--fg); width: 100%; }
+    button { background: var(--accent); color: #04121d; font-weight: 700; border: 0; cursor: pointer; }
+    .saved { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+    .srv { display: flex; justify-content: space-between; align-items: center; background: #0f1624; border-radius: 12px; padding: 10px 12px; font-size: 13px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>FluxPlay 移动端</h1>
+    <p>输入家里桌面端 FluxPlay 的局域网地址（如 http://192.168.1.5:18999）或 Cloudflare / Tailscale 公网安全隧道链接，立即进入随身影院、外语学习与一起看。</p>
+    <input id="url" type="url" placeholder="https://xxx.trycloudflare.com 或 http://192.168.x.x:18999" />
+    <button onclick="connect()">连接我的 FluxPlay</button>
+    <div id="saved" class="saved"></div>
+  </div>
+  <script>
+    const KEY = "fluxplay_mobile_servers";
+    const list = () => { try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { return []; } };
+    function render() {
+      const s = list();
+      document.getElementById("saved").innerHTML = s.map(u => `<div class="srv" onclick="go('${u.replace(/'/g, "")}')"><span>${u}</span><span style="color:var(--accent)">连接 →</span></div>`).join("");
+      if (s[0] && !document.getElementById("url").value) document.getElementById("url").value = s[0];
+    }
+    function go(u) { location.href = u; }
+    function connect() {
+      const raw = document.getElementById("url").value.trim().replace(/\/+$/, "");
+      if (!/^https?:\/\//i.test(raw)) return alert("请输入以 http:// 或 https:// 开头的有效地址");
+      const next = [raw, ...list().filter(x => x !== raw)].slice(0, 5);
+      localStorage.setItem(KEY, JSON.stringify(next));
+      go(raw);
+    }
+    render();
+  </script>
+</body>
+</html>

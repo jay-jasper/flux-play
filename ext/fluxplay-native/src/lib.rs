@@ -7,6 +7,7 @@ mod dlna;
 mod lan_web;
 mod privacy;
 mod tools;
+mod tunnel;
 mod web_cookies;
 
 use base64::Engine as _;
@@ -97,6 +98,7 @@ pub(crate) struct Core {
     pub(crate) downloads: DownloadManager,
     pub(crate) providers: ProviderRegistry,
     pub(crate) lan_web: lan_web::LanWebManager,
+    pub(crate) tunnel: tunnel::TunnelManager,
 }
 
 impl Core {
@@ -230,6 +232,7 @@ impl FluxEngine {
             ),
             providers: ProviderRegistry::new(router.clone(), auth.clone()),
             lan_web: lan_web::LanWebManager::new(),
+            tunnel: tunnel::TunnelManager::new(),
             router,
             auth,
         };
@@ -1334,6 +1337,48 @@ impl FluxEngine {
     /// Drains queued wireless remote commands sent from the mobile PWA.
     pub fn remote_poll_player_commands(&self) -> String {
         answer(Ok(self.core.lan_web.drain_remote_commands()))
+    }
+
+    // ---- Public Tunnel, Offline TTS/AI, Rule Patrol, Growth Report & Obsidian ----
+
+    pub fn tunnel_status(&self) -> String {
+        answer(Ok(self.core.tunnel.status()))
+    }
+
+    pub async fn tunnel_start(this: Instance<Self>, provider: String) -> String {
+        Self::run(this, |core| async move {
+            let lan = core.lan_web.status();
+            let port = if lan.running { lan.port } else { 18999 };
+            core.tunnel.start(&provider, port).await
+        })
+        .await
+    }
+
+    pub fn tunnel_stop(&self) -> String {
+        answer(Ok(self.core.tunnel.stop()))
+    }
+
+    pub fn native_tts_speak(&self, text: String, lang: String) -> String {
+        answer(tools::native_tts_speak(&text, &lang))
+    }
+
+    pub fn detect_local_ai(&self) -> String {
+        answer(Ok(tools::detect_local_ai()))
+    }
+
+    pub async fn patrol_rules(this: Instance<Self>, disable_dead: bool) -> String {
+        Self::run(this, |core| async move {
+            Ok(tools::patrol_rules(&core, disable_dead).await)
+        })
+        .await
+    }
+
+    pub fn growth_report(&self) -> String {
+        answer(Ok(tools::growth_report(&self.core)))
+    }
+
+    pub fn export_obsidian_note(&self, vault_dir: String, title: String, markdown: String) -> String {
+        answer(tools::export_obsidian_note(&vault_dir, &title, &markdown))
     }
 }
 

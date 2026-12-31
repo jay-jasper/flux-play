@@ -1,0 +1,21 @@
+{
+  "name": "fluxplay-mobile",
+  "version": "0.2.0",
+  "private": true,
+  "description": "FluxPlay native iOS & Android wrapper (Capacitor) for LAN & Public Tunnel streaming",
+  "scripts": {
+    "init:ios": "npx cap add ios && npx cap sync ios",
+    "init:android": "npx cap add android && npx cap sync android",
+    "sync": "npx cap sync",
+    "open:ios": "npx cap open ios",
+    "open:android": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@capacitor/ios": "^7.0.0"
+  }
+}

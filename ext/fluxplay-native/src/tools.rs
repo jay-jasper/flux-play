@@ -687,6 +687,214 @@ pub fn clean_media_filename(name: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Offline zero-cost native TTS using OS speech engine (macOS `say`, Windows PowerShell SAPI, Linux `espeak-ng`).
+pub fn native_tts_speak(text: &str, lang: &str) -> FluxResult<bool> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let voice = match lang {
+            "ja" => "Kyoko",
+            "ko" => "Yuna",
+            "zh" => "Tingting",
+            "en" => "Samantha",
+            _ => {
+                if clean.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
+                    "Kyoko"
+                } else if clean.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c)) {
+                    "Yuna"
+                } else {
+                    "Samantha"
+                }
+            }
+        };
+        let _ = std::process::Command::new("say")
+            .args(["-v", voice, clean])
+            .spawn()
+            .or_else(|_| std::process::Command::new("say").arg(clean).spawn());
+        return Ok(true);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let escaped = clean.replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{escaped}')"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .creation_flags(0x08000000)
+            .spawn();
+        let _ = lang;
+        return Ok(true);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = std::process::Command::new("espeak-ng")
+            .arg(clean)
+            .spawn()
+            .or_else(|_| std::process::Command::new("espeak").arg(clean).spawn());
+        let _ = lang;
+        return Ok(true);
+    }
+}
+
+/// Detects locally installed offline AI tools (`whisper-cli`, `whisper-server`, `ollama`, OS TTS).
+pub fn detect_local_ai() -> Value {
+    let has = |bin: &str| {
+        std::process::Command::new(bin)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+    };
+    let has_whisper = has("whisper-cli") || has("whisper-server") || has("whisper");
+    let has_ollama = has("ollama");
+    let has_tts = cfg!(target_os = "macos") || cfg!(target_os = "windows") || has("espeak-ng");
+    json!({
+        "has_whisper": has_whisper,
+        "has_ollama": has_ollama,
+        "has_tts": has_tts,
+        "whisper_install": if cfg!(target_os = "macos") { "brew install whisper-cpp" } else { "https://github.com/ggml-org/whisper.cpp/releases" },
+        "ollama_install": if cfg!(target_os = "macos") { "brew install ollama && ollama pull qwen2.5:7b" } else { "https://ollama.com/download" }
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleHealth {
+    pub name: String,
+    pub ok: bool,
+    pub ms: u64,
+    pub why: String,
+    pub disabled: bool,
+}
+
+/// Patrols all enabled third-party rules by probing them with a standard query; optionally disables dead rules.
+pub async fn patrol_rules(core: &Core, disable_dead: bool) -> Vec<RuleHealth> {
+    let rules = core.providers.mytv().rules().list();
+    let mut out = Vec::new();
+    for r in rules.into_iter().take(20) {
+        if r.off {
+            continue;
+        }
+        let t0 = Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(8),
+            core.providers.mytv().rules().check(&r.name, "海贼王"),
+        )
+        .await;
+        let ms = t0.elapsed().as_millis() as u64;
+        let (ok, why) = match res {
+            Ok(Ok(chk)) => {
+                let good = chk.titles > 0 || !chk.plays.is_empty();
+                (good, if good { format!("正常（{} 条）", chk.titles) } else { chk.why })
+            }
+            Ok(Err(e)) => (false, e.to_string()),
+            Err(_) => (false, "探测超时 (>8s)".into()),
+        };
+        let mut disabled = false;
+        if !ok && disable_dead {
+            let _ = core.providers.mytv().rules().set_off(&r.name, true);
+            disabled = true;
+        }
+        out.push(RuleHealth {
+            name: r.name,
+            ok,
+            ms,
+            why,
+            disabled,
+        });
+    }
+    out
+}
+
+/// Generates a personal Viewing & Foreign-Language Learning Growth Report with a 28-day activity heatmap.
+pub fn growth_report(core: &Core) -> Value {
+    let hist = core.auth.list_history(None, 500);
+    let favs = core.auth.list_favorites(None);
+    let total_watch_secs: u64 = hist.iter().map(|h| h.position_ms / 1000).sum();
+
+    let mut plat_counts: HashMap<String, usize> = HashMap::new();
+    for h in &hist {
+        *plat_counts.entry(format!("{:?}", h.platform)).or_insert(0) += 1;
+    }
+    let mut top_platforms: Vec<(String, usize)> = plat_counts.into_iter().collect();
+    top_platforms.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let cards_raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
+    let cards: Vec<Value> = serde_json::from_str(&cards_raw).unwrap_or_default();
+    let mastered = cards
+        .iter()
+        .filter(|c| c.get("intervalDays").and_then(Value::as_u64).unwrap_or(0) >= 7)
+        .count();
+    let log_raw = core.auth.get_setting("study_log_v1").unwrap_or_else(|| "{}".to_string());
+    let log: Value = serde_json::from_str(&log_raw).unwrap_or_else(|_| json!({}));
+
+    // Build 28-day activity heatmap (watch history + study cards created)
+    let now_day = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400);
+    let mut day_counts = [0u32; 28];
+    for h in &hist {
+        let d = h.updated_at_secs / 86_400;
+        if now_day >= d && now_day - d < 28 {
+            day_counts[(27 - (now_day - d)) as usize] += 1;
+        }
+    }
+    for c in &cards {
+        let created_ms = c.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+        let d = created_ms / 86_400_000;
+        if now_day >= d && now_day - d < 28 {
+            day_counts[(27 - (now_day - d)) as usize] += 2;
+        }
+    }
+
+    json!({
+        "watch_hours": ((total_watch_secs as f64 / 3600.0) * 10.0).round() / 10.0,
+        "history_count": hist.len(),
+        "favorites_count": favs.len(),
+        "total_cards": cards.len(),
+        "mastered_cards": mastered,
+        "streak": log.get("streak").and_then(Value::as_u64).unwrap_or(0),
+        "today_count": log.get("todayCount").and_then(Value::as_u64).unwrap_or(0),
+        "top_platforms": top_platforms.into_iter().take(5).map(|(k, v)| json!({"name": k, "count": v})).collect::<Vec<_>>(),
+        "heatmap_28d": day_counts.to_vec()
+    })
+}
+
+/// Exports a structured Markdown note with YAML frontmatter into an Obsidian Vault directory.
+pub fn export_obsidian_note(vault_dir: &str, title: &str, markdown: &str) -> FluxResult<String> {
+    let vault = vault_dir.trim();
+    if vault.is_empty() {
+        return Err(FluxError::InvalidArgument("请先填写或选择 Obsidian Vault 目录路径".into()));
+    }
+    let dir = PathBuf::from(vault).join("FluxPlay");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| FluxError::Network(format!("创建 Obsidian 目录失败：{e}")))?;
+    let safe: String = title
+        .chars()
+        .map(|c| if "/\\:*?\"<>|\r\n".contains(c) { '_' } else { c })
+        .take(64)
+        .collect();
+    let fname = if safe.trim().is_empty() { "FluxPlay_Note" } else { safe.trim() };
+    let path = dir.join(format!("{fname}.md"));
+    let now_secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let content = format!(
+        "---\ntitle: \"{}\"\nsource: FluxPlay\ncreated_ts: {}\ntags: [fluxplay, study]\n---\n\n{}",
+        title.replace('"', "'"),
+        now_secs,
+        markdown
+    );
+    std::fs::write(&path, content)
+        .map_err(|e| FluxError::Network(format!("写入 Obsidian 笔记失败：{e}")))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

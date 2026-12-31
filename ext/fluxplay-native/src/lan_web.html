@@ -235,6 +235,9 @@
       display: block;
       object-fit: contain;
     }
+    .video-wrap video.anime4k {
+      filter: url(#anime4kFilter) contrast(1.06) saturate(1.08);
+    }
     .danmaku-layer {
       position: absolute;
       inset: 0;
@@ -491,6 +494,11 @@
     <div class="memo-item"><strong>4. 下周迭代评审材料</strong><br/><span style="color:#64748b;">整理用户反馈 TOP 5 与技术债清理优先级。</span></div>
   </div>
 
+  <svg width="0" height="0" style="position:absolute;" aria-hidden="true">
+    <filter id="anime4kFilter">
+      <feConvolveMatrix order="3" kernelMatrix="0 -0.45 0 -0.45 2.8 -0.45 0 -0.45 0" preserveAlpha="true" />
+    </filter>
+  </svg>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
@@ -520,6 +528,8 @@
     let activePartyRoom = "", partyRole = "guest", partyLastMsgId = 0;
     let skipSegs = [], subCues = [], subShiftSec = 0, sleepEndOfEp = false;
     let rpHistory = [];
+    let anime4kOn = false, voiceBoostOn = false, silenceSkipOn = false;
+    let audioCtx = null, audioNode = null, analyser = null, silenceTimer = null;
 
     // Safari light-dismiss fallback for <dialog closedby="any">
     if (!("closedBy" in HTMLDialogElement.prototype)) {
@@ -597,6 +607,7 @@
       if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; }
       if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
       if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+      if (silenceTimer) { clearInterval(silenceTimer); silenceTimer = null; }
       dmList = [];
       skipSegs = [];
       subCues = [];
@@ -802,6 +813,9 @@
               <option value="ep">播完本集</option>
             </select>
             <button type="button" class="pill ${dmEnabled ? "active" : ""}" id="dmBtn" onclick="toggleDm()">弹幕</button>
+            <button type="button" class="pill ${anime4kOn ? "active" : ""}" id="a4kBtn" onclick="toggleAnime4k()">✨ 超分锐化</button>
+            <button type="button" class="pill ${voiceBoostOn ? "active" : ""}" id="vbBtn" onclick="toggleVoiceBoost()">🎙️ 人声增强</button>
+            <button type="button" class="pill ${silenceSkipOn ? "active" : ""}" id="silBtn" onclick="toggleSilenceSkip()">⚡ 跳静音</button>
             <button type="button" class="pill" onclick="openSubSearch()">搜挂字幕</button>
             <button type="button" class="pill" onclick="exportMobileGif()">导 5s GIF</button>
             <button type="button" class="pill" onclick="runMobileSummary()">AI 总结</button>
@@ -1001,6 +1015,82 @@
       if (vid) vid.playbackRate = Number(val) || 1;
     }
 
+    function toggleAnime4k() {
+      anime4kOn = !anime4kOn;
+      const vid = document.getElementById("vid");
+      if (vid) vid.classList.toggle("anime4k", anime4kOn);
+      const btn = document.getElementById("a4kBtn");
+      if (btn) btn.classList.toggle("active", anime4kOn);
+      toast(anime4kOn ? "已开启 GPU 超分锐化 (Anime4K)" : "已关闭超分锐化");
+    }
+
+    function ensureAudioGraph() {
+      const vid = document.getElementById("vid");
+      if (!vid || audioCtx) return;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        audioCtx = new AC();
+        const src = audioCtx.createMediaElementSource(vid);
+        audioNode = audioCtx.createBiquadFilter();
+        audioNode.type = "peaking";
+        audioNode.frequency.value = 2600;
+        audioNode.Q.value = 1.2;
+        audioNode.gain.value = 0;
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(audioNode);
+        audioNode.connect(analyser);
+        analyser.connect(audioCtx.destination);
+      } catch (_) {}
+    }
+
+    function toggleVoiceBoost() {
+      ensureAudioGraph();
+      voiceBoostOn = !voiceBoostOn;
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      if (audioNode) audioNode.gain.value = voiceBoostOn ? 8 : 0;
+      const btn = document.getElementById("vbBtn");
+      if (btn) btn.classList.toggle("active", voiceBoostOn);
+      toast(voiceBoostOn ? "已开启人声清晰增强 (+8dB @ 2.6kHz)" : "已关闭人声增强");
+    }
+
+    function toggleSilenceSkip() {
+      ensureAudioGraph();
+      silenceSkipOn = !silenceSkipOn;
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      const btn = document.getElementById("silBtn");
+      if (btn) btn.classList.toggle("active", silenceSkipOn);
+      if (silenceTimer) { clearInterval(silenceTimer); silenceTimer = null; }
+      if (silenceSkipOn && analyser) {
+        const buf = new Uint8Array(analyser.fftSize);
+        let quietTicks = 0;
+        const baseRate = () => Number(document.getElementById("speedSel")?.value || 1);
+        silenceTimer = setInterval(() => {
+          const vid = document.getElementById("vid");
+          if (!vid || vid.paused || !analyser) return;
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const v = (buf[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / buf.length);
+          if (rms < 0.014) {
+            quietTicks++;
+            if (quietTicks >= 4 && vid.playbackRate < 2.4) vid.playbackRate = 2.5;
+          } else {
+            quietTicks = 0;
+            if (vid.playbackRate > 2.3) vid.playbackRate = baseRate();
+          }
+        }, 180);
+      } else {
+        const vid = document.getElementById("vid");
+        if (vid) vid.playbackRate = Number(document.getElementById("speedSel")?.value || 1);
+      }
+      toast(silenceSkipOn ? "已开启播客/课程智能跳过静音" : "已关闭跳过静音");
+    }
+
     function skipOp() {
       const vid = document.getElementById("vid");
       if (vid && !isNaN(vid.currentTime)) vid.currentTime += 85;
@@ -1017,6 +1107,7 @@
 
     function setSleepTimer(val) {
       if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+      if (silenceTimer) { clearInterval(silenceTimer); silenceTimer = null; }
       sleepEndOfEp = false;
       if (val === "ep") {
         sleepEndOfEp = true;
@@ -1333,6 +1424,7 @@
           <button type="button" class="pill ${studySub === "shadow" ? "active" : ""}" onclick="pickStudy('shadow')">跟读录音</button>
           <button type="button" class="pill ${studySub === "ai" ? "active" : ""}" onclick="pickStudy('ai')">AI 查词精讲</button>
           <button type="button" class="pill ${studySub === "roleplay" ? "active" : ""}" onclick="pickStudy('roleplay')">AI 口语陪练</button>
+          <button type="button" class="pill ${studySub === "report" ? "active" : ""}" onclick="pickStudy('report')">成长热力图</button>
           <button type="button" class="pill ${studySub === "vocab" ? "active" : ""}" onclick="pickStudy('vocab')">生词本</button>
         </div>
         <div id="studyBody" class="panel"><p class="muted">加载学习数据...</p></div>`;
@@ -1350,6 +1442,7 @@
         else if (studySub === "shadow") renderStudyShadow();
         else if (studySub === "ai") renderStudyAi();
         else if (studySub === "roleplay") renderStudyRoleplay();
+        else if (studySub === "report") renderStudyReport();
         else renderStudyVocab("");
       } catch (e) {
         document.getElementById("studyBody").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
@@ -1610,6 +1703,35 @@
         renderStudyRoleplay();
       } catch (e) {
         toast("回复失败：" + e.message);
+      }
+    }
+
+    async function renderStudyReport() {
+      const box = document.getElementById("studyBody");
+      box.innerHTML = `<p class="muted">正在生成观影与学习成长报告...</p>`;
+      try {
+        const r = await api("/api/growth_report");
+        const heat = Array.isArray(r.heatmap_28d) ? r.heatmap_28d : [];
+        const maxH = Math.max(1, ...heat);
+        box.innerHTML = `
+          <div class="col">
+            <strong>📊 观影与外语成长报告</strong>
+            <div class="stat-grid" style="margin-bottom:4px;">
+              <div class="stat-box"><div class="stat-num">${r.watch_hours}h</div><div class="stat-lbl">累计观影</div></div>
+              <div class="stat-box"><div class="stat-num">${r.mastered_cards}</div><div class="stat-lbl">已掌握词</div></div>
+              <div class="stat-box"><div class="stat-num">${r.favorites_count}</div><div class="stat-lbl">收藏作品</div></div>
+              <div class="stat-box"><div class="stat-num">${r.history_count}</div><div class="stat-lbl">观看记录</div></div>
+            </div>
+            <p class="muted">近 28 天活跃热力图：</p>
+            <div style="display:grid;grid-template-columns:repeat(14,1fr);gap:5px;">
+              ${heat.map(c => {
+                const a = c === 0 ? 0.1 : Math.min(1, 0.25 + (c / maxH) * 0.75);
+                return `<div title="活跃度 ${c}" style="aspect-ratio:1;border-radius:5px;background:rgba(56,189,248,${a.toFixed(2)});"></div>`;
+              }).join("")}
+            </div>
+          </div>`;
+      } catch (e) {
+        box.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
     }
 

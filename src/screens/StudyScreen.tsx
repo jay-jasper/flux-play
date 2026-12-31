@@ -1,14 +1,14 @@
 import { Image, List, Scroll, Text, View, signal, untracked, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
-import { message } from "../bridge/engine";
+import { api, message, type GrowthReport } from "../bridge/engine";
 import { roleplayDialogue } from "../stores/ai";
-import { say } from "../stores/app";
+import { save, saved, say } from "../stores/app";
 import { openVideo } from "../stores/player";
 import * as study from "../stores/study";
 import { glass } from "../ui/glass";
 import { BOTTOM, FIELD, Header, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
 
-type Mode = "review" | "deck" | "roleplay";
+type Mode = "review" | "deck" | "roleplay" | "report";
 
 interface ChatTurn {
   role: "user" | "assistant";
@@ -25,6 +25,40 @@ export function StudyScreen() {
   const rpMsgs = signal<ChatTurn[]>([]);
   const rpInput = signal("");
   const rpBusy = signal(false);
+  const report = signal<GrowthReport | null>(null);
+  const vaultDir = signal(saved("obsidian_vault_dir") || "");
+  const localAi = signal(api.detectLocalAi());
+
+  function refreshReport() {
+    try {
+      report.set(api.growthReport());
+    } catch {
+      report.set(null);
+    }
+  }
+
+  function exportReportToObsidian() {
+    const r = untracked(report) ?? api.growthReport();
+    const v = untracked(vaultDir).trim();
+    if (!v) return say("请先填写 Obsidian Vault 目录路径");
+    save("obsidian_vault_dir", v);
+    const md = [
+      "# FluxPlay 观影与外语学习成长报告",
+      "",
+      `- 累计观影时长：**${r.watch_hours} 小时**（共 ${r.history_count} 条记录，收藏 ${r.favorites_count} 部）`,
+      `- 连续学习打卡：**${r.streak} 天**（今日复习 ${r.today_count} 词）`,
+      `- 生词掌握进度：**${r.mastered_cards} / ${r.total_cards}** 张已稳固掌握`,
+      "",
+      "## 常看平台分布",
+      ...r.top_platforms.map((p) => `- ${p.name}：${p.count} 次`),
+    ].join("\n");
+    try {
+      const p = api.exportObsidianNote(v, "观影与学习成长报告", md);
+      say(`已导出到 Obsidian：${p}`);
+    } catch (e) {
+      say(message(e));
+    }
+  }
 
   const rpWords = () => study.cards().slice(0, 5).map((c) => c.word);
 
@@ -126,13 +160,15 @@ export function StudyScreen() {
           <Tabs
             items={[
               { value: "review", title: due().length > 0 ? `开始复习 (${due().length})` : "开始复习" },
-              { value: "roleplay", title: "AI 口语情景陪练" },
+              { value: "roleplay", title: "AI 口语陪练" },
+              { value: "report", title: "成长报告" },
               { value: "deck", title: `全部生词 (${study.cards().length})` },
             ]}
             value={mode()}
             onChange={(v) => {
               mode.set(v as Mode);
               flipped.set(false);
+              if (v === "report") refreshReport();
             }}
           />
           <View class="flex-row" style={{ gap: 8 }}>
@@ -166,7 +202,10 @@ export function StudyScreen() {
                   {card.screenshotPath ? (
                     <Image src={`file://${card.screenshotPath}`} style={{ width: "100%", height: 260, borderRadius: 16, objectFit: "cover" }} />
                   ) : null}
-                  <Text class="text-[26px] font-bold text-foreground">{card.word}</Text>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[26px] font-bold text-foreground">{card.word}</Text>
+                    <TextButton label="🔊 离线朗读" onPress={() => api.nativeTtsSpeak(card.sentence || card.word)} />
+                  </View>
                   <Text class="text-[16px] text-foreground" style={{ lineHeight: 24 }}>{card.sentence}</Text>
                   {flipped() ? (
                     <View class="border-t border-border" style={{ paddingTop: 14, gap: 8 }}>
@@ -181,7 +220,65 @@ export function StudyScreen() {
                         <TextButton label="简单" onPress={() => (study.reviewCard(card.id, 5), flipped.set(false))} />
                       </View>
                     </View>
-                  ) : (
+                  ) : mode() === "report" ? (
+            (() => {
+              const r = report() ?? api.growthReport();
+              const maxHeat = Math.max(1, ...r.heatmap_28d);
+              return (
+                <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 16 }}>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[16px] font-semibold text-foreground">观影与外语成长报告</Text>
+                    <TextButton label="刷新统计" onPress={refreshReport} />
+                  </View>
+                  <View class="flex-row" style={{ gap: 10 }}>
+                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+                      <Text class="text-[11px] text-muted-foreground">累计观影</Text>
+                      <Text class="text-[20px] font-bold text-primary tabular-nums">{`${r.watch_hours}h`}</Text>
+                    </View>
+                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+                      <Text class="text-[11px] text-muted-foreground">已稳固掌握</Text>
+                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.mastered_cards} / ${r.total_cards}`}</Text>
+                    </View>
+                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+                      <Text class="text-[11px] text-muted-foreground">收藏 / 历史</Text>
+                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.favorites_count} / ${r.history_count}`}</Text>
+                    </View>
+                  </View>
+                  <View style={{ gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">近 28 天观影与学习热力图</Text>
+                    <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {r.heatmap_28d.map((cnt) => {
+                        const alpha = cnt === 0 ? 0.1 : Math.min(1, 0.25 + (cnt / maxHeat) * 0.75);
+                        return (
+                          <View
+                            style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: 6,
+                              backgroundColor: `rgba(56, 189, 248, ${alpha.toFixed(2)})`,
+                            }}
+                          />
+                        );
+                      })}
+                    </View>
+                  </View>
+                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">离线零费用 AI 环境状态</Text>
+                    <Text class="text-[12px] text-muted-foreground">
+                      {`原生离线朗读(TTS)：${localAi().has_tts ? "✓ 已就绪" : "未检测到"}  ·  本地 Ollama：${localAi().has_ollama ? "✓ 已安装" : localAi().ollama_install}  ·  本地 Whisper：${localAi().has_whisper ? "✓ 已安装" : localAi().whisper_install}`}
+                    </Text>
+                  </View>
+                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">一键导出到 Obsidian 知识库</Text>
+                    <View class="flex-row items-center" style={{ gap: 8 }}>
+                      <Input class={FIELD} accessibilityLabel="Obsidian Vault 目录" placeholder="填写本地 Obsidian Vault 文件夹路径" value={vaultDir()} onChange={(e) => vaultDir.set(e.value)} />
+                      <TextButton kind="primary" label="导出报告" onPress={exportReportToObsidian} />
+                    </View>
+                  </View>
+                </View>
+              );
+            })()
+          ) : (
                     <View class="flex-row" style={{ marginTop: 8 }}>
                       <TextButton kind="primary" label="显示答案" onPress={() => flipped.set(true)} />
                     </View>
@@ -225,6 +322,64 @@ export function StudyScreen() {
                 <TextButton kind="primary" label="发送" disabled={rpBusy()} onPress={() => void sendRoleplay()} />
               </View>
             </View>
+          ) : mode() === "report" ? (
+            (() => {
+              const r = report() ?? api.growthReport();
+              const maxHeat = Math.max(1, ...r.heatmap_28d);
+              return (
+                <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 16 }}>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[16px] font-semibold text-foreground">观影与外语成长报告</Text>
+                    <TextButton label="刷新统计" onPress={refreshReport} />
+                  </View>
+                  <View class="flex-row" style={{ gap: 10 }}>
+                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+                      <Text class="text-[11px] text-muted-foreground">累计观影</Text>
+                      <Text class="text-[20px] font-bold text-primary tabular-nums">{`${r.watch_hours}h`}</Text>
+                    </View>
+                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+                      <Text class="text-[11px] text-muted-foreground">已稳固掌握</Text>
+                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.mastered_cards} / ${r.total_cards}`}</Text>
+                    </View>
+                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+                      <Text class="text-[11px] text-muted-foreground">收藏 / 历史</Text>
+                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.favorites_count} / ${r.history_count}`}</Text>
+                    </View>
+                  </View>
+                  <View style={{ gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">近 28 天观影与学习热力图</Text>
+                    <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {r.heatmap_28d.map((cnt) => {
+                        const alpha = cnt === 0 ? 0.1 : Math.min(1, 0.25 + (cnt / maxHeat) * 0.75);
+                        return (
+                          <View
+                            style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: 6,
+                              backgroundColor: `rgba(56, 189, 248, ${alpha.toFixed(2)})`,
+                            }}
+                          />
+                        );
+                      })}
+                    </View>
+                  </View>
+                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">离线零费用 AI 环境状态</Text>
+                    <Text class="text-[12px] text-muted-foreground">
+                      {`原生离线朗读(TTS)：${localAi().has_tts ? "✓ 已就绪" : "未检测到"}  ·  本地 Ollama：${localAi().has_ollama ? "✓ 已安装" : localAi().ollama_install}  ·  本地 Whisper：${localAi().has_whisper ? "✓ 已安装" : localAi().whisper_install}`}
+                    </Text>
+                  </View>
+                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">一键导出到 Obsidian 知识库</Text>
+                    <View class="flex-row items-center" style={{ gap: 8 }}>
+                      <Input class={FIELD} accessibilityLabel="Obsidian Vault 目录" placeholder="填写本地 Obsidian Vault 文件夹路径" value={vaultDir()} onChange={(e) => vaultDir.set(e.value)} />
+                      <TextButton kind="primary" label="导出报告" onPress={exportReportToObsidian} />
+                    </View>
+                  </View>
+                </View>
+              );
+            })()
           ) : (
             <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 12 }}>
               <Input class={FIELD} accessibilityLabel="搜索生词" placeholder="按词汇、台词、释义或番剧名筛选…" value={filter()} onChange={(e) => filter.set(e.value)} />

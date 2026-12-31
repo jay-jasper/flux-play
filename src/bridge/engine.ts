@@ -294,6 +294,40 @@ export interface RemoteCommand {
   action: string;
   value?: number;
 }
+export interface TunnelStatus {
+  running: boolean;
+  provider: string;
+  url: string;
+  qr_svg: string;
+  has_cloudflared: boolean;
+  has_tailscale: boolean;
+  note: string;
+}
+export interface LocalAiInfo {
+  has_whisper: boolean;
+  has_ollama: boolean;
+  has_tts: boolean;
+  whisper_install: string;
+  ollama_install: string;
+}
+export interface RuleHealth {
+  name: string;
+  ok: boolean;
+  ms: number;
+  why: string;
+  disabled: boolean;
+}
+export interface GrowthReport {
+  watch_hours: number;
+  history_count: number;
+  favorites_count: number;
+  total_cards: number;
+  mastered_cards: number;
+  streak: number;
+  today_count: number;
+  top_platforms: { name: string; count: number }[];
+  heatmap_28d: number[];
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -511,4 +545,13 @@ export const api = {
   remoteUpdateNowPlaying: (state: Record<string, unknown>) =>
     open<boolean>(native().remoteUpdateNowPlaying(JSON.stringify(state))),
   remotePollPlayerCommands: () => open<RemoteCommand[]>(native().remotePollPlayerCommands()),
+  tunnelStatus: () => open<TunnelStatus>(native().tunnelStatus()),
+  tunnelStart: (provider: "cloudflared" | "tailscale") => wait<TunnelStatus>(native().tunnelStart(provider)),
+  tunnelStop: () => open<TunnelStatus>(native().tunnelStop()),
+  nativeTtsSpeak: (text: string, lang = "") => open<boolean>(native().nativeTtsSpeak(text, lang)),
+  detectLocalAi: () => open<LocalAiInfo>(native().detectLocalAi()),
+  patrolRules: (disableDead: boolean) => wait<RuleHealth[]>(native().patrolRules(disableDead)),
+  growthReport: () => open<GrowthReport>(native().growthReport()),
+  exportObsidianNote: (vaultDir: string, title: string, markdown: string) =>
+    open<string>(native().exportObsidianNote(vaultDir, title, markdown)),
 };

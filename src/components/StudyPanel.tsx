@@ -2,7 +2,7 @@ import { Image, List, Scroll, Text, View, effect, signal, untracked } from "nsh"
 import { Button, Input } from "nsh/base";
 import { api, message, type Cue } from "../bridge/engine";
 import { askLineQuestion, evaluateShadowing, explainSubtitle, summarizeVideoSubtitles, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation, type VideoSummary } from "../stores/ai";
-import { say } from "../stores/app";
+import { save, saved, say } from "../stores/app";
 import * as player from "../stores/player";
 import * as study from "../stores/study";
 import { ShadowRecorder } from "./ShadowRecorder";
@@ -27,6 +27,34 @@ export function StudyPanel() {
   const dictChecked = signal<{ ok: boolean; score: number; expected: string; coach?: string } | null>(null);
   const vidSummary = signal<VideoSummary | null>(null);
   const sumBusy = signal(false);
+  const obsidianVault = signal(saved("obsidian_vault_dir") || "");
+
+  function exportSummaryToObsidian() {
+    const s = untracked(vidSummary);
+    const v = untracked(obsidianVault).trim();
+    if (!s) return;
+    if (!v) return say("请先在下方填写 Obsidian Vault 目录路径");
+    save("obsidian_vault_dir", v);
+    const title = untracked(player.item)?.title || "视频笔记";
+    const md = [
+      `# ${title}`,
+      "",
+      "## 核心摘要",
+      s.summary,
+      "",
+      "## 关键要点",
+      ...s.keypoints.map((k) => `- ${k}`),
+      "",
+      "## 章节时间轴",
+      ...s.chapters.map((c) => `- **${clock(c.time_sec)}** ${c.title}：${c.desc}`),
+    ].join("\n");
+    try {
+      const path = api.exportObsidianNote(v, title, md);
+      say(`已写入 Obsidian：${path}`);
+    } catch (e) {
+      say(message(e));
+    }
+  }
 
   async function generateSummary() {
     const all = untracked(player.cues);
@@ -221,8 +249,18 @@ export function StudyPanel() {
             {vidSummary() ? (
               <View style={{ gap: 10 }}>
                 <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 6 }}>
-                  <Text class="text-[13px] font-semibold text-foreground">核心摘要</Text>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[13px] font-semibold text-foreground">核心摘要</Text>
+                    <TextButton label="🔊 朗读" onPress={() => api.nativeTtsSpeak(vidSummary()!.summary, "zh")} />
+                  </View>
                   <Text class="text-[13px] text-foreground" style={{ lineHeight: 20, userSelect: "text" }}>{vidSummary()!.summary}</Text>
+                </View>
+                <View class="bg-muted rounded-2xl" style={{ padding: 12, gap: 8 }}>
+                  <Text class="text-[12px] font-semibold text-foreground">沉淀到 Obsidian 知识库</Text>
+                  <View class="flex-row items-center" style={{ gap: 6 }}>
+                    <Input class={FIELD} accessibilityLabel="Obsidian Vault 路径" placeholder="填写本地 Obsidian Vault 路径" value={obsidianVault()} onChange={(e) => obsidianVault.set(e.value)} />
+                    <TextButton kind="primary" label="写入笔记" onPress={exportSummaryToObsidian} />
+                  </View>
                 </View>
                 {vidSummary()!.keypoints.length > 0 ? (
                   <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 6 }}>

@@ -289,6 +289,7 @@ export function PictureTuning() {
           <Slide title="亮度" of={tools.brightness} min={0.5} max={1.6} step={0.05} shown={percent} onChange={(v) => tools.brightness.set(v)} />
           <Slide title="放大" of={tools.zoom} min={1} max={3} step={0.05} shown={percent} onChange={(v) => tools.zoom.set(v)} />
           <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+            <Chip title="Anime4K 超分锐化" on={tools.anime4k()} onPress={() => { tools.anime4k.update((v) => !v); player.flash(tools.anime4k() ? "已开启 Anime4K 超分锐化" : "已关闭超分锐化", 1200); }} />
             <Chip title="左右翻转" on={tools.mirrored()} onPress={() => tools.mirrored.update((m) => !m)} />
             <TextButton icon="refresh" label="旋转" onPress={() => tools.turns.update((t) => (t + 1) % 4)} />
             <TextButton label="还原画面" disabled={!tools.pictureChanged()} onPress={tools.resetPicture} />
@@ -303,8 +304,12 @@ function PlayTuning() {
   const looping = () => tools.loopFrom() !== null;
   return (
     <View style={{ gap: 20 }}>
-      <Part title="倍速">
+      <Part title="倍速与听感增强">
         <Tabs items={RATES} value={String(player.rate())} onChange={(v) => player.setRate(Number(v))} />
+        <View class="flex-row flex-wrap" style={{ gap: 8, marginTop: 8 }}>
+          <Chip title="人声增强" on={tools.voiceBoost()} onPress={() => { tools.voiceBoost.update((v) => !v); player.flash(tools.voiceBoost() ? "已开启人声清晰增强" : "已关闭人声增强", 1200); }} />
+          <Chip title="播客智能跳静音" on={tools.silenceSkip()} onPress={() => { tools.silenceSkip.update((v) => !v); player.flash(tools.silenceSkip() ? "已开启智能跳过空白静音" : "已关闭跳过静音", 1200); }} />
+        </View>
       </Part>
       <SkipTuning />
       <Part title="反复看一段">
