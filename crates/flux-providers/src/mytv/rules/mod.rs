@@ -5,6 +5,7 @@ mod address;
 mod custom;
 mod maccms;
 mod read;
+mod rss;
 mod xpath;
 
 use std::collections::HashMap;
@@ -54,6 +55,8 @@ pub enum Format {
     MacCms,
     /// FluxPlay universal lightweight JSON custom rule.
     Custom,
+    /// RSS 2.0 / Atom / Torznab anime magnet & torrent feed.
+    Rss,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +165,7 @@ impl Rule {
             Format::Stremio => self.get("/base"),
             Format::MacCms => self.get("/api"),
             Format::Custom => custom::site_url(self),
+            Format::Rss => self.get("/url"),
         };
         // `{keyword}` may stand anywhere in it.
         url::Url::parse(&url).map(|u| format!("{}/", u.origin().ascii_serialization())).unwrap_or_default()
@@ -409,6 +413,9 @@ impl Rules {
             if let Some(rule) = maccms::probe(self, address).await {
                 return Ok((vec![rule], 0));
             }
+            if let Some(rule) = rss::probe(self, address).await {
+                return Ok((vec![rule], 0));
+            }
             return Err(problem.unwrap_or_else(|| nothing("这个地址里不是片源规则")));
         };
         // Kazumi's repositories list their rules by name, each in a file of its own.
@@ -429,6 +436,9 @@ impl Rules {
         let found: Vec<Rule> = each.into_iter().flat_map(|e| e.0).collect();
         if found.is_empty() {
             if let Some(rule) = maccms::probe(self, address).await {
+                return Ok((vec![rule], 0));
+            }
+            if let Some(rule) = rss::probe(self, address).await {
                 return Ok((vec![rule], 0));
             }
         }
@@ -581,6 +591,7 @@ impl Rules {
             Format::Stremio => self.stremio_titles(rule, words).await?,
             Format::MacCms => maccms::search(self, rule, words).await?,
             Format::Custom => custom::search(self, rule, words).await?,
+            Format::Rss => rss::search(self, rule, words).await?,
         };
         let mut seen = std::collections::HashSet::new();
         Ok(found
@@ -639,6 +650,7 @@ impl Rules {
             Format::Stremio => vec![self.stremio_line(&rule, &at).await?],
             Format::MacCms => maccms::episodes(self, &rule, &at).await?,
             Format::Custom => custom::episodes(self, &rule, &at).await?,
+            Format::Rss => rss::episodes(self, &rule, &at).await?,
         };
         let all = merged(lines);
         if all.is_empty() && rule.format != Format::Stremio { Err(nothing("这个片源没有给出剧集")) } else { Ok(all) }
@@ -659,6 +671,9 @@ impl Rules {
         let mut page_of = None;
         let mut failed = None;
         for line in episode.lines().take(6) {
+            if rss::is_torrent_url(line) {
+                return Ok(torrent_source(line.trim().to_string()));
+            }
             let found = match line.strip_prefix(PLAY) {
                 Some(told) => self.animeko_json_stream(&rule, &at, told).await.map(|(url, headers)| vec![(url, headers)]),
                 None => match line.strip_prefix(custom::CUSTOM_PLAY) {
@@ -843,6 +858,7 @@ impl Rules {
         };
         let all = list(&json, "/streams");
         let mut page = None;
+        let mut torrent = None;
         let mut broken = false;
         for s in all.iter().take(12) {
             let url = text(s, "/url");
@@ -860,6 +876,14 @@ impl Rules {
                 }).collect();
                 return Ok(source);
             }
+            let hash = text(s, "/infoHash");
+            if !hash.is_empty() && torrent.is_none() {
+                let trackers: Vec<String> = list(s, "/sources")
+                    .iter()
+                    .filter_map(|v| v.as_str().and_then(|s| s.strip_prefix("tracker:")).map(str::to_string))
+                    .collect();
+                torrent = Some(rss::magnet_from_hash(&hash, &text(s, "/title"), &trackers));
+            }
             // Both are pages that play it themselves.
             let other = match text(s, "/ytId") {
                 id if id.is_empty() => text(s, "/externalUrl"),
@@ -869,8 +893,11 @@ impl Rules {
                 page.get_or_insert(other);
             }
         }
+        if let Some(magnet) = torrent {
+            return Ok(torrent_source(magnet));
+        }
         page.map(|url| PlayableSource::page(url, RoutePolicy::Direct)).ok_or_else(|| {
-            nothing(if all.is_empty() { "这个片源没有这一话" } else if broken { "它给出的地址放不了" } else { "这个片源只有 BT，放不了" })
+            nothing(if all.is_empty() { "这个片源没有这一话" } else if broken { "它给出的地址放不了" } else { "这个片源没有可用的播放地址" })
         })
     }
 
@@ -898,6 +925,13 @@ pub(super) fn stream(url: String, headers: HashMap<String, String>) -> PlayableS
     PlayableSource {
         mime_type: if list { "application/vnd.apple.mpegurl" } else { "video/mp4" }.to_string(),
         headers,
+        ..PlayableSource::page(url, RoutePolicy::Direct)
+    }
+}
+
+pub(super) fn torrent_source(url: String) -> PlayableSource {
+    PlayableSource {
+        mime_type: "application/x-bittorrent".to_string(),
         ..PlayableSource::page(url, RoutePolicy::Direct)
     }
 }
@@ -1007,6 +1041,9 @@ fn rules_in(v: &Value, from: &str) -> (Vec<Rule>, usize) {
         return (own, skipped);
     }
     if let Some(found) = custom::from_value(v, from) {
+        return found;
+    }
+    if let Some(found) = rss::from_value(v, from) {
         return found;
     }
     if let Some(found) = maccms::from_value(v, from) {

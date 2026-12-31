@@ -493,3 +493,55 @@ async fn custom_rule_html_css_xpath_regex_and_json_api() {
     let bad = json!([{ "fluxplay": "rule", "name": "坏规则", "search": { "request": "/s" } }, html_rule]);
     assert_eq!(bring(&rules, &bad.to_string()).await, (1, 1));
 }
+
+fn rss_pages(path: &str, _got: &str) -> Option<String> {
+    let (route, _) = path.split_once('?').unwrap_or((path, ""));
+    Some(match route {
+        "/mikan/rss" => r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:nyaa="https://nyaa.si/xmlns/nyaa">
+  <channel>
+    <title>Mikan Project - 番剧订阅</title>
+    <item>
+      <title>[字幕组A] 葬送的芙莉莲 [01][720P][繁日]</title>
+      <enclosure url="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <title>[字幕组B] 葬送的芙莉莲 [01][1080P][简日][MP4]</title>
+      <nyaa:infoHash>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</nyaa:infoHash>
+    </item>
+    <item>
+      <title>[字幕组B] 葬送的芙莉莲 - 02 [1080P][CHS]</title>
+      <enclosure url="https://mikan.example/ep2.torrent" type="application/x-bittorrent" />
+    </item>
+  </channel>
+</rss>"#.into(),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn rss_magnet_probe_search_episodes_and_stremio_bt() {
+    let at = site(rss_pages).await;
+    let rules = rules();
+
+    // 1. Bare RSS URL auto-probe
+    let rss_url = format!("{at}/mikan/rss?searchstr={{keyword}}");
+    assert_eq!(bring(&rules, &rss_url).await, (1, 0));
+    assert_eq!(rules.list()[0].format, Format::Rss);
+    assert_eq!(rules.list()[0].name, "Mikan Project - 番剧订阅");
+
+    // 2. Search & episodes grouped by episode number, 1080P+CHS prioritized over 720P
+    let found = rules.search("芙莉莲").await;
+    assert_eq!(found.len(), 1);
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    assert_eq!(eps[0].index, 1);
+    assert!(eps[0].id.lines().next().unwrap().contains("btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    let src1 = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(src1.mime_type, "application/x-bittorrent");
+    assert!(src1.urls[0].starts_with("magnet:?xt=urn:btih:bbbb"));
+
+    let src2 = play(&rules, &found[0].id, &eps[1].id).await.unwrap();
+    assert_eq!(src2.mime_type, "application/x-bittorrent");
+    assert_eq!(src2.urls[0], "https://mikan.example/ep2.torrent");
+}
