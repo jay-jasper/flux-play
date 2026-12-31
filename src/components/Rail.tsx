@@ -49,8 +49,16 @@ const STRIP = 16;
 const below = () => (track() && railHides() ? 96 : EDGE);
 /** The most the rail can be high. */
 const room = () => windowSize().height - 82 - below();
-/** Lower in a low window, so every entry is there without scrolling. */
-const entryHeight = () => Math.max(30, Math.min(40, Math.floor((room() - 84) / GROUPS.flat().length)));
+const visibleGroups = () => GROUPS.map((g) => g.filter(isModuleVisible)).filter((g) => g.length > 0);
+const visibleCount = () => visibleGroups().reduce((n, g) => n + g.length, 0);
+/** Lower in a low window, so every entry fits cleanly without clipping the bottom icon. */
+const entryHeight = () => {
+  const count = Math.max(1, visibleCount());
+  const lines = Math.max(0, visibleGroups().length - 1);
+  const overhead = 16 + lines * 9 + count * 2;
+  return Math.max(24, Math.min(38, Math.floor((room() - overhead) / count)));
+};
+const iconSize = () => (entryHeight() < 30 ? 18 : 20);
 
 const hover = hoverIntent();
 let inside = false;
@@ -81,7 +89,7 @@ function Entry(p: { to: Screen }) {
       class={`items-center justify-center rounded-2xl transition-all duration-200 hover:bg-accent active:scale-95 focus-visible:ring-2 focus-visible:ring-ring`}
       style={{ height: entryHeight(), ...(screen() === p.to ? lit() : unlit) }}
     >
-      {LOGO_OF[p.to] ? <Logo platform={LOGO_OF[p.to]!} size={22} /> : <Icon name={ICON_OF[p.to]!} size={22} />}
+      {LOGO_OF[p.to] ? <Logo platform={LOGO_OF[p.to]!} size={iconSize()} /> : <Icon name={ICON_OF[p.to]!} size={iconSize()} />}
       {noteOf(p.to) ? (
         <View class="bg-primary" style={{ position: "absolute", top: 7, right: 7, width: 7, height: 7, borderRadius: 4 }} />
       ) : null}
@@ -89,7 +97,7 @@ function Entry(p: { to: Screen }) {
   );
 }
 
-const Line = () => <View class="bg-border" style={{ height: 1, marginVertical: 6, marginHorizontal: 8 }} />;
+const Line = () => <View class="bg-border" style={{ height: 1, marginVertical: 4, marginHorizontal: 8 }} />;
 
 /**
  * Floats over the content at one side: icons alone; the one under the pointer says its name beside it.
@@ -130,9 +138,7 @@ export function Rail() {
           }}
         >
           <Scroll contentStyle={{ padding: 6, gap: 2 }}>
-            {GROUPS.map((g) => g.filter(isModuleVisible))
-              .filter((g) => g.length > 0)
-              .flatMap((g, i) => [...(i > 0 ? [<Line />] : []), ...g.map((s) => <Entry to={s} />)])}
+            {visibleGroups().flatMap((g, i) => [...(i > 0 ? [<Line />] : []), ...g.map((s) => <Entry to={s} />)])}
           </Scroll>
         </View>
         {railHides() ? (
