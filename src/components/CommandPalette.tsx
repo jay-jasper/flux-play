@@ -31,7 +31,9 @@ export function CommandPalette() {
   const baseActions = (): ActionItem[] => [
     { id: "go-home", title: "前往首页", sub: "聚合推荐与搜索", run: () => go("home") },
     { id: "go-anime", title: "前往番剧放送表", sub: "Bangumi 每日新番与一键追番", run: () => go("anime") },
-    { id: "go-study", title: "打开 AI 外语学习中心", sub: `待复习 ${study.dueCards().length} 张 · 口语陪练 · 成长热力图`, run: () => go("study") },
+    { id: "go-study", title: "打开 AI 外语学习中心", sub: `待复习 ${study.dueCards().length} 张 · 口语陪练 · 猜番挑战 · 成就徽章`, run: () => go("study") },
+    { id: "go-wallpaper", title: "打开壁纸工坊 (WaifuX 风格)", sub: "4K/8K 二次元壁纸 · 色系筛选 · 一键设桌面 · 氛围时钟屏保", run: () => go("wallpaper") },
+    { id: "go-plaza", title: "打开娱乐广场", sub: "全球 30,000+ 电台 · 全网热榜 · AI 跑团 · 2048/扫雷 · 本地电子书", run: () => go("plaza") },
     { id: "go-sources", title: "打开片源管理 & 规则调试器", sub: "Rule Playground · 死源自动巡检", run: () => go("sources") },
     { id: "go-local", title: "打开本地视频海报墙", sub: "智能刮削海报 · MKV 边放边转", run: () => go("local") },
     { id: "go-fav", title: "打开收藏夹 & 自定义片单", sub: `${playlists().length} 个自定义片单`, run: () => go("favorites") },

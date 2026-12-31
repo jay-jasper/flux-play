@@ -21,6 +21,8 @@ export type Screen =
   | "youtube"
   | "anime"
   | "study"
+  | "wallpaper"
+  | "plaza"
   | "podcast"
   | "local";
 
@@ -42,6 +44,8 @@ export const SCREEN_TITLES: Record<Screen, string> = {
   youtube: "YouTube",
   anime: "追番",
   study: "AI 学习",
+  wallpaper: "壁纸工坊",
+  plaza: "娱乐广场",
   podcast: "播客",
   local: "本地视频",
 };

@@ -32,12 +32,14 @@ const ICON_OF: Partial<Record<Screen, IconName>> = {
   favorites: "heart",
   downloads: "download",
   study: "file",
+  wallpaper: "camera",
+  plaza: "globe",
   settings: "settings",
 };
 const GROUPS: Screen[][] = [
   ["home"],
   ["douyin", "bilibili", "youtube", "tiktok", "renren", "hongguo", "anime", "novel", "audio", "podcast"],
-  ["live", "local", "sources", "study"],
+  ["live", "local", "sources", "study", "wallpaper", "plaza"],
   ["history", "favorites", "downloads", "settings"],
 ];
 

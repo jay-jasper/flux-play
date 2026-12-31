@@ -336,6 +336,36 @@ export interface UpdateInfo {
   url: string;
   notes: string;
 }
+export interface WallpaperItem {
+  id: string;
+  url: string;
+  thumb: string;
+  resolution: string;
+  category: string;
+  views: number;
+  colors: string[];
+}
+export interface RadioStation {
+  id: string;
+  name: string;
+  url: string;
+  country: string;
+  tags: string;
+  favicon: string;
+  bitrate: number;
+}
+export interface HotTopic {
+  id: string;
+  title: string;
+  url: string;
+  source: string;
+  hot: string;
+  sub: string;
+}
+export interface LocalEbook {
+  title: string;
+  chapters: { id: string; title: string; paragraphs: string[] }[];
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -567,4 +597,12 @@ export const api = {
   stitchSubtitleStrip: (url: string, timestamps: number[], name: string) =>
     wait<string>(native().stitchSubtitleStrip(url, JSON.stringify(timestamps), name)),
   listComicImages: (dir: string) => open<string[]>(native().listComicImages(dir)),
+  searchWallpapers: (query: string, categories: string, sorting: string, color: string, page: number) =>
+    wait<WallpaperItem[]>(native().searchWallpapers(query, categories, sorting, color, page)),
+  setDesktopWallpaper: (urlOrPath: string, name: string) =>
+    wait<string>(native().setDesktopWallpaper(urlOrPath, name)),
+  searchRadioStations: (query: string, tag: string) =>
+    wait<RadioStation[]>(native().searchRadioStations(query, tag)),
+  fetchHotBoard: (source: string) => wait<HotTopic[]>(native().fetchHotBoard(source)),
+  parseLocalEbook: (path: string) => open<LocalEbook>(native().parseLocalEbook(path)),
 };

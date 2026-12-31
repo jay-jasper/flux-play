@@ -5,6 +5,7 @@
 
 mod dlna;
 mod lan_web;
+mod plaza;
 mod privacy;
 mod tools;
 mod tunnel;
@@ -1415,6 +1416,53 @@ impl FluxEngine {
     /// Scans a local folder for comic/manga images sorted naturally by filename.
     pub fn list_comic_images(&self, dir: String) -> String {
         answer(tools::list_comic_images(&dir))
+    }
+
+    // ---- Non-Video Entertainment Plaza (WaifuX Wallpapers, Global Radio, Hot Boards, Local Ebook) ----
+
+    /// Searches Wallhaven 4K/8K wallpapers by query, category, sorting, color, and page.
+    pub async fn search_wallpapers(
+        this: Instance<Self>,
+        query: String,
+        categories: String,
+        sorting: String,
+        color: String,
+        page: u32,
+    ) -> String {
+        Self::run(this, |core| async move {
+            plaza::search_wallpapers(&core.router, &query, &categories, &sorting, &color, page).await
+        })
+        .await
+    }
+
+    /// Downloads (if remote) and sets the OS desktop wallpaper across monitors.
+    pub async fn set_desktop_wallpaper(this: Instance<Self>, url_or_path: String, name: String) -> String {
+        Self::run(this, |core| async move {
+            let dir = core.downloads.download_dir();
+            plaza::set_desktop_wallpaper(&core.router, &dir, &url_or_path, &name).await
+        })
+        .await
+    }
+
+    /// Searches 30,000+ free global internet radio stations via Radio Browser.
+    pub async fn search_radio_stations(this: Instance<Self>, query: String, tag: String) -> String {
+        Self::run(this, |core| async move {
+            plaza::search_radio_stations(&core.router, &query, &tag).await
+        })
+        .await
+    }
+
+    /// Fetches live trending topics from Hacker News, V2EX, GitHub Trending, or Bangumi.
+    pub async fn fetch_hot_board(this: Instance<Self>, source: String) -> String {
+        Self::run(this, |core| async move {
+            plaza::fetch_hot_board(&core.router, &source).await
+        })
+        .await
+    }
+
+    /// Parses a local TXT / Markdown ebook into structured chapters and paragraphs.
+    pub fn parse_local_ebook(&self, path: String) -> String {
+        answer(plaza::parse_local_ebook(&path))
     }
 }
 
