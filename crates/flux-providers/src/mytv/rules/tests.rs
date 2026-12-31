@@ -1,0 +1,372 @@
+use super::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A site on this machine: `answer` gets the path, and what was sent.
+async fn site(answer: fn(&str, &str) -> Option<String>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut to, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut got = vec![0; 8192];
+                let n = to.read(&mut got).await.unwrap_or(0);
+                let got = String::from_utf8_lossy(&got[..n]).into_owned();
+                let path = got.split(' ').nth(1).unwrap_or_default().to_string();
+                let (status, body) = answer(&path, &got).map_or(("404 Not Found", String::new()), |b| ("200 OK", b));
+                let _ = to.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            });
+        }
+    });
+    at
+}
+
+fn rules() -> Rules {
+    Rules::new(Arc::new(NetworkRouter::new(None).unwrap()), Arc::new(LocalAuthStore::in_memory()))
+}
+
+/// Adds all that is found: how many, and how many cannot be used.
+async fn bring(rules: &Rules, what: &str) -> (usize, usize) {
+    let found = rules.preview(what).await.unwrap();
+    let names: Vec<String> = found.entries.into_iter().map(|e| e.name).collect();
+    (rules.add(&names).unwrap(), found.skipped)
+}
+
+fn pages(path: &str, got: &str) -> Option<String> {
+    let low = got.to_lowercase();
+    let host = low.lines().find_map(|l| l.strip_prefix("host: ")).unwrap_or_default().to_string();
+    Some(match path.split('?').next().unwrap() {
+        "/s" => r#"<ul><li><h3><a href="/t/1">测试 动画</a></h3></li><li><h3><a href="/t/2">别的</a></h3></li><li>广告</li></ul>"#.into(),
+        "/t/1" => r#"<div class="l"><a href="/p/1-2">第2集</a><a href="/p/1-1">第1集</a></div><div class="l"><a href="/q/1-1">第01集</a></div>"#.into(),
+        // The first line of the first episode only plays in its page; the second has the stream.
+        "/p/1-1" => "<video></video>".into(),
+        "/q/1-1" => format!(r#"<script>var p={{"url":"http:\/\/{}\/v\/1.m3u8"}}</script>"#, got.lines().find_map(|l| l.to_lowercase().strip_prefix("host: ").map(str::to_string))?),
+        "/p/1-2" => "<iframe src='/x'></iframe>".into(),
+        // Only for who comes from the page.
+        "/v/1.m3u8" if got.to_lowercase().contains("referer: ") => "#EXTM3U\n".into(),
+        "/repo/index.json" => r#"[{"name":"甲","version":"1"},{"name":"没了","version":"1"}]"#.into(),
+        "/repo/%E7%94%B2.json" => r#"{"api":"1","name":"甲","searchURL":"http://a.example/?q=@keyword","searchList":"//li","searchName":"//a","searchResult":"//a","chapterRoads":"//ul","chapterResult":"//a"}"#.into(),
+        "/many.json" => json!(["一", "二", "三"].map(|n| json!({ "name": n, "searchURL": format!("http://{n}.example/?q=@keyword") }))).to_string(),
+        "/page" => "<!doctype html><title>x</title>".into(),
+        "/addon/manifest.json" => r#"{"id":"x","name":"插件","resources":["catalog","meta",{"name":"stream"}],"catalogs":[{"type":"series","id":"c","extra":[{"name":"search"}]}]}"#.into(),
+        "/addon/catalog/series/c/search=%E6%B5%8B%E8%AF%95.json" => r#"{"metas":[{"id":"s:1","type":"series","name":"测试","poster":"http://a.example/c.jpg"}]}"#.into(),
+        "/addon/meta/series/s%3A1.json" => r#"{"meta":{"videos":[{"id":"s:1:0:1","title":"特典","season":0,"episode":1},{"id":"s:1:1:1","title":"开始","season":1,"episode":1}]}}"#.into(),
+        "/addon/stream/series/s%3A1%3A1%3A1.json" => format!(r#"{{"streams":[{{"infoHash":"00"}},{{"url":"http://{host}/ref.mp4","behaviorHints":{{"proxyHeaders":{{"request":{{"Referer":"http://b.example/"}}}}}}}}]}}"#),
+        "/ref.mp4" if low.contains("referer: http://b.example/") => "video".into(),
+        "/api/search" => r#"{"items":[{"id":7,"title":"测试"}]}"#.into(),
+        "/api/subject/7" => r#"[{"id":"e1","title":"开始","episode_number":1}]"#.into(),
+        "/api/play/7/e1" => format!(r#"{{"url":"http://{host}/7.m3u8"}}"#),
+        "/7.m3u8" => "#EXTM3U\n".into(),
+        // Its stream is two frames down, and only for who comes from there.
+        "/n/1" => r#"<iframe src="/ad"></iframe><iframe data-src="/n/play?x=1"></iframe>"#.into(),
+        "/n/play" if low.contains("referer: http://") && low.contains("/n/1") => r#"<iframe src="inner"></iframe>"#.into(),
+        "/n/inner" if low.contains("/n/play") => format!(r#"var u = "http%3A%2F%2F{}%2Fd%2F1.m3u8&next=1""#, host.replace(':', "%3A")),
+        "/d/1.m3u8" if low.contains("/n/inner") => "#EXTM3U\n".into(),
+        "/rx" => format!(r#"<a href="http://{host}/go?v=http://{host}/file/77">x</a>"#),
+        "/file/77" if low.contains("cookie: quality=1080") && low.contains("user-agent: own") => "video".into(),
+        "/post" if got.starts_with("POST") && got.contains("q=%E6%B5%8B%E8%AF%95") && low.contains("referer: http://") && low.contains("user-agent: own") => pages("/s", got)?,
+        "/guard" => r#"<div class="check"><img id="code"></div>"#.into(),
+        "/json/find" if got.starts_with("POST") && got.contains(r#""word":"测试""#) && low.contains("x-key: k") => r#"{"data":[{"name":"测试","url":"5"}]}"#.into(),
+        "/json/of/5" if path.contains("lang=zh") => format!(r#"{{"key":"z","data":{{"roads":[{{"name":"甲","episodes":[{{"name":"第1集","url":"http://{host}/v/1.m3u8"}}]}},{{"name":"乙","episodes":[{{"name":"第1集","url":"/q/1-1"}},{{"name":"第2集","url":"/p/1-2"}}]}}]}}}}"#),
+        "/g/find" => r#"{"items":[{"id":9,"title":"Ceshi","also":["测试","テスト"]}]}"#.into(),
+        "/g/of/9" => r#"{"lines":[{"name":"A线","list":[{"id":"a1","title":"开始","n":1},{"id":"a0","title":"特典","n":1,"kind":"sp"}]},{"name":"B线","list":[{"id":"b1","title":"开始","n":1},{"id":"b2","title":"继续","n":2}]}]}"#.into(),
+        "/g/play" if path.contains("e=b1") && path.contains("c=B%E7%BA%BF") => format!(r#"{{"all":[{{"line":"A线","u":"http://{host}/none.m3u8"}},{{"line":"B线","u":"/g/b.m3u8"}}]}}"#),
+        "/g/b.m3u8" if low.contains("x-ep: b1") => "#EXTM3U\n".into(),
+        "/text" => format!("好用的规则：kazumi://{}\n", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"api":"1","name":"文本","searchURL":"http://t.example/?q=@keyword"}"#)),
+        "/newer/index.json" => r#"[{"name":"甲","api":"1"},{"name":"太新","api":"99"}]"#.into(),
+        "/newer/%E7%94%B2.json" => pages("/repo/%E7%94%B2.json", got)?,
+        // An addon of streams alone, and the catalogue whose ids it takes.
+        "/only/manifest.json" => r#"{"id":"o","name":"只有流","types":["series"],"resources":[{"name":"stream","types":["series"],"idPrefixes":["tt"]}],"catalogs":[]}"#.into(),
+        "/titles/catalog/series/top/search=Test.json" => r#"{"metas":[{"id":"tt1","type":"series","name":"Test"}]}"#.into(),
+        "/titles/meta/series/tt1.json" => r#"{"meta":{"videos":[{"id":"tt1:0:1","season":0,"episode":1,"name":"x"},{"id":"tt1:1:1","season":1,"episode":1,"name":"a"},{"id":"tt1:2:1","season":2,"episode":1,"name":"b"},{"id":"tt1:2:2","season":2,"episode":2,"name":"c"}]}}"#.into(),
+        "/only/stream/series/tt1%3A2%3A1.json" => format!(r#"{{"streams":[{{"infoHash":"00"}},{{"url":"http://{host}/none.mp4"}},{{"url":"http://{host}/s.mp4","subtitles":[{{"id":"1","lang":"chi","url":"http://{host}/s.srt"}}]}}]}}"#),
+        "/s.mp4" => "video".into(),
+        "/only/stream/series/tt1%3A2%3A2.json" => r#"{"streams":[{"ytId":"abc"}]}"#.into(),
+        _ => return None,
+    })
+}
+
+async fn play(rules: &Rules, item: &str, episode: &str) -> FluxResult<PlayableSource> {
+    rules.playback(&PlaybackRequest { item_id: item.into(), episode_id: Some(episode.into()), quality: None }).await
+}
+
+#[tokio::test]
+async fn a_kazumi_rule_from_search_to_stream() {
+    let at = site(pages).await;
+    let rules = rules();
+    let rule = json!({ "api": "1", "name": "站:一", "baseURL": at, "searchURL": format!("{at}/s?q=@keyword"), "searchList": "//ul/li", "searchName": "//h3/a", "searchResult": "//h3/a", "chapterRoads": "//div[@class='l']", "chapterResult": "//a" });
+    let link = format!("看这个 kazumi://{} 好用", base64::engine::general_purpose::STANDARD.encode(rule.to_string()));
+    assert_eq!(bring(&rules, &link).await, (1, 0));
+    let found = rules.search("测试").await;
+    assert_eq!(found.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["测试 动画", "别的"]);
+    assert_eq!(found[0].author, "站:一");
+    let all = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(all.iter().map(|e| (e.index, e.id.lines().count())).collect::<Vec<_>>(), [(1, 2), (2, 1)]);
+    let stream = play(&rules, &found[0].id, &all[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/v/1.m3u8")]);
+    assert_eq!(stream.headers["Referer"], format!("{at}/q/1-1"));
+    let page = play(&rules, &found[0].id, &all[1].id).await.unwrap();
+    assert_eq!((page.mime_type.as_str(), page.urls[0].as_str()), ("text/html", format!("{at}/p/1-2").as_str()));
+
+    rules.set_off("站:一", true).unwrap();
+    assert!(rules.search("测试").await.is_empty());
+    let told = rules.check("站:一", "测试").await.unwrap();
+    assert_eq!((told.titles, told.episodes, told.plays), (2, 2, "stream"));
+    // Brought again, it stays off; and it is kept.
+    bring(&rules, &rule.to_string()).await;
+    assert!(rules.list()[0].off);
+    assert_eq!(Rules::new(rules.router.clone(), rules.auth.clone()).list().len(), 1);
+    rules.remove("").unwrap();
+    assert!(rules.list().is_empty());
+}
+
+#[tokio::test]
+async fn animeko_sources_of_both_kinds() {
+    let at = site(pages).await;
+    let rules = rules();
+    let subscription = json!({ "exportedMediaSourceDataList": { "mediaSources": [
+        { "factoryId": "web-selector", "version": 2, "arguments": { "name": "选择器", "searchConfig": { "searchUrl": format!("{at}/s?q={{keyword}}"),
+            "selectorSubjectFormatA": { "selectLists": "li h3 > a" }, "channelFormatId": "index-grouped", "selectorChannelFormatFlattened": { "selectEpisodeLists": ".l" } } } },
+        { "factoryId": "json-api", "version": 1, "arguments": { "name": "接口", "searchConfig": { "search": { "request": { "url": format!("{at}/api/search?q={{keyword}}") }, "selectItems": "$.items[*]" },
+            "subject": { "request": { "url": format!("{at}/api/subject/{{id}}") } }, "play": { "request": { "url": format!("{at}/api/play/{{subjectId}}/{{id}}") }, "referer": "http://r.example/" } } } },
+        { "factoryId": "rss", "version": 1, "arguments": { "name": "BT" } } ] } });
+    assert_eq!(bring(&rules, &subscription.to_string()).await, (2, 1));
+    let found = rules.search("测试 第二季").await;
+    assert_eq!(found.iter().map(|i| (i.author.as_str(), i.title.as_str())).collect::<Vec<_>>(), [("选择器", "测试 动画"), ("选择器", "别的"), ("接口", "测试")]);
+    assert_eq!(rules.episodes(&found[0].id).await.unwrap().len(), 2);
+    let all = rules.episodes(&found[2].id).await.unwrap();
+    assert_eq!((all[0].index, all[0].title.as_str()), (1, "第1话 开始"));
+    let stream = play(&rules, &found[2].id, &all[0].id).await.unwrap();
+    assert_eq!((stream.urls[0].as_str(), stream.headers["Referer"].as_str()), (format!("{at}/7.m3u8").as_str(), "http://r.example/"));
+}
+
+#[tokio::test]
+async fn repositories_and_addons_by_their_address() {
+    let at = site(pages).await;
+    let rules = rules();
+    assert_eq!(bring(&rules, &format!("{at}/repo/")).await, (1, 1));
+    bring(&rules, &format!("{at}/addon/manifest.json")).await;
+    assert_eq!(rules.refresh().await.unwrap(), 2);
+    rules.set_off("甲", true).unwrap();
+    let found = rules.search("测试").await;
+    assert_eq!(found[0].cover_url, "http://a.example/c.jpg");
+    let all = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!((all.len(), all[0].index), (1, 1));
+    let stream = play(&rules, &found[0].id, &all[0].id).await.unwrap();
+    assert_eq!((stream.urls[0].as_str(), stream.headers["Referer"].as_str()), (format!("{at}/ref.mp4").as_str(), "http://b.example/"));
+    assert!(rules.preview(&format!("{at}/none")).await.is_err());
+    assert!(rules.preview("随便写的").await.is_err());
+}
+
+#[test]
+fn delimited_answers() {
+    let rule = Rule { name: "n".into(), format: Format::Kazumi, rule: json!({ "baseURL": "https://a.example" }), from: String::new(), off: false };
+    let by = json!({ "format": "delimited", "roadEpisodesPath": "$.u", "variables": { "vid": "$.id" }, "episodePage": { "url": "/play/@vid/@roadNumber", "query": { "n": "@episodeNumber" } } });
+    let lines = kazumi_json_lines(&rule, &by, &json!({ "id": 5, "u": "第1集$x#第2集$y$$$全$z" }), "s").unwrap();
+    assert_eq!(lines[0][1], ("第2集".to_string(), "https://a.example/play/5/1?n=2".to_string()));
+    assert_eq!(lines[1][0].1, "https://a.example/play/5/2?n=1");
+}
+
+#[tokio::test]
+async fn only_the_chosen_rules_are_added_and_brought_anew() {
+    let at = site(pages).await;
+    let rules = rules();
+    let many = format!("{at}/many.json");
+    let names = |p: &Preview| p.entries.iter().map(|e| (e.name.clone(), e.had)).collect::<Vec<_>>();
+    let found = rules.preview(&many).await.unwrap();
+    assert_eq!(names(&found), [("一".into(), false), ("二".into(), false), ("三".into(), false)]);
+    assert!(rules.list().is_empty());
+    assert_eq!(rules.add(&["二".to_string(), "不在里面".to_string()]).unwrap(), 1);
+    assert_eq!(rules.list().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["二"]);
+    assert_eq!(rules.refresh().await.unwrap(), 1);
+    assert_eq!(rules.list().len(), 1);
+    assert!(rules.preview(&many).await.unwrap().entries[1].had);
+    assert!(rules.add(&[]).is_err());
+
+    let why = |e: FluxResult<Preview>| e.unwrap_err().to_string();
+    assert!(why(rules.preview(&format!("{at}/none.json")).await).contains("404"));
+    assert!(why(rules.preview(&format!("{at}/page")).await).contains("网页"));
+    assert!(why(rules.preview("http://127.0.0.1:1/x.json").await).starts_with("连不上"));
+}
+
+/// A Kazumi rule for the site, with `more` over it.
+fn kazumi(at: &str, name: &str, more: Value) -> String {
+    let mut rule = json!({ "api": "1", "name": name, "userAgent": "own", "baseURL": at, "searchURL": format!("{at}/s?q=@keyword"), "searchList": "//ul/li", "searchName": "//h3/a", "searchResult": "//h3/a", "chapterRoads": "//div[@class='l']", "chapterResult": "//a" });
+    rule.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    rule.to_string()
+}
+
+#[tokio::test]
+async fn posts_guards_and_json_answers_of_kazumi() {
+    let at = site(pages).await;
+    let rules = rules();
+    bring(&rules, &kazumi(&at, "表单", json!({ "usePost": true, "searchURL": format!("{at}/post?q=@keyword") }))).await;
+    assert_eq!(rules.search("测试").await.len(), 2);
+    rules.remove("").unwrap();
+
+    bring(&rules, &kazumi(&at, "验证", json!({ "searchURL": format!("{at}/guard"), "antiCrawlerConfig": { "enabled": true, "captchaImage": "//img[@id='code']" } }))).await;
+    assert!(matches!(rules.check("验证", "测试").await, Err(FluxError::AuthRequired(_))));
+    rules.remove("").unwrap();
+
+    let api = json!({ "searchMode": "api", "chapterMode": "api",
+        "searchApiConfig": { "request": { "method": "POST", "url": format!("{at}/json/find"), "headers": { "X-Key": "k" }, "bodyType": "json", "body": { "word": "@keyword", "n": 20 } } },
+        "chapterApiConfig": { "request": { "url": format!("{at}/json/of/@source"), "query": { "lang": "zh" } } } });
+    bring(&rules, &kazumi(&at, "接口", api)).await;
+    let found = rules.search("测试").await;
+    let all = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(all.iter().map(|e| e.id.lines().count()).collect::<Vec<_>>(), [2, 1]);
+    // The first line's file wants a referer it does not get; the second line's page gives it one.
+    let stream = play(&rules, &found[0].id, &all[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/v/1.m3u8")]);
+}
+
+#[tokio::test]
+async fn players_in_frames_and_by_a_rules_own_pattern() {
+    let at = site(pages).await;
+    let rules = rules();
+    let source = json!({ "factoryId": "web-selector", "arguments": { "name": "选", "searchConfig": { "searchUrl": format!("{at}/s?q={{keyword}}"), "userAgent": "own", "selectorSubjectFormatA": { "selectLists": "li h3 > a" },
+        "matchVideo": { "matchVideoUrl": r"^http.+?v=(?<v>http(?!s).+)$", "cookies": "quality=1080" } } } });
+    bring(&rules, &source.to_string()).await;
+    let item = rules.search("测试").await[0].id.clone();
+    let stream = play(&rules, &item, &format!("{at}/n/1")).await.unwrap();
+    assert_eq!((stream.urls[0].clone(), stream.headers["Referer"].clone()), (format!("{at}/d/1.m3u8"), format!("{at}/n/inner")));
+    let stream = play(&rules, &item, &format!("{at}/rx")).await.unwrap();
+    assert_eq!((stream.urls[0].clone(), stream.headers["Cookie"].as_str()), (format!("{at}/file/77"), "quality=1080"));
+    // A dead line hands over to the next.
+    let stream = play(&rules, &item, &format!("{at}/gone\n{at}/n/1")).await.unwrap();
+    assert_eq!(stream.mime_type, "application/vnd.apple.mpegurl");
+}
+
+#[tokio::test]
+async fn grouped_lines_of_animekos_json_sources() {
+    let at = site(pages).await;
+    let rules = rules();
+    let source = json!({ "mediaSources": [{ "factoryId": "json-api", "arguments": { "name": "分组", "searchConfig": { "baseUrl": at,
+        "search": { "request": { "url": format!("{at}/g/find") }, "selectItems": "$.items[*]", "selectAliases": "$.also" },
+        "subject": { "request": { "url": format!("{at}/g/of/{{id}}") }, "channelFormatId": "grouped", "episodes": { "selectEpisodes": "$.list", "selectSort": "$.n" } },
+        "play": { "request": { "url": format!("{at}/g/play?e={{id}}&c={{channel}}") }, "selectCandidates": "$.all", "selectCandidateChannel": "$.line", "selectVideoUrl": "$.u", "videoHeaders": "X-Ep: {id}" } } } }] });
+    bring(&rules, &source.to_string()).await;
+    let found = rules.search("测试").await;
+    assert_eq!(found[0].title, "测试");
+    let all = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(all.iter().map(|e| (e.index, e.id.lines().count())).collect::<Vec<_>>(), [(1, 2), (2, 1)]);
+    assert_eq!(play(&rules, &found[0].id, &all[0].id).await.unwrap().urls, [format!("{at}/g/b.m3u8")]);
+}
+
+#[tokio::test]
+async fn addons_of_streams_alone_go_by_the_common_ids() {
+    let at = site(pages).await;
+    let mut rules = rules();
+    rules.titles = format!("{at}/titles");
+    assert_eq!(bring(&rules, &format!("{}/only/configure", at)).await, (1, 0));
+    let found = rules.search("Test").await;
+    assert_eq!(found.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Test", "Test 第2季"]);
+    let all = rules.episodes(&found[1].id).await.unwrap();
+    assert_eq!(all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["tt1:2:1", "tt1:2:2"]);
+    let stream = play(&rules, &found[1].id, &all[0].id).await.unwrap();
+    assert_eq!((stream.urls[0].clone(), stream.subtitles[0].lang.as_str()), (format!("{at}/s.mp4"), "chi"));
+    let page = play(&rules, &found[1].id, &all[1].id).await.unwrap();
+    assert_eq!((page.mime_type.as_str(), page.urls[0].as_str()), ("text/html", "https://www.youtube.com/watch?v=abc"));
+}
+
+#[tokio::test]
+async fn many_addresses_newer_rules_and_ones_own_list() {
+    let at = site(pages).await;
+    let rules = rules();
+    assert_eq!(bring(&rules, &format!("{at}/text\n{at}/newer\n{at}/gone.json")).await, (2, 1));
+    rules.set_off("文本", true).unwrap();
+    let kept = rules.export();
+    rules.remove("").unwrap();
+    assert_eq!(bring(&rules, &kept).await, (2, 0));
+    assert_eq!(rules.list().iter().map(|r| (r.name.as_str(), r.off)).collect::<Vec<_>>(), [("文本", true), ("甲", false)]);
+    // It still knows where each came from.
+    assert_eq!(rules.refresh().await.unwrap(), 2);
+}
+
+fn maccms_pages(path: &str, got: &str) -> Option<String> {
+    let low = got.to_lowercase();
+    let host = low.lines().find_map(|l| l.strip_prefix("host: ")).unwrap_or_default().to_string();
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    Some(match route {
+        "/api.php/provide/vod" | "/api.php/provide/vod/" => {
+            if query.contains("ids=42") {
+                format!(
+                    r#"{{"code":1,"list":[{{"vod_id":42,"vod_name":"进击的巨人","vod_pic":"http://{host}/c.jpg","vod_play_from":"webline$$$m3u8line","vod_play_url":"第1集$http://{host}/web/1#第2集$http://{host}/web/2$$$第1集$http://{host}/hls/1.m3u8#第2集$http://{host}/hls/2.m3u8"}}]}}"#
+                )
+            } else if query.contains("wd=") {
+                format!(r#"{{"code":1,"list":[{{"vod_id":42,"vod_name":"进击的巨人","vod_pic":"http://{host}/c.jpg"}}]}}"#)
+            } else {
+                r#"{"code":1,"total":1,"class":[{"type_id":4,"type_name":"动漫"}],"list":[{"vod_id":42,"vod_name":"进击的巨人"}]}"#.into()
+            }
+        }
+        "/api.php/provide/vod/at/xml" | "/api.php/provide/vod/at/xml/" => {
+            if query.contains("ids=99") {
+                format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?><rss version="5.1"><list page="1"><video><id>99</id><name><![CDATA[葬送的芙莉莲]]></name><pic>http://{host}/f.jpg</pic><dl><dd flag="web"><![CDATA[第01话$http://{host}/web/1]]></dd><dd flag="direct"><![CDATA[第01话$http://{host}/hls/1.m3u8#第02话$http://{host}/hls/2.m3u8]]></dd></dl></video></list></rss>"#
+                )
+            } else if query.contains("wd=") {
+                format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?><rss version="5.1"><list page="1"><video><id>99</id><name><![CDATA[葬送的芙莉莲]]></name><pic>http://{host}/f.jpg</pic></video></list></rss>"#
+                )
+            } else {
+                r#"<?xml version="1.0" encoding="utf-8"?><rss version="5.1"><class><ty id="4">动漫</ty></class><list page="1"><video><id>99</id><name><![CDATA[葬送的芙莉莲]]></name></video></list></rss>"#.into()
+            }
+        }
+        "/hls/1.m3u8" | "/hls/2.m3u8" => "#EXTM3U\n#EXT-X-VERSION:3\n".into(),
+        "/web/1" => "<html><body>player</body></html>".into(),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn maccms_json_and_xml_probe_search_episodes_and_bulk_import() {
+    let at = site(maccms_pages).await;
+    let rules = rules();
+
+    // 1. Bare JSON MacCMS URL auto-probe
+    let json_api = format!("{at}/api.php/provide/vod/?ac=list&pg=1");
+    assert_eq!(bring(&rules, &json_api).await, (1, 0));
+    assert_eq!(rules.list()[0].format, Format::MacCms);
+    let found = rules.search("巨人").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "进击的巨人");
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    // Direct .m3u8 line must be prioritized first over web line.
+    assert!(eps[0].id.lines().next().unwrap().ends_with("/hls/1.m3u8"));
+    let stream = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/hls/1.m3u8")]);
+    rules.remove("").unwrap();
+
+    // 2. Bare XML MacCMS URL auto-probe
+    let xml_api = format!("{at}/api.php/provide/vod/at/xml/");
+    assert_eq!(bring(&rules, &xml_api).await, (1, 0));
+    assert_eq!(rules.list()[0].format, Format::MacCms);
+    let found = rules.search("芙莉莲").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "葬送的芙莉莲");
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 2);
+    assert!(eps[0].id.lines().next().unwrap().ends_with("/hls/1.m3u8"));
+    let stream = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/hls/1.m3u8")]);
+    rules.remove("").unwrap();
+
+    // 3. Bulk TVBox sites & LibreTV api_site import
+    let tvbox = json!({
+        "sites": [
+            { "name": "TV站JSON", "api": format!("{at}/api.php/provide/vod/"), "type": 1 },
+            { "name": "TV站XML", "api": format!("{at}/api.php/provide/vod/at/xml/"), "type": 0 },
+            { "name": "爬虫JAR", "api": "csp_XBPQ", "type": 3 }
+        ]
+    });
+    assert_eq!(bring(&rules, &tvbox.to_string()).await, (2, 1));
+    rules.remove("").unwrap();
+
+    let libretv = json!({
+        "api_site": {
+            "a": { "name": "自由站", "api": format!("{at}/api.php/provide/vod/") },
+            "b": { "name": "坏站", "api": "not-a-url" }
+        }
+    });
+    assert_eq!(bring(&rules, &libretv.to_string()).await, (1, 1));
+}
