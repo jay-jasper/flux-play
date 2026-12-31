@@ -1,4 +1,5 @@
 import {
+  Clipboard,
   Image,
   List,
   Scroll,
@@ -15,7 +16,7 @@ import {
 } from "nsh";
 import { Button } from "nsh/base";
 import { signIn, signedIn, wantsSignIn } from "../stores/accounts";
-import { PLATFORM_NAMES, mainWindow } from "../stores/app";
+import { PLATFORM_NAMES, mainWindow, say } from "../stores/app";
 import { showAuthor } from "../stores/browse";
 import { chooseSubtitle } from "../stores/local";
 import { changeSource, sourceHere, sourcesHere } from "../stores/anime";
@@ -23,7 +24,7 @@ import * as player from "../stores/player";
 import * as prefs from "../stores/prefs";
 import { loopOne } from "../stores/prefs";
 import * as tools from "../stores/tools";
-import type { Comment, MediaItem, Subtitle } from "../bridge/engine";
+import { api, message, type Comment, type MediaItem, type Subtitle } from "../bridge/engine";
 import { FITS, RATES, item, side, type Side } from "../stores/player";
 import { glass } from "../ui/glass";
 import { Ambient, Cover, EDGE, Failure, Icon, LIGHTS, IconButton, Loading, Notice, Picker, Spinner, Tabs, Tag, TextButton, type Choice, Slot } from "../ui/kit";
@@ -216,6 +217,46 @@ const PARTS: Record<prefs.BarPart, (p: BarProps) => JSX.Element> = {
       {sourcesHere().length > 0 ? (
         <TextButton label="跳过片头 85 秒" shown="跳 OP" onPress={() => player.seek(player.position() + 85)} />
       ) : null}
+      <TextButton
+        label="手机扫码或链接接力续播"
+        shown="接力"
+        onPress={() => {
+          const it = untracked(item);
+          if (!it) return;
+          void (async () => {
+            try {
+              api.lanWebHandoff(it.platform, it.id, untracked(player.episodeId), it.title, untracked(player.position));
+              let st = api.lanWebStatus();
+              if (!st.running) st = await api.lanWebStart(18999, "");
+              const link = `${st.url}/#handoff`;
+              await Clipboard.writeText(link);
+              say(`已复制接力地址：${link}`);
+            } catch (e) {
+              say(message(e));
+            }
+          })();
+        }}
+      />
+      <TextButton
+        label="DLNA 投屏到局域网电视"
+        shown="投屏"
+        onPress={() => {
+          const it = untracked(item);
+          const url = untracked(player.playable)?.url;
+          if (!it || !url) return;
+          void (async () => {
+            try {
+              say("正在搜索局域网 DLNA 设备…");
+              const devs = await api.dlnaDiscover();
+              if (devs.length === 0) return say("未发现局域网 DLNA 电视/投影仪");
+              await api.dlnaCast(devs[0]!.control_url, url, it.title);
+              say(`已投屏到 ${devs[0]!.name}`);
+            } catch (e) {
+              say(message(e));
+            }
+          })();
+        }}
+      />
       {sourcesHere().length > 1 ? (
         <Picker label="片源" items={sourcesHere().map((s) => ({ value: s.key, title: s.name }))} value={sourceHere()} shown="片源" onChange={changeSource} onOpenChange={p.onMenu} />
       ) : null}

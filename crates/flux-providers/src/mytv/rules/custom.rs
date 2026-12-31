@@ -408,6 +408,58 @@ fn split_xpath_attr(xp: &str) -> (&str, Option<&str>) {
     (xp, None)
 }
 
+/// Fetches `url` and runs a single CSS / XPath / JSONPath / Regex extractor for the built-in rule debugger.
+pub(super) async fn debug_extract(rules: &Rules, url: &str, expr: &str) -> FluxResult<Vec<String>> {
+    let page = rules.page(url.trim(), HashMap::new()).await?;
+    let t = expr.trim();
+    if t.is_empty() {
+        return Ok(vec![page.body.chars().take(400).collect()]);
+    }
+    if let Some(pat) = t.strip_prefix("regex:") {
+        let m = extract_regex(&page.body, pat)?;
+        return Ok(if m.is_empty() { vec![] } else { vec![m] });
+    }
+    if is_json_expr(t) {
+        let json: Value = serde_json::from_str(&page.body)
+            .map_err(|_| FluxError::ParseError("响应不是有效的 JSON".to_string()))?;
+        let path = strip_prefix(t, "json:");
+        return Ok(json_items(&json, path)?.into_iter().take(20).map(said).collect());
+    }
+    let doc = Html::parse_document(&page.body);
+    if is_xpath_expr(t) {
+        let xp = strip_prefix(t, "xpath:");
+        let (path_part, attr_part) = split_xpath_attr(xp);
+        let nodes = if path_part.is_empty() || path_part == "." {
+            vec![doc.root_element()]
+        } else {
+            XPath::new(path_part)?.all(doc.root_element())
+        };
+        return Ok(nodes
+            .into_iter()
+            .take(20)
+            .map(|n| match attr_part {
+                Some(a) => n.attr(a).unwrap_or_default().trim().to_string(),
+                None => text_of(n),
+            })
+            .filter(|s| !s.is_empty())
+            .collect());
+    }
+    let raw = strip_prefix(t, "css:");
+    let (sel_part, attr_part) = match raw.rsplit_once('@') {
+        Some((s, a)) => (s.trim(), Some(a.trim())),
+        None => (raw, None),
+    };
+    let nodes: Vec<ElementRef<'_>> = doc.select(&css(sel_part)?).take(20).collect();
+    Ok(nodes
+        .into_iter()
+        .map(|n| match attr_part {
+            None | Some("") | Some("text") => text_of(n),
+            Some(a) => n.attr(a).unwrap_or_default().trim().to_string(),
+        })
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
 fn extract_regex(haystack: &str, pattern: &str) -> FluxResult<String> {
     let re = Regex::new(pattern)
         .map_err(|_| FluxError::ParseError(format!("自定义规则里的正则无效：{pattern}")))?;

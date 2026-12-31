@@ -188,7 +188,7 @@ export interface TvSite {
 /** A site the user added as a rule. */
 export interface SourceRule {
   name: string;
-  format: "kazumi" | "animeko" | "animekojson" | "stremio" | "maccms" | "custom" | "rss" | "js";
+  format: "kazumi" | "animeko" | "animekojson" | "stremio" | "maccms" | "custom" | "rss" | "js" | "alist";
   site: string;
   off: boolean;
 }
@@ -229,6 +229,11 @@ export interface LanWebStatus {
   url: string;
   has_pin: boolean;
   qr_svg: string;
+}
+export interface DlnaDevice {
+  name: string;
+  location: string;
+  control_url: string;
 }
 export interface DavEntry {
   name: string;
@@ -407,4 +412,10 @@ export const api = {
   lanWebStatus: () => open<LanWebStatus>(native().lanWebStatus()),
   lanWebStart: (port: number, pin: string) => wait<LanWebStatus>(native().lanWebStart(port, pin)),
   lanWebStop: () => open<LanWebStatus>(native().lanWebStop()),
+  lanWebHandoff: (platform: string, itemId: string, episodeId: string, title: string, seconds: number) =>
+    open<boolean>(native().lanWebHandoff(platform, itemId, episodeId, title, seconds)),
+  dlnaDiscover: () => wait<DlnaDevice[]>(native().dlnaDiscover()),
+  dlnaCast: (controlUrl: string, mediaUrl: string, title: string) =>
+    wait<void>(native().dlnaCast(controlUrl, mediaUrl, title)),
+  ruleDebug: (url: string, expr: string) => wait<string[]>(native().ruleDebug(url, expr)),
 };

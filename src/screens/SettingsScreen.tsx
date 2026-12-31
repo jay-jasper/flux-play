@@ -659,6 +659,25 @@ function AnimeSourcesPage() {
   void loadRules();
   const danmuApi = signal(saved("danmaku_api") || "");
   const bgmToken = signal(saved("bangumi_token") || "");
+  const rdToken = signal(told(() => api.getSetting("debrid_rd_token") ?? "", ""));
+  const tbToken = signal(told(() => api.getSetting("debrid_tb_token") ?? "", ""));
+  const dbgUrl = signal("");
+  const dbgExpr = signal("");
+  const dbgOut = signal<string[]>([]);
+  const dbgBusy = signal(false);
+
+  async function runDebug() {
+    if (!dbgUrl().trim()) return;
+    dbgBusy.set(true);
+    try {
+      dbgOut.set(await api.ruleDebug(dbgUrl().trim(), dbgExpr().trim()));
+    } catch (e) {
+      dbgOut.set([`错误：${message(e)}`]);
+    } finally {
+      dbgBusy.set(false);
+    }
+  }
+
   return (
     <>
       <Group title="追番增强（弹幕源 & Bangumi 同步）">
@@ -674,6 +693,42 @@ function AnimeSourcesPage() {
             <Input class={FIELD} accessibilityLabel="Bangumi Token" placeholder="Bangumi Access Token（next.bgm.tv/demo/access-token 获取）" value={bgmToken()} onChange={(e) => bgmToken.set(e.value)} />
             <TextButton label="保存" onPress={() => (save("bangumi_token", bgmToken().trim()), say(bgmToken().trim() ? "Bangumi 同步已启用" : "已关闭 Bangumi 同步"))} />
           </View>
+        </View>
+      </Group>
+      <Group title="Debrid 云端秒播加速（可选）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 12 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            配置 Real-Debrid 或 TorBox 密钥后，磁力源将优先转为云端高速直链秒播；未命中时自动无缝回退内置本地 BT 引擎。
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="Real-Debrid Token" placeholder="Real-Debrid API Token（留空不用）" value={rdToken()} onChange={(e) => rdToken.set(e.value)} />
+            <TextButton label="保存" onPress={() => attempt(() => api.setSetting("debrid_rd_token", rdToken().trim()), rdToken().trim() ? "Real-Debrid 已启用" : "已停用 Real-Debrid")} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="TorBox Key" placeholder="TorBox API Key（留空不用）" value={tbToken()} onChange={(e) => tbToken.set(e.value)} />
+            <TextButton label="保存" onPress={() => attempt(() => api.setSetting("debrid_tb_token", tbToken().trim()), tbToken().trim() ? "TorBox 已启用" : "已停用 TorBox")} />
+          </View>
+        </View>
+      </Group>
+      <Group title="内置规则调试器">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            输入任意网页/接口地址和提取表达式（css: / xpath: / json: / regex:），实时预览提取结果，方便调试或修复片源规则。
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="测试网址" placeholder="https://example.com/search?wd=..." value={dbgUrl()} onChange={(e) => dbgUrl.set(e.value)} />
+            <Input class={FIELD} accessibilityLabel="提取表达式" placeholder="css:a@href / xpath://a / json:$.data[*] / regex:..." value={dbgExpr()} onChange={(e) => dbgExpr.set(e.value)} />
+            <TextButton kind="primary" label={dbgBusy() ? "测试中" : "测试提取"} disabled={dbgBusy() || !dbgUrl().trim()} onPress={() => void runDebug()} />
+          </View>
+          {() =>
+            dbgOut().length > 0 ? (
+              <View class="bg-muted rounded-xl" style={{ padding: 10, gap: 4 }}>
+                {dbgOut().slice(0, 8).map((line) => (
+                  <Text class="text-[12px] text-foreground line-clamp-2">{line}</Text>
+                ))}
+              </View>
+            ) : null
+          }
         </View>
       </Group>
       <Group title="正版网站">

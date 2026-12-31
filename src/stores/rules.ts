@@ -101,6 +101,7 @@ export const FORMATS: Record<SourceRule["format"], string> = {
   custom: "自定义规则",
   rss: "RSS / 磁力",
   js: "JS 扩展",
+  alist: "Alist 网盘",
 };
 
 /** Built-in community rule repositories (online streaming sources, opened in preview to pick). */

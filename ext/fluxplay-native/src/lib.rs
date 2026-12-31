@@ -3,6 +3,7 @@
 //! Methods that touch the network are `async` and run on the engine's own Tokio runtime, so the
 //! interface never waits for them. Every method answers a JSON envelope: `{ ok, data, error }`.
 
+mod dlna;
 mod lan_web;
 mod web_cookies;
 
@@ -1005,6 +1006,53 @@ impl FluxEngine {
     pub fn lan_web_stop(&self) -> String {
         self.core.lan_web.stop();
         answer(Ok(self.core.lan_web.status()))
+    }
+
+    /// Saves the desktop's currently playing media so a phone on LAN can resume via `/#handoff`.
+    pub fn lan_web_handoff(&self, platform: String, item_id: String, episode_id: String, title: String, seconds: f64) -> String {
+        self.core.lan_web.set_handoff(lan_web::HandoffState {
+            platform,
+            item_id,
+            episode_id,
+            title,
+            seconds,
+        });
+        answer(Ok(true))
+    }
+
+    /// Discovers DLNA MediaRenderers on the local network.
+    pub async fn dlna_discover(this: Instance<Self>) -> String {
+        Self::run(this, |core| async move { dlna::discover(&core.router).await }).await
+    }
+
+    /// Casts a media URL to a DLNA device's AVTransport control URL.
+    pub async fn dlna_cast(this: Instance<Self>, control_url: String, media_url: String, title: String) -> String {
+        Self::run(this, |core| async move {
+            let lan_url = {
+                let prefix = format!("http://{}/", core.streams.addr());
+                if let Some(rest) = media_url.strip_prefix(&prefix) {
+                    let st = core.lan_web.status();
+                    if st.running {
+                        format!("{}/stream/{rest}", st.url)
+                    } else {
+                        let started = core.lan_web.start(core.clone(), 18999, String::new()).await?;
+                        format!("{}/stream/{rest}", started.url)
+                    }
+                } else {
+                    media_url
+                }
+            };
+            dlna::cast(&control_url, &lan_url, &title).await
+        })
+        .await
+    }
+
+    /// Runs a live extractor expression (`css:` / `xpath:` / `json:` / `regex:`) against `url` for rule debugging.
+    pub async fn rule_debug(this: Instance<Self>, url: String, expr: String) -> String {
+        Self::run(this, |core| async move {
+            core.providers.mytv().rules().debug_extract(&url, &expr).await
+        })
+        .await
     }
 }
 

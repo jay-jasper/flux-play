@@ -3,6 +3,7 @@
 
 mod address;
 mod custom;
+mod debrid;
 mod js;
 mod maccms;
 mod read;
@@ -60,6 +61,8 @@ pub enum Format {
     Rss,
     /// Built-in QuickJS sandbox extension (Miru / Sora).
     Js,
+    /// Alist / OpenList cloud-drive anime source.
+    Alist,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +173,7 @@ impl Rule {
             Format::Custom => custom::site_url(self),
             Format::Rss => self.get("/url"),
             Format::Js => first_text(&self.rule, &["/website", "/scriptUrl"]),
+            Format::Alist => self.get("/url"),
         };
         // `{keyword}` may stand anywhere in it.
         url::Url::parse(&url).map(|u| format!("{}/", u.origin().ascii_serialization())).unwrap_or_default()
@@ -535,6 +539,11 @@ impl Rules {
         join_all(asks).await.into_iter().flatten().collect()
     }
 
+    /// Tests a single extractor expression (`css:` / `xpath:` / `json:` / `regex:`) against `url`.
+    pub async fn debug_extract(&self, url: &str, expr: &str) -> FluxResult<Vec<String>> {
+        custom::debug_extract(self, url, expr).await
+    }
+
     /// Goes all the way with one rule: searches, opens the first title and finds its first stream.
     pub async fn check(&self, name: &str, words: &str) -> FluxResult<Check> {
         let rule = self.rule(name)?;
@@ -618,6 +627,7 @@ impl Rules {
             Format::Custom => custom::search(self, rule, words).await?,
             Format::Rss => rss::search(self, rule, words).await?,
             Format::Js => js::search(self, rule, words).await?,
+            Format::Alist => debrid::alist_search(self, rule, words).await?,
         };
         let mut seen = std::collections::HashSet::new();
         Ok(found
@@ -678,6 +688,7 @@ impl Rules {
             Format::Custom => custom::episodes(self, &rule, &at).await?,
             Format::Rss => rss::episodes(self, &rule, &at).await?,
             Format::Js => js::episodes(self, &rule, &at).await?,
+            Format::Alist => debrid::alist_episodes(self, &rule, &at).await?,
         };
         let all = merged(lines);
         if all.is_empty() && rule.format != Format::Stremio { Err(nothing("这个片源没有给出剧集")) } else { Ok(all) }
@@ -699,7 +710,11 @@ impl Rules {
         let mut failed = None;
         for line in episode.lines().take(6) {
             if rss::is_torrent_url(line) {
-                return Ok(torrent_source(line.trim().to_string()));
+                let target = line.trim();
+                if let Some(direct) = debrid::try_resolve_magnet(&self.router, &self.auth, target).await {
+                    return Ok(stream(direct, HashMap::new()));
+                }
+                return Ok(torrent_source(target.to_string()));
             }
             if let Some(ep_url) = line.strip_prefix(js::JS_PLAY) {
                 match js::play_stream(self, &rule, ep_url).await {
@@ -1089,6 +1104,9 @@ fn rules_in(v: &Value, from: &str) -> (Vec<Rule>, usize) {
         return found;
     }
     if let Some(found) = js::from_value(v, from) {
+        return found;
+    }
+    if let Some(found) = debrid::alist_from_value(v, from) {
         return found;
     }
     if let Some(found) = maccms::from_value(v, from) {

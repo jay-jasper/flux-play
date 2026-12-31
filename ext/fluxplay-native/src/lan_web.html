@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0b0f17" />
+  <link rel="manifest" href="/manifest.json" />
   <title>FluxPlay 局域网影院</title>
   <style>
     :root { --bg:#0b0f17; --card:#141b28; --muted:#8c9ab5; --fg:#f1f5f9; --accent:#38bdf8; --border:rgba(255,255,255,.08); }
@@ -22,7 +25,8 @@
     .tab.active { background:var(--accent); color:#04121d; font-weight:600; border-color:var(--accent); }
     .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:14px; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; cursor:pointer; transition:transform .15s; }
-    .card:hover { transform:translateY(-2px); border-color:rgba(56,189,248,.45); }
+    .card:hover, .card:focus { transform:translateY(-2px); border-color:rgba(56,189,248,.75); outline:2px solid var(--accent); }
+    button:focus { outline:2px solid var(--accent); }
     .card img { width:100%; aspect-ratio:3/4; object-fit:cover; background:#1c2536; display:block; }
     .card .meta { padding:10px; }
     .card .title { font-size:13px; font-weight:600; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
@@ -41,6 +45,7 @@
 <body>
   <header>
     <div class="brand" onclick="showHome()">FluxPlay Web</div>
+    <button onclick="openHandoff()" title="继续播放桌面端正在看的视频">接力续播</button>
     <form class="search" onsubmit="event.preventDefault(); doSearch();">
       <input id="q" placeholder="搜索番剧、第三方规则源、B站或本地视频..." />
       <select id="plat">
@@ -88,7 +93,49 @@
       const j = await r.json();
       if (j.ok) {
         document.getElementById("pinModal").style.display = "none";
-        showHome();
+        async function openHandoff() {
+      try {
+        const h = await api("/api/handoff");
+        if (!h || !h.item_id) return alert("桌面端当前没有正在播放的视频");
+        await openItem(h.platform, h.item_id, h.title || "接力续播");
+        await playEpisode(h.platform, h.item_id, h.episode_id || "", h.seconds || 0);
+      } catch (e) {
+        alert("接力失败：" + e.message);
+      }
+    }
+
+    async function castDlna() {
+      const status = document.getElementById("playStatus");
+      if (!window.__lastMediaUrl) return;
+      status.textContent = "正在搜索局域网 DLNA 电视/投影仪...";
+      try {
+        const devs = await api("/api/dlna/discover");
+        if (!devs.length) { status.textContent = "未发现局域网 DLNA 设备"; return; }
+        const pick = devs.length === 1 ? devs[0] : devs[Number(prompt("输入设备编号投屏：\n" + devs.map((d,i)=>`${i}: ${d.name}`).join("\n")) || 0)];
+        if (!pick) return;
+        const r = await fetch("/api/dlna/cast", { method:"POST", body:JSON.stringify({ control_url: pick.control_url, media_url: window.__lastMediaUrl, title: document.title }) });
+        const j = await r.json();
+        status.textContent = j.ok ? `已投屏到 ${pick.name}` : ("投屏失败：" + (j.error || ""));
+      } catch (e) {
+        status.textContent = "投屏失败：" + e.message;
+      }
+    }
+
+    // TV D-Pad keyboard focus navigation
+    document.addEventListener("keydown", (e) => {
+      if (document.activeElement && ["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if (e.key === "Escape") return showHome();
+      if (!["ArrowRight","ArrowLeft","ArrowDown","ArrowUp"].includes(e.key)) return;
+      const focusables = [...document.querySelectorAll(".card, button, .tab")].filter(el => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const idx = focusables.indexOf(document.activeElement);
+      const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
+      const next = focusables[(idx + step + focusables.length) % focusables.length];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+
+    if (location.hash === "#handoff") openHandoff();
+    else showHome();
       } else {
         document.getElementById("pinErr").textContent = j.error || "PIN 码错误";
       }
@@ -132,7 +179,7 @@
       const grid = document.getElementById("grid");
       if (!items || !items.length) { grid.innerHTML = `<p class="muted">没有找到内容</p>`; return; }
       grid.innerHTML = items.map(it => `
-        <div class="card" onclick='openItem(${JSON.stringify(plat)}, ${JSON.stringify(it.id)}, ${JSON.stringify(it.title)})'>
+        <div class="card" tabindex="0" onkeydown="if(event.key==='Enter')this.click()" onclick='openItem(${JSON.stringify(plat)}, ${JSON.stringify(it.id)}, ${JSON.stringify(it.title)})'>
           <img src="${esc(it.cover_url || '')}" loading="lazy" />
           <div class="meta">
             <div class="title">${esc(it.title)}</div>
@@ -183,12 +230,13 @@
       }
     }
 
-    async function playEpisode(plat, id, ep) {
+    async function playEpisode(plat, id, ep, seekSec) {
       stopPlayer();
       const area = document.getElementById("playerArea");
-      area.innerHTML = `<div class="panel"><div class="video-wrap"><video id="vid" controls autoplay playsinline></video><div id="btHud" class="bt-hud"></div></div><div class="row" style="margin-top:10px;"><button onclick="skipOp()">跳过片头 (+85s)</button><span id="playStatus" class="muted">正在解析播放地址...</span></div></div>`;
+      area.innerHTML = `<div class="panel"><div class="video-wrap"><video id="vid" controls autoplay playsinline></video><div id="btHud" class="bt-hud"></div></div><div class="row" style="margin-top:10px;"><button onclick="skipOp()">跳过片头 (+85s)</button><button onclick="castDlna()">DLNA 投屏</button><span id="playStatus" class="muted">正在解析播放地址...</span></div></div>`;
       try {
         const p = await api(`/api/resolve?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep)}`);
+        window.__lastMediaUrl = p.url;
         const vid = document.getElementById("vid");
         const status = document.getElementById("playStatus");
         if (p.page) {
@@ -202,6 +250,9 @@
           hls.attachMedia(vid);
         } else {
           vid.src = p.url;
+        }
+        if (seekSec > 5) {
+          vid.addEventListener("loadedmetadata", () => { vid.currentTime = seekSec; }, { once: true });
         }
         if (p.session_id && p.session_id.startsWith("t")) {
           const hud = document.getElementById("btHud");
@@ -231,7 +282,49 @@
       return String(s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
-    showHome();
+    async function openHandoff() {
+      try {
+        const h = await api("/api/handoff");
+        if (!h || !h.item_id) return alert("桌面端当前没有正在播放的视频");
+        await openItem(h.platform, h.item_id, h.title || "接力续播");
+        await playEpisode(h.platform, h.item_id, h.episode_id || "", h.seconds || 0);
+      } catch (e) {
+        alert("接力失败：" + e.message);
+      }
+    }
+
+    async function castDlna() {
+      const status = document.getElementById("playStatus");
+      if (!window.__lastMediaUrl) return;
+      status.textContent = "正在搜索局域网 DLNA 电视/投影仪...";
+      try {
+        const devs = await api("/api/dlna/discover");
+        if (!devs.length) { status.textContent = "未发现局域网 DLNA 设备"; return; }
+        const pick = devs.length === 1 ? devs[0] : devs[Number(prompt("输入设备编号投屏：\n" + devs.map((d,i)=>`${i}: ${d.name}`).join("\n")) || 0)];
+        if (!pick) return;
+        const r = await fetch("/api/dlna/cast", { method:"POST", body:JSON.stringify({ control_url: pick.control_url, media_url: window.__lastMediaUrl, title: document.title }) });
+        const j = await r.json();
+        status.textContent = j.ok ? `已投屏到 ${pick.name}` : ("投屏失败：" + (j.error || ""));
+      } catch (e) {
+        status.textContent = "投屏失败：" + e.message;
+      }
+    }
+
+    // TV D-Pad keyboard focus navigation
+    document.addEventListener("keydown", (e) => {
+      if (document.activeElement && ["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if (e.key === "Escape") return showHome();
+      if (!["ArrowRight","ArrowLeft","ArrowDown","ArrowUp"].includes(e.key)) return;
+      const focusables = [...document.querySelectorAll(".card, button, .tab")].filter(el => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const idx = focusables.indexOf(document.activeElement);
+      const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
+      const next = focusables[(idx + step + focusables.length) % focusables.length];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+
+    if (location.hash === "#handoff") openHandoff();
+    else showHome();
   </script>
 </body>
 </html>

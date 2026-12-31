@@ -16,6 +16,16 @@ use tokio::task::JoinHandle;
 use crate::{Core, answer};
 
 const WEB_HTML: &str = include_str!("lan_web.html");
+const PWA_MANIFEST: &str = r##"{"name":"FluxPlay 局域网影院","short_name":"FluxPlay","start_url":"/","display":"standalone","background_color":"#0b0f17","theme_color":"#0b0f17"}"##;
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct HandoffState {
+    pub platform: String,
+    pub item_id: String,
+    pub episode_id: String,
+    pub title: String,
+    pub seconds: f64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LanWebStatus {
@@ -36,11 +46,22 @@ struct RunningServer {
 
 pub struct LanWebManager {
     inner: Mutex<Option<RunningServer>>,
+    handoff: Mutex<Option<HandoffState>>,
 }
 
 impl LanWebManager {
     pub fn new() -> Self {
-        Self { inner: Mutex::new(None) }
+        Self { inner: Mutex::new(None), handoff: Mutex::new(None) }
+    }
+
+    pub fn set_handoff(&self, state: HandoffState) {
+        if let Ok(mut g) = self.handoff.lock() {
+            *g = Some(state);
+        }
+    }
+
+    pub fn get_handoff(&self) -> Option<HandoffState> {
+        self.handoff.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn status(&self) -> LanWebStatus {
@@ -166,6 +187,9 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
     if path == "/" || path == "/index.html" {
         return write_response(&mut socket, "200 OK", "text/html; charset=utf-8", WEB_HTML.as_bytes(), None).await;
     }
+    if path == "/manifest.json" {
+        return write_response(&mut socket, "200 OK", "application/manifest+json", PWA_MANIFEST.as_bytes(), None).await;
+    }
 
     if path == "/api/auth" && method == "POST" {
         let given = serde_json::from_str::<Value>(body)
@@ -269,6 +293,21 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
         "/api/torrent_stats" => {
             let sid = query.get("sid").cloned().unwrap_or_default();
             answer(Ok(core.streams.torrent_stats(&sid)))
+        }
+        "/api/handoff" => answer(Ok(core.lan_web.get_handoff())),
+        "/api/dlna/discover" => answer(crate::dlna::discover(&core.router).await),
+        "/api/dlna/cast" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+            let ctrl = parsed.get("control_url").and_then(Value::as_str).unwrap_or_default().to_string();
+            let media = parsed.get("media_url").and_then(Value::as_str).unwrap_or_default().to_string();
+            let title = parsed.get("title").and_then(Value::as_str).unwrap_or("FluxPlay").to_string();
+            let full_media = if media.starts_with('/') {
+                let base = core.lan_web.status().url;
+                format!("{base}{media}")
+            } else {
+                media
+            };
+            answer(crate::dlna::cast(&ctrl, &full_media, &title).await)
         }
         "/api/rules" => answer(Ok(core.providers.mytv().rules().list())),
         "/api/favorites" => answer(Ok(core.auth.list_favorites(None))),
