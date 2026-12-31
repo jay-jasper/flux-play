@@ -366,6 +366,14 @@ export interface LocalEbook {
   title: string;
   chapters: { id: string; title: string; paragraphs: string[] }[];
 }
+export interface SubsonicSong {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  stream_url: string;
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -605,4 +613,7 @@ export const api = {
     wait<RadioStation[]>(native().searchRadioStations(query, tag)),
   fetchHotBoard: (source: string) => wait<HotTopic[]>(native().fetchHotBoard(source)),
   parseLocalEbook: (path: string) => open<LocalEbook>(native().parseLocalEbook(path)),
+  subsonicListSongs: (server: string, user: string, password: string, query: string) =>
+    wait<SubsonicSong[]>(native().subsonicListSongs(server, user, password, query)),
+  fetchRssFeed: (url: string) => wait<HotTopic[]>(native().fetchRssFeed(url)),
 };

@@ -233,6 +233,26 @@ export function restorePrefs() {
   usualQuality.set(saved("quality"));
   railSide.set(saved("rail_side") === "right" ? "right" : "left");
   danmakuBlocked.set(words(saved("danmaku_blocked")));
+  hiddenModules.set(readHiddenModules());
+}
+
+const HIDDEN_MODULES_KEY = "rail_hidden_modules";
+function readHiddenModules(): string[] {
+  try {
+    const arr = JSON.parse(saved(HIDDEN_MODULES_KEY) || "[]");
+    return Array.isArray(arr) ? (arr as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+export const hiddenModules = signal<string[]>([]);
+export const isModuleVisible = (id: string) => id === "home" || id === "settings" || !hiddenModules().includes(id);
+export function toggleModuleVisible(id: string) {
+  if (id === "home" || id === "settings") return;
+  const cur = untracked(hiddenModules);
+  const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+  hiddenModules.set(next);
+  save(HIDDEN_MODULES_KEY, JSON.stringify(next));
 }
 
 /** The keys of the player's look and of danmaku, to be reset on their own. */

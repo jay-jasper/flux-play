@@ -1460,9 +1460,31 @@ impl FluxEngine {
         .await
     }
 
-    /// Parses a local TXT / Markdown ebook into structured chapters and paragraphs.
+    /// Parses a local TXT / Markdown / EPUB ebook into structured chapters and paragraphs.
     pub fn parse_local_ebook(&self, path: String) -> String {
         answer(plaza::parse_local_ebook(&path))
+    }
+
+    /// Lists or searches songs from a Navidrome / Subsonic / Airsonic server with direct stream URLs.
+    pub async fn subsonic_list_songs(
+        this: Instance<Self>,
+        server: String,
+        user: String,
+        password: String,
+        query: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            plaza::subsonic_list_songs(&core.router, &server, &user, &password, &query).await
+        })
+        .await
+    }
+
+    /// Fetches and parses a custom RSS 2.0 or Atom XML subscription feed.
+    pub async fn fetch_rss_feed(this: Instance<Self>, url: String) -> String {
+        Self::run(this, |core| async move {
+            plaza::fetch_rss_feed(&core.router, &url).await
+        })
+        .await
     }
 }
 

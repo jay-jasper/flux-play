@@ -5,7 +5,7 @@ import { track } from "../stores/audio";
 import { downloads, isActive } from "../stores/library";
 import { dueCards } from "../stores/study";
 import { cells, stageOpen } from "../stores/live";
-import { railHides, railSide } from "../stores/prefs";
+import { isModuleVisible, railHides, railSide } from "../stores/prefs";
 import { glass, lit, unlit } from "../ui/glass";
 import { hoverIntent } from "../ui/hover";
 import { EDGE, Hint, Icon, Logo, RAIL } from "../ui/kit";
@@ -130,7 +130,9 @@ export function Rail() {
           }}
         >
           <Scroll contentStyle={{ padding: 6, gap: 2 }}>
-            {GROUPS.flatMap((g, i) => [...(i > 0 ? [<Line />] : []), ...g.map((s) => <Entry to={s} />)])}
+            {GROUPS.map((g) => g.filter(isModuleVisible))
+              .filter((g) => g.length > 0)
+              .flatMap((g, i) => [...(i > 0 ? [<Line />] : []), ...g.map((s) => <Entry to={s} />)])}
           </Scroll>
         </View>
         {railHides() ? (

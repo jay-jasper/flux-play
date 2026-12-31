@@ -191,6 +191,18 @@ function General() {
           <Pick label="侧栏位置" items={SIDES} value={prefs.railSide()} onChange={(v) => prefs.setRailSide(v as prefs.Side)} />
         </Row>
         <PrefRow title="收到边缘" hint="平时只留一条短线，鼠标移到那一侧边缘时滑出；关掉后一直显示图标" of={prefs.railHides} />
+        <View class="border-t border-border" style={{ paddingVertical: 12, gap: 8 }}>
+          <Text class="text-[13px] font-medium text-foreground">模块按需开关（点击显示或隐藏侧栏图标）</Text>
+          <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+            {(["wallpaper", "plaza", "study", "anime", "bilibili", "youtube", "douyin", "tiktok", "renren", "hongguo", "novel", "audio", "podcast", "live", "local", "sources"] as Screen[]).map((id) => (
+              <TextButton
+                kind={prefs.isModuleVisible(id) ? "primary" : undefined}
+                label={SCREEN_TITLES[id]}
+                onPress={() => prefs.toggleModuleVisible(id)}
+              />
+            ))}
+          </View>
+        </View>
       </Group>
       <Group title="办公隐私与摄像头手势">
         <Row first title="办公隐私模式（Cmd+Shift+O）" hint="一键隐藏于会议共享屏幕、无痕不写历史、伪装标题并将音量限制在 25% 以内">

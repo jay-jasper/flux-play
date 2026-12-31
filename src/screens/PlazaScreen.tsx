@@ -1,9 +1,9 @@
 import { Scroll, Text, Video, View, effect, openUrl, signal, untracked, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
-import { api, message, type HotTopic, type LocalEbook, type RadioStation } from "../bridge/engine";
+import { api, message, type HotTopic, type LocalEbook, type RadioStation, type SubsonicSong } from "../bridge/engine";
 import { generateWatchBuddyComment } from "../stores/ai";
-import { say } from "../stores/app";
+import { save, saved, say } from "../stores/app";
 import { glass } from "../ui/glass";
 import { BOTTOM, FIELD, Header, Loading, SearchBox, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
 
@@ -118,11 +118,51 @@ const stations = signal<RadioStation[]>([]);
 const radioLoading = signal(false);
 const playingRadio = signal<RadioStation | null>(null);
 const radioPaused = signal(false);
+const radioSubMode = signal<"global" | "subsonic">("global");
+const subServer = signal(saved("subsonic_server") || "");
+const subUser = signal(saved("subsonic_user") || "");
+const subPass = signal(saved("subsonic_pass") || "");
+const subQuery = signal("");
+const subSongs = signal<SubsonicSong[]>([]);
+const subLoading = signal(false);
 
-// News state
+// News & RSS state
 const newsSource = signal("bangumi");
 const topics = signal<HotTopic[]>([]);
 const newsLoading = signal(false);
+const rssUrl = signal(saved("custom_rss_url") || "");
+
+async function loadSubsonic() {
+  const srv = untracked(subServer).trim();
+  const usr = untracked(subUser).trim();
+  const pwd = untracked(subPass);
+  if (!srv || !usr) return say("请先填写 Navidrome / Subsonic 服务器地址与用户名");
+  save("subsonic_server", srv);
+  save("subsonic_user", usr);
+  save("subsonic_pass", pwd);
+  subLoading.set(true);
+  try {
+    subSongs.set(await api.subsonicListSongs(srv, usr, pwd, untracked(subQuery)));
+  } catch (e) {
+    say(`连接私人音乐服失败：${message(e)}`);
+  } finally {
+    subLoading.set(false);
+  }
+}
+
+async function loadCustomRss() {
+  const u = untracked(rssUrl).trim();
+  if (!u) return say("请输入 RSS / Atom 订阅链接");
+  save("custom_rss_url", u);
+  newsLoading.set(true);
+  try {
+    topics.set(await api.fetchRssFeed(u));
+  } catch (e) {
+    say(`RSS 解析失败：${message(e)}`);
+  } finally {
+    newsLoading.set(false);
+  }
+}
 
 // TRPG state
 const trpgScenario = signal(TRPG_SCENARIOS[0]!);
@@ -237,9 +277,9 @@ function clickMine(idx: number) {
 async function importEbook() {
   try {
     const path = await FileDialog.openFile({
-      title: "打开本地 TXT / Markdown 电子书",
+      title: "打开本地 EPUB / TXT / Markdown 电子书",
       buttonLabel: "打开",
-      filters: [{ name: "电子书", extensions: ["txt", "md", "markdown"] }],
+      filters: [{ name: "电子书", extensions: ["epub", "txt", "md", "markdown"] }],
     });
     if (!path) return;
     const parsed = api.parseLocalEbook(path);
@@ -290,7 +330,7 @@ export function PlazaScreen() {
             width={200}
           />
         ) : activeTab() === "ebook" ? (
-          <TextButton kind="primary" label="打开本地 TXT / MD 电子书" onPress={() => void importEbook()} />
+          <TextButton kind="primary" label="打开 EPUB / TXT / MD 电子书" onPress={() => void importEbook()} />
         ) : null}
       </Header>
 
@@ -316,38 +356,83 @@ export function PlazaScreen() {
                   </View>
                 </View>
               ) : null}
-              <View class="flex-row flex-wrap" style={{ gap: 8 }}>
-                {RADIO_TAGS.map((t) => (
-                  <TextButton
-                    kind={radioTag() === t.id ? "primary" : undefined}
-                    label={t.label}
-                    onPress={() => {
-                      radioTag.set(t.id);
-                      radioQuery.set("");
-                      void loadRadio();
-                    }}
-                  />
-                ))}
-              </View>
-              {radioLoading() ? (
-                <Loading label="正在连接全球网络电台目录…" />
-              ) : (
-                <View class="flex-row flex-wrap" style={{ gap: 10 }}>
-                  {stations().map((s) => (
-                    <Button
-                      onPress={() => {
-                        playingRadio.set(s);
-                        radioPaused.set(false);
-                        say(`正在播放电台：${s.name}`);
-                      }}
-                      style={{ ...glass("panel"), width: "49%", borderRadius: 16, padding: 14, alignItems: "flex-start", gap: 4 }}
-                    >
-                      <Text class="text-[14px] font-semibold text-foreground line-clamp-1">{s.name}</Text>
-                      <Text class="text-[12px] text-muted-foreground line-clamp-1">{`${s.country || "全球"} · ${s.bitrate || 128}k · ${s.tags}`}</Text>
-                    </Button>
-                  ))}
-                </View>
-              )}
+              <Tabs
+                items={[
+                  { value: "global", title: "🌍 全球 30,000+ 电台" },
+                  { value: "subsonic", title: "🎵 Navidrome / Subsonic 私人音乐服" },
+                ]}
+                value={radioSubMode()}
+                onChange={(v) => radioSubMode.set(v as "global" | "subsonic")}
+              />
+              {() =>
+                radioSubMode() === "subsonic" ? (
+                  <View style={{ gap: 12 }}>
+                    <View style={{ ...glass("panel"), borderRadius: 18, padding: 14, gap: 8 }}>
+                      <Text class="text-[13px] font-semibold text-foreground">直连 NAS 私人无损音乐服（Navidrome / Subsonic / Airsonic）</Text>
+                      <View class="flex-row items-center" style={{ gap: 8 }}>
+                        <Input class={FIELD} accessibilityLabel="服务器地址" placeholder="http://192.168.1.10:4533" value={subServer()} onChange={(e) => subServer.set(e.value)} />
+                        <Input class={FIELD} accessibilityLabel="用户名" placeholder="用户名" value={subUser()} onChange={(e) => subUser.set(e.value)} />
+                        <Input class={FIELD} accessibilityLabel="密码" placeholder="密码" value={subPass()} onChange={(e) => subPass.set(e.value)} />
+                        <TextButton kind="primary" label={subLoading() ? "连接中…" : "连接/随机曲库"} disabled={subLoading()} onPress={() => void loadSubsonic()} />
+                      </View>
+                      <View class="flex-row items-center" style={{ gap: 8 }}>
+                        <Input class={FIELD} accessibilityLabel="搜索曲目" placeholder="搜索私人音乐库中的歌曲或歌手…" value={subQuery()} onChange={(e) => subQuery.set(e.value)} onSubmit={() => void loadSubsonic()} />
+                        <TextButton label="搜索" onPress={() => void loadSubsonic()} />
+                      </View>
+                    </View>
+                    <View class="flex-row flex-wrap" style={{ gap: 10 }}>
+                      {subSongs().map((s) => (
+                        <Button
+                          onPress={() => {
+                            playingRadio.set({ id: s.id, name: `${s.title} - ${s.artist}`, url: s.stream_url, country: s.album || "Navidrome", tags: "无损直连", favicon: "", bitrate: 320 });
+                            radioPaused.set(false);
+                            say(`正在播放：${s.title}`);
+                          }}
+                          style={{ ...glass("panel"), width: "49%", borderRadius: 16, padding: 14, alignItems: "flex-start", gap: 4 }}
+                        >
+                          <Text class="text-[14px] font-semibold text-foreground line-clamp-1">{s.title}</Text>
+                          <Text class="text-[12px] text-muted-foreground line-clamp-1">{`${s.artist} · ${s.album}`}</Text>
+                        </Button>
+                      ))}
+                    </View>
+                  </View>
+                ) : (
+                  <View style={{ gap: 12 }}>
+                    <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+                      {RADIO_TAGS.map((t) => (
+                        <TextButton
+                          kind={radioTag() === t.id ? "primary" : undefined}
+                          label={t.label}
+                          onPress={() => {
+                            radioTag.set(t.id);
+                            radioQuery.set("");
+                            void loadRadio();
+                          }}
+                        />
+                      ))}
+                    </View>
+                    {radioLoading() ? (
+                      <Loading label="正在连接全球网络电台目录…" />
+                    ) : (
+                      <View class="flex-row flex-wrap" style={{ gap: 10 }}>
+                        {stations().map((s) => (
+                          <Button
+                            onPress={() => {
+                              playingRadio.set(s);
+                              radioPaused.set(false);
+                              say(`正在播放电台：${s.name}`);
+                            }}
+                            style={{ ...glass("panel"), width: "49%", borderRadius: 16, padding: 14, alignItems: "flex-start", gap: 4 }}
+                          >
+                            <Text class="text-[14px] font-semibold text-foreground line-clamp-1">{s.name}</Text>
+                            <Text class="text-[12px] text-muted-foreground line-clamp-1">{`${s.country || "全球"} · ${s.bitrate || 128}k · ${s.tags}`}</Text>
+                          </Button>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                )
+              }
             </View>
           ) : activeTab() === "news" ? (
             <View style={{ gap: 12 }}>
@@ -357,13 +442,31 @@ export function PlazaScreen() {
                   { value: "hn", title: "Hacker News" },
                   { value: "github", title: "GitHub Trending" },
                   { value: "v2ex", title: "V2EX 热门" },
+                  { value: "rss", title: "📡 自定义 RSS" },
                 ]}
                 value={newsSource()}
                 onChange={(v) => {
                   newsSource.set(v);
-                  void loadNews();
+                  if (v === "rss") {
+                    if (untracked(rssUrl).trim()) void loadCustomRss();
+                  } else {
+                    void loadNews();
+                  }
                 }}
               />
+              {newsSource() === "rss" ? (
+                <View class="flex-row items-center" style={{ gap: 8 }}>
+                  <Input
+                    class={FIELD}
+                    accessibilityLabel="RSS 订阅地址"
+                    placeholder="输入任意 RSS / Atom XML 订阅地址（如 https://sspai.com/feed）…"
+                    value={rssUrl()}
+                    onChange={(e) => rssUrl.set(e.value)}
+                    onSubmit={() => void loadCustomRss()}
+                  />
+                  <TextButton kind="primary" label="拉取订阅" onPress={() => void loadCustomRss()} />
+                </View>
+              ) : null}
               {newsLoading() ? (
                 <Loading label="正在抓取实时热榜…" />
               ) : (

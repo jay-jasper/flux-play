@@ -1,4 +1,4 @@
-import { Image, Scroll, Text, View, cleanup, effect, signal, untracked, windowSize } from "nsh";
+import { Image, Scroll, Text, Video, View, cleanup, effect, signal, untracked, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { api, message, type WallpaperItem } from "../bridge/engine";
@@ -41,7 +41,26 @@ const applying = signal(false);
 const favs = signal<WallpaperItem[]>(readFavs());
 const localWalls = signal<string[]>([]);
 const ambientUrl = signal("");
+const motionVideoPath = signal("");
+const showAmbientClock = signal(true);
 const clockText = signal("");
+let motionRef: { seek: (s: number) => void } | null = null;
+
+async function pickMotionVideo() {
+  try {
+    const path = await FileDialog.openFile({
+      title: "选择动态视频壁纸（MP4 / MOV / WebM）",
+      buttonLabel: "设为动态壁纸",
+      filters: [{ name: "动态壁纸视频", extensions: ["mp4", "mov", "webm", "m4v"] }],
+    });
+    if (!path) return;
+    motionVideoPath.set(`file://${path}`);
+    tab.set("ambient");
+    say("已载入动态视频壁纸");
+  } catch (e) {
+    say(message(e));
+  }
+}
 
 function toggleFavWall(w: WallpaperItem) {
   const cur = untracked(favs);
@@ -158,28 +177,49 @@ export function WallpaperScreen() {
         tab() === "ambient" ? (
           <View class="flex-1" style={{ width: width(), paddingTop: underHeader(), paddingBottom: BOTTOM }}>
             <View style={{ ...glass("sheet"), flex: 1, borderRadius: 28, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
-              {ambientUrl() ? (
+              {motionVideoPath() ? (
+                <Video
+                  ref={(r) => { motionRef = r; }}
+                  src={motionVideoPath()}
+                  paused={false}
+                  muted
+                  onEnd={() => motionRef?.seek(0)}
+                  style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, objectFit: "cover" }}
+                />
+              ) : ambientUrl() ? (
                 <Image src={ambientUrl()} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, objectFit: "cover" }} />
               ) : null}
-              <View style={{ ...glass("panel"), borderRadius: 28, paddingHorizontal: 40, paddingVertical: 28, alignItems: "center", gap: 8 }}>
-                <Text class="text-[64px] font-bold text-foreground tabular-nums">{clockText()}</Text>
-                <Text class="text-[14px] text-muted-foreground">{new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</Text>
-                <View class="flex-row" style={{ gap: 10, marginTop: 10 }}>
-                  <TextButton
-                    label="随机切换背景"
-                    onPress={() => {
-                      const pool = [...favs(), ...items()];
-                      if (pool.length) {
-                        const pick = pool[Math.floor(Math.random() * pool.length)]!;
-                        ambientUrl.set(pick.url);
-                      }
-                    }}
-                  />
-                  {ambientUrl() ? (
-                    <TextButton kind="primary" label="设为桌面壁纸" disabled={applying()} onPress={() => void applyWallpaper(ambientUrl(), "ambient")} />
-                  ) : null}
+              {showAmbientClock() ? (
+                <View style={{ ...glass("panel"), borderRadius: 28, paddingHorizontal: 40, paddingVertical: 28, alignItems: "center", gap: 8 }}>
+                  <Text class="text-[64px] font-bold text-foreground tabular-nums">{clockText()}</Text>
+                  <Text class="text-[14px] text-muted-foreground">{new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</Text>
+                  <View class="flex-row flex-wrap justify-center" style={{ gap: 10, marginTop: 10 }}>
+                    <TextButton label="🎬 导入动态视频壁纸" onPress={() => void pickMotionVideo()} />
+                    {motionVideoPath() ? (
+                      <TextButton label="切回静态背景" onPress={() => motionVideoPath.set("")} />
+                    ) : null}
+                    <TextButton
+                      label="随机切换背景"
+                      onPress={() => {
+                        motionVideoPath.set("");
+                        const pool = [...favs(), ...items()];
+                        if (pool.length) {
+                          const pick = pool[Math.floor(Math.random() * pool.length)]!;
+                          ambientUrl.set(pick.url);
+                        }
+                      }}
+                    />
+                    <TextButton label="隐藏时钟" onPress={() => showAmbientClock.set(false)} />
+                    {ambientUrl() && !motionVideoPath() ? (
+                      <TextButton kind="primary" label="设为桌面壁纸" disabled={applying()} onPress={() => void applyWallpaper(ambientUrl(), "ambient")} />
+                    ) : null}
+                  </View>
                 </View>
-              </View>
+              ) : (
+                <View style={{ position: "absolute", right: 20, bottom: 20 }}>
+                  <TextButton label="显示时钟与控制" onPress={() => showAmbientClock.set(true)} />
+                </View>
+              )}
             </View>
           </View>
         ) : tab() === "library" ? (
