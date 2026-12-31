@@ -18,7 +18,8 @@ use tokio::task::JoinHandle;
 use crate::{Core, answer};
 
 const WEB_HTML: &str = include_str!("lan_web.html");
-const PWA_MANIFEST: &str = r##"{"name":"FluxPlay 局域网影院","short_name":"FluxPlay","start_url":"/","display":"standalone","background_color":"#0b0f17","theme_color":"#0b0f17"}"##;
+const APP_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#6366f1"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="#0b0f17"/><rect x="36" y="36" width="440" height="440" rx="92" fill="url(#g)" opacity=".18"/><path d="M196 156l172 100-172 100z" fill="url(#g)"/></svg>"##;
+const PWA_MANIFEST: &str = r##"{"name":"FluxPlay 随身影院","short_name":"FluxPlay","start_url":"/","display":"standalone","background_color":"#0b0f17","theme_color":"#0b0f17","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}"##;
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct HandoffState {
@@ -317,6 +318,9 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
     if path == "/manifest.json" {
         return write_response(&mut socket, "200 OK", "application/manifest+json", PWA_MANIFEST.as_bytes(), None).await;
     }
+    if path == "/icon.svg" {
+        return write_response(&mut socket, "200 OK", "image/svg+xml", APP_ICON_SVG.as_bytes(), None).await;
+    }
 
     if path == "/api/auth" && method == "POST" {
         let given = serde_json::from_str::<Value>(&body)
@@ -355,10 +359,22 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             .map(|(_, v)| v.into_owned())
             .unwrap_or_else(|| file_name.to_string());
         let base = core.downloads.download_dir();
-        let candidates = [base.join("学习卡片").join(&decoded), base.join("截图").join(&decoded)];
+        let candidates = [
+            base.join("学习卡片").join(&decoded),
+            base.join("截图").join(&decoded),
+            base.join("剪辑").join(&decoded),
+        ];
         for p in candidates {
             if let Ok(bytes) = tokio::fs::read(&p).await {
-                let mime = if decoded.ends_with(".mp3") { "audio/mpeg" } else { "image/png" };
+                let mime = if decoded.ends_with(".mp3") {
+                    "audio/mpeg"
+                } else if decoded.ends_with(".gif") {
+                    "image/gif"
+                } else if decoded.ends_with(".mp4") {
+                    "video/mp4"
+                } else {
+                    "image/png"
+                };
                 return write_response(&mut socket, "200 OK", mime, &bytes, None).await;
             }
         }
@@ -678,6 +694,69 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
             answer(Ok(true))
         }
+        "/api/skip_times" => {
+            let title = query.get("title").cloned().unwrap_or_default();
+            let ep = query.get("ep").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
+            answer(crate::tools::fetch_skip_times(&core.router, &title, ep).await)
+        }
+        "/api/subtitles/search" => {
+            let q = query.get("q").cloned().unwrap_or_default();
+            answer(crate::tools::search_online_subtitles(&core.router, &q).await)
+        }
+        "/api/subtitles/load" => {
+            let u = query.get("url").cloned().unwrap_or_default();
+            answer(crate::tools::download_online_subtitle(&core.router, &u).await)
+        }
+        "/api/clip" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let media = parsed.get("url").and_then(Value::as_str).unwrap_or_default();
+            let full_url = if media.starts_with("/stream/") {
+                format!("http://{}/{}", core.streams.addr(), &media["/stream/".len()..])
+            } else {
+                media.to_string()
+            };
+            let start = parsed.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+            let dur = parsed.get("duration").and_then(Value::as_f64).unwrap_or(5.0);
+            let fmt = parsed.get("format").and_then(Value::as_str).unwrap_or("gif");
+            let name = parsed.get("name").and_then(Value::as_str).unwrap_or("clip");
+            let dir = core.downloads.download_dir();
+            let res = crate::tools::export_clip(&dir, &full_url, start, dur, fmt, name).await.map(|p| {
+                let file = std::path::Path::new(&p)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                json!({ "path": p, "file": file, "url": format!("/api/study/media/{file}") })
+            });
+            answer(res)
+        }
+        "/api/cache/stats" => answer(Ok(crate::tools::cache_stats(&core.downloads.download_dir()))),
+        "/api/cache/clear" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let max_mb = parsed.get("max_mb").and_then(Value::as_u64).unwrap_or(0);
+            answer(Ok(crate::tools::clear_cache_lru(&core.downloads.download_dir(), max_mb)))
+        }
+        "/api/diagnostics" => answer(Ok(crate::tools::run_diagnostics(&core).await)),
+        "/api/study/summarize" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let title = parsed.get("title").and_then(Value::as_str).unwrap_or_default();
+            let transcript = parsed.get("transcript").and_then(Value::as_str).unwrap_or_default();
+            answer(summarize_with_ai(&core, title, transcript).await)
+        }
+        "/api/study/roleplay" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let words: Vec<String> = parsed
+                .get("words")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let history: Vec<Value> = parsed
+                .get("history")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            answer(roleplay_with_ai(&core, &words, &history).await)
+        }
         "/api/study/explain" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let line = parsed.get("line").and_then(Value::as_str).unwrap_or_default().trim().to_string();
@@ -866,4 +945,88 @@ async fn explain_line_with_ai(core: &Core, line: &str) -> FluxResult<Value> {
         .trim();
     serde_json::from_str::<Value>(clean)
         .map_err(|_| FluxError::ParseError(format!("AI 返回格式非 JSON：{clean}")))
+}
+
+async fn call_ai_json(core: &Core, system: &str, messages: Vec<Value>) -> FluxResult<Value> {
+    let base = core
+        .auth
+        .get_setting("ai_base_url")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://api.deepseek.com/v1".to_string());
+    let key = core.auth.get_setting("ai_api_key").unwrap_or_default();
+    let model = core
+        .auth
+        .get_setting("ai_model")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "deepseek-chat".to_string());
+    if key.trim().is_empty() && !base.contains("127.0.0.1") && !base.contains("localhost") {
+        return Err(FluxError::AuthRequired("请先在桌面端「设置 → AI 外语学习」配置 API Key".into()));
+    }
+    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let mut full_msgs = vec![json!({ "role": "system", "content": system })];
+    full_msgs.extend(messages);
+    let payload = json!({
+        "model": model,
+        "temperature": 0.4,
+        "messages": full_msgs
+    });
+    let mut headers = HashMap::new();
+    if !key.trim().is_empty() {
+        headers.insert("Authorization".to_string(), format!("Bearer {}", key.trim()));
+    }
+    let opts = RequestOptions {
+        headers,
+        timeout: std::time::Duration::from_secs(35),
+        max_retries: 0,
+    };
+    let resp = core
+        .router
+        .post_bytes(
+            RoutePolicy::Direct,
+            &endpoint,
+            "application/json",
+            payload.to_string().into_bytes(),
+            &opts,
+        )
+        .await?;
+    let v: Value = serde_json::from_slice(&resp.body)
+        .map_err(|e| FluxError::ParseError(format!("AI 响应解析失败：{e}")))?;
+    let content = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let clean = content
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    serde_json::from_str::<Value>(clean)
+        .map_err(|_| FluxError::ParseError(format!("AI 返回格式非 JSON：{clean}")))
+}
+
+async fn summarize_with_ai(core: &Core, title: &str, transcript: &str) -> FluxResult<Value> {
+    if transcript.trim().is_empty() {
+        return Err(FluxError::InvalidArgument("请先在线挂载字幕后再生成 AI 总结".into()));
+    }
+    let clipped: String = transcript.chars().take(12000).collect();
+    let sys = r#"你是专业视频内容分析师。根据带时间戳的字幕，严格输出纯 JSON：{"summary":"100字内核心总结","keypoints":["要点1","要点2","要点3"],"chapters":[{"time_sec":12,"title":"章节短标题","desc":"一句话简介"}]}"#;
+    call_ai_json(
+        core,
+        sys,
+        vec![json!({ "role": "user", "content": format!("视频标题：{title}\n字幕：\n{clipped}") })],
+    )
+    .await
+}
+
+async fn roleplay_with_ai(core: &Core, words: &[String], history: &[Value]) -> FluxResult<Value> {
+    let w = if words.is_empty() { "日常问候".to_string() } else { words.join("、") };
+    let sys = format!(
+        r#"你是轻松有趣的动漫/影视外语口语陪练伙伴。用目标外语自然对话并引导运用这些生词：{w}。严格返回纯 JSON：{{"reply":"外语回复(1~2句)","translation":"中文翻译","feedback":"对用户上一句的简短点评或表达建议"}}"#
+    );
+    let msgs = if history.is_empty() {
+        vec![json!({ "role": "user", "content": "请开始一段简短有趣的日常情景对话，先打招呼并提一个问题。" })]
+    } else {
+        history.to_vec()
+    };
+    call_ai_json(core, &sys, msgs).await
 }

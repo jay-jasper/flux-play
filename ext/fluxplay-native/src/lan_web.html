@@ -6,6 +6,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#0b0f17" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
   <title>FluxPlay 随身影院</title>
   <style>
@@ -281,6 +283,40 @@
       transition: opacity 0.2s;
     }
     .seek-pill.show { opacity: 1; }
+    .sub-overlay {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 38px;
+      text-align: center;
+      pointer-events: auto;
+      z-index: 6;
+    }
+    .sub-overlay span {
+      display: inline-block;
+      background: rgba(3, 6, 12, 0.78);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.45;
+      padding: 4px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .skip-pill {
+      position: absolute;
+      right: 12px;
+      bottom: 48px;
+      z-index: 7;
+      background: rgba(56, 189, 248, 0.94);
+      color: #04121d;
+      border: 0;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      display: none;
+    }
 
     /* List items */
     .list-item {
@@ -477,11 +513,13 @@
     let discoverPlat = "bilibili";
     let librarySub = "favorites";
     let studySub = "review";
-    let hls = null, btTimer = null, historyTimer = null, dmTimer = null, remoteTimer = null, partyTimer = null;
+    let hls = null, btTimer = null, historyTimer = null, dmTimer = null, remoteTimer = null, partyTimer = null, sleepTimer = null;
     let dmList = [], dmEnabled = true, dmIdx = 0;
     let curPlaying = null;
     let mediaRec = null, recChunks = [], recAudioUrl = "";
     let activePartyRoom = "", partyRole = "guest", partyLastMsgId = 0;
+    let skipSegs = [], subCues = [], subShiftSec = 0, sleepEndOfEp = false;
+    let rpHistory = [];
 
     // Safari light-dismiss fallback for <dialog closedby="any">
     if (!("closedBy" in HTMLDialogElement.prototype)) {
@@ -558,7 +596,12 @@
       if (dmTimer) { clearInterval(dmTimer); dmTimer = null; }
       if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; }
       if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
+      if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
       dmList = [];
+      skipSegs = [];
+      subCues = [];
+      subShiftSec = 0;
+      sleepEndOfEp = false;
       curPlaying = null;
     }
 
@@ -737,6 +780,8 @@
           <div class="video-wrap" id="vidWrap">
             <video id="vid" controls autoplay playsinline></video>
             <div id="dmLayer" class="danmaku-layer"></div>
+            <div id="subOverlay" class="sub-overlay"></div>
+            <button type="button" id="skipPill" class="skip-pill" onclick="jumpActiveSkip()">跳过片头 ⏭</button>
             <div id="btHud" class="bt-hud"></div>
             <div id="seekPill" class="seek-pill"></div>
           </div>
@@ -749,18 +794,50 @@
               <option value="1.5">1.5x</option>
               <option value="2">2.0x</option>
             </select>
+            <select id="sleepSel" onchange="setSleepTimer(this.value)" aria-label="睡眠定时">
+              <option value="0">睡眠定时</option>
+              <option value="15">15分钟</option>
+              <option value="30">30分钟</option>
+              <option value="60">60分钟</option>
+              <option value="ep">播完本集</option>
+            </select>
             <button type="button" class="pill ${dmEnabled ? "active" : ""}" id="dmBtn" onclick="toggleDm()">弹幕</button>
+            <button type="button" class="pill" onclick="openSubSearch()">搜挂字幕</button>
+            <button type="button" class="pill" onclick="exportMobileGif()">导 5s GIF</button>
+            <button type="button" class="pill" onclick="runMobileSummary()">AI 总结</button>
             <button type="button" class="pill" onclick="castDlna()">DLNA 投屏</button>
             <button type="button" class="pill" onclick="pushHandoff()">推回桌面</button>
-            <button type="button" class="pill" onclick="createPartyFromCurrent()">🍿 建一起看房间</button>
+            <button type="button" class="pill" onclick="createPartyFromCurrent()">🍿 一起看</button>
           </div>
           <p id="playStatus" class="muted" style="margin-top:8px;">正在解析播放地址...</p>
+          <div id="playerExtra" class="col" style="margin-top:10px;"></div>
         </div>`;
 
-      // Double-tap left/right to seek ±10s
-      let lastTap = 0;
+      // Double-tap left/right to seek ±10s + Long-press for 2.0x speed
+      let lastTap = 0, holdT = null, held2x = false, prevRate = 1;
       const wrap = document.getElementById("vidWrap");
+      wrap.addEventListener("touchstart", () => {
+        holdT = setTimeout(() => {
+          const vid = document.getElementById("vid");
+          if (vid && !vid.paused) {
+            prevRate = vid.playbackRate || 1;
+            vid.playbackRate = 2.0;
+            held2x = true;
+            const pill = document.getElementById("seekPill");
+            pill.textContent = "2.0x 倍速快进中 ⏩";
+            pill.classList.add("show");
+          }
+        }, 480);
+      }, { passive: true });
       wrap.addEventListener("touchend", (e) => {
+        clearTimeout(holdT);
+        if (held2x) {
+          held2x = false;
+          const vid = document.getElementById("vid");
+          if (vid) vid.playbackRate = prevRate;
+          document.getElementById("seekPill").classList.remove("show");
+          return;
+        }
         const now = Date.now();
         if (now - lastTap < 280) {
           const rect = wrap.getBoundingClientRect();
@@ -809,6 +886,39 @@
           navigator.mediaSession.setActionHandler("seekbackward", () => { vid.currentTime = Math.max(0, vid.currentTime - 10); });
           navigator.mediaSession.setActionHandler("seekforward", () => { vid.currentTime += 10; });
         }
+
+        // Load AniSkip OP/ED segments
+        api(`/api/skip_times?title=${encodeURIComponent(curPlaying.title)}&ep=1`)
+          .then(segs => { if (Array.isArray(segs)) skipSegs = segs; })
+          .catch(() => {});
+
+        vid.addEventListener("timeupdate", () => {
+          const t = vid.currentTime || 0;
+          const pill = document.getElementById("skipPill");
+          if (pill) {
+            const seg = skipSegs.find(s => t >= s.start && t < s.end - 1);
+            if (seg) {
+              window.__activeSkip = seg;
+              pill.textContent = seg.skip_type === "ed" ? "跳过片尾 ⏭" : "跳过片头 ⏭";
+              pill.style.display = "block";
+            } else {
+              window.__activeSkip = null;
+              pill.style.display = "none";
+            }
+          }
+          const subBox = document.getElementById("subOverlay");
+          if (subBox && subCues.length) {
+            const ms = (t - subShiftSec) * 1000;
+            const cue = subCues.find(c => c.start_ms <= ms && ms < c.end_ms);
+            subBox.innerHTML = cue ? `<span onclick='explainSubtitleLine(${JSON.stringify(cue.text)})'>${esc(cue.text)}</span>` : "";
+          }
+        });
+        vid.addEventListener("ended", () => {
+          if (sleepEndOfEp) {
+            sleepEndOfEp = false;
+            toast("本集已播完，睡眠定时已暂停播放");
+          }
+        });
 
         // Load Danmaku in background
         api(`/api/danmaku?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(ep || id)}`)
@@ -894,6 +1004,169 @@
     function skipOp() {
       const vid = document.getElementById("vid");
       if (vid && !isNaN(vid.currentTime)) vid.currentTime += 85;
+    }
+
+    function jumpActiveSkip() {
+      const vid = document.getElementById("vid");
+      const seg = window.__activeSkip;
+      if (vid && seg) {
+        vid.currentTime = seg.end;
+        toast(seg.skip_type === "ed" ? "已跳过片尾" : "已跳过片头");
+      }
+    }
+
+    function setSleepTimer(val) {
+      if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+      sleepEndOfEp = false;
+      if (val === "ep") {
+        sleepEndOfEp = true;
+        toast("已设置：播完本集后停止");
+        return;
+      }
+      const mins = Number(val) || 0;
+      if (mins > 0) {
+        sleepTimer = setTimeout(() => {
+          const vid = document.getElementById("vid");
+          if (vid && !vid.paused) vid.pause();
+          toast(`睡眠定时（${mins}分钟）已自动暂停`);
+        }, mins * 60_000);
+        toast(`已设置睡眠定时：${mins} 分钟后暂停`);
+      }
+    }
+
+    async function openSubSearch() {
+      if (!curPlaying) return;
+      const box = document.getElementById("playerExtra");
+      box.innerHTML = `<p class="muted">正在搜索在线字幕...</p>`;
+      try {
+        const list = await api(`/api/subtitles/search?q=${encodeURIComponent(curPlaying.title)}`);
+        if (!list || !list.length) {
+          box.innerHTML = `<p class="muted">未找到匹配的在线字幕</p>`;
+          return;
+        }
+        box.innerHTML = `
+          <div class="row between">
+            <strong>在线字幕（点击挂载，点画面台词可 AI 精讲）</strong>
+            <div class="row">
+              <button type="button" class="pill" onclick="subShiftSec-=0.5;toast('字幕提前 0.5s')">-0.5s</button>
+              <button type="button" class="pill" onclick="subShiftSec+=0.5;toast('字幕延后 0.5s')">+0.5s</button>
+            </div>
+          </div>
+          ${list.slice(0, 6).map(s => `
+            <button type="button" class="list-item" style="width:100%;text-align:left;" onclick='mountOnlineSub(${JSON.stringify(s.url)}, ${JSON.stringify(s.title)})'>
+              <span class="list-title">${esc(s.lang)} · ${esc(s.title.slice(0, 34))}</span>
+              <span class="badge">挂载</span>
+            </button>`).join("")}`;
+      } catch (e) {
+        box.innerHTML = `<p class="muted">搜索失败：${esc(e.message)}</p>`;
+      }
+    }
+
+    async function mountOnlineSub(url, title) {
+      toast("正在下载并解析字幕...");
+      try {
+        const cues = await api(`/api/subtitles/load?url=${encodeURIComponent(url)}`);
+        if (!cues || !cues.length) return toast("字幕解析为空");
+        subCues = cues;
+        toast(`已挂载字幕：${title}（${cues.length} 条）`);
+      } catch (e) {
+        toast("挂载失败：" + e.message);
+      }
+    }
+
+    async function explainSubtitleLine(line) {
+      const vid = document.getElementById("vid");
+      if (vid && !vid.paused) vid.pause();
+      const box = document.getElementById("playerExtra");
+      box.innerHTML = `<p class="muted">AI 正在精讲「${esc(line)}」...</p>`;
+      try {
+        const res = await postApi("/api/study/explain", { line });
+        window.__lastAi = { line, res };
+        const words = Array.isArray(res.words) ? res.words : [];
+        box.innerHTML = `
+          <div class="panel" style="background:var(--card-2);margin-bottom:0;">
+            <p style="font-weight:600;margin-bottom:4px;">${esc(line)}</p>
+            <p style="color:var(--accent);margin-bottom:6px;">${esc(res.translation || "")}</p>
+            <p class="muted" style="margin-bottom:8px;">语法：${esc(res.grammar || "")}</p>
+            <div class="col">
+              ${words.map((w, i) => `
+                <div class="list-item" style="background:var(--card);">
+                  <div class="list-body">
+                    <div class="list-title">${esc(w.word)} <span class="muted">${esc(w.reading || "")}</span></div>
+                    <div class="muted">${esc(w.meaning || "")}</div>
+                  </div>
+                  <button type="button" class="primary" onclick="saveAiWord(${i})">+ 挖卡</button>
+                </div>`).join("")}
+            </div>
+          </div>`;
+      } catch (e) {
+        box.innerHTML = `<p style="color:var(--danger);font-size:13px;">${esc(e.message)}</p>`;
+      }
+    }
+
+    async function exportMobileGif() {
+      const vid = document.getElementById("vid");
+      if (!window.__lastMediaUrl || !curPlaying) return toast("请先播放视频");
+      const box = document.getElementById("playerExtra");
+      box.innerHTML = `<p class="muted">正在使用桌面 FFmpeg 生成 5 秒高清 GIF...</p>`;
+      try {
+        const start = Math.max(0, (vid && !isNaN(vid.currentTime) ? vid.currentTime : 0) - 1);
+        const res = await postApi("/api/clip", {
+          url: window.__lastMediaUrl,
+          start,
+          duration: 5,
+          format: "gif",
+          name: curPlaying.title,
+        });
+        box.innerHTML = `
+          <div class="panel col" style="background:var(--card-2);margin-bottom:0;">
+            <div class="row between">
+              <strong>GIF 已生成（长按图片或点下载保存到手机）</strong>
+              <a href="${esc(res.url)}" download="${esc(res.file)}" class="badge" style="text-decoration:none;">下载 GIF</a>
+            </div>
+            <img src="${esc(res.url)}" style="width:100%;border-radius:12px;" alt="GIF 预览" />
+          </div>`;
+      } catch (e) {
+        box.innerHTML = `<p style="color:var(--danger);font-size:13px;">导出失败：${esc(e.message)}</p>`;
+      }
+    }
+
+    async function runMobileSummary() {
+      if (!subCues.length) return toast("请先点「搜挂字幕」挂载字幕后再生成 AI 总结");
+      const box = document.getElementById("playerExtra");
+      box.innerHTML = `<p class="muted">AI 正在总结视频要点与空降章节...</p>`;
+      const step = Math.max(1, Math.floor(subCues.length / 100));
+      const transcript = subCues.filter((_, i) => i % step === 0).map(c => `[${Math.floor(c.start_ms / 1000)}s] ${c.text}`).join("\n");
+      try {
+        const res = await postApi("/api/study/summarize", { title: (curPlaying && curPlaying.title) || "", transcript });
+        const kps = Array.isArray(res.keypoints) ? res.keypoints : [];
+        const chs = Array.isArray(res.chapters) ? res.chapters : [];
+        box.innerHTML = `
+          <div class="panel col" style="background:var(--card-2);margin-bottom:0;">
+            <strong>✨ AI 核心总结</strong>
+            <p style="font-size:13px;line-height:1.5;">${esc(res.summary || "")}</p>
+            ${kps.map(k => `<p class="muted">• ${esc(k)}</p>`).join("")}
+            ${chs.length ? `<strong>空降章节（点击跳转）</strong>` : ""}
+            ${chs.map(ch => `
+              <button type="button" class="list-item" style="width:100%;text-align:left;" onclick="seekMobileTo(${Number(ch.time_sec) || 0})">
+                <div class="list-body">
+                  <div class="list-title" style="color:var(--accent);">${fmtTime(ch.time_sec)} · ${esc(ch.title)}</div>
+                  <div class="muted">${esc(ch.desc || "")}</div>
+                </div>
+              </button>`).join("")}
+          </div>`;
+      } catch (e) {
+        box.innerHTML = `<p style="color:var(--danger);font-size:13px;">总结失败：${esc(e.message)}</p>`;
+      }
+    }
+
+    function seekMobileTo(sec) {
+      const vid = document.getElementById("vid");
+      if (vid) {
+        vid.currentTime = sec;
+        vid.play().catch(() => {});
+        toast(`已空降至 ${fmtTime(sec)}`);
+      }
     }
 
     async function pushHandoff() {
@@ -1059,6 +1332,7 @@
           <button type="button" class="pill ${studySub === "dictation" ? "active" : ""}" onclick="pickStudy('dictation')">盲听听写</button>
           <button type="button" class="pill ${studySub === "shadow" ? "active" : ""}" onclick="pickStudy('shadow')">跟读录音</button>
           <button type="button" class="pill ${studySub === "ai" ? "active" : ""}" onclick="pickStudy('ai')">AI 查词精讲</button>
+          <button type="button" class="pill ${studySub === "roleplay" ? "active" : ""}" onclick="pickStudy('roleplay')">AI 口语陪练</button>
           <button type="button" class="pill ${studySub === "vocab" ? "active" : ""}" onclick="pickStudy('vocab')">生词本</button>
         </div>
         <div id="studyBody" class="panel"><p class="muted">加载学习数据...</p></div>`;
@@ -1075,6 +1349,7 @@
         else if (studySub === "dictation") renderStudyDictation();
         else if (studySub === "shadow") renderStudyShadow();
         else if (studySub === "ai") renderStudyAi();
+        else if (studySub === "roleplay") renderStudyRoleplay();
         else renderStudyVocab("");
       } catch (e) {
         document.getElementById("studyBody").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
@@ -1268,6 +1543,76 @@
       }
     }
 
+    function renderStudyRoleplay() {
+      const words = (window.__studyCards || []).slice(0, 5).map(c => c.word);
+      const box = document.getElementById("studyBody");
+      box.innerHTML = `
+        <div class="col">
+          <div class="row between">
+            <strong>🗣️ AI 情景口语陪练</strong>
+            <button type="button" class="primary" onclick="startMobileRoleplay()">${rpHistory.length ? "重新开局" : "开始对话"}</button>
+          </div>
+          <p class="muted">${words.length ? "激活生词：" + esc(words.join(" · ")) : "日常情景对话（支持手机 TTS 朗读）"}</p>
+          <div id="rpLog" class="col">
+            ${rpHistory.map(m => `
+              <div class="panel" style="background:var(--card-2);margin-bottom:0;padding:12px;">
+                <div class="row between">
+                  <span class="badge">${m.role === "user" ? "我" : "AI 伙伴"}</span>
+                  ${m.role === "assistant" ? `<button type="button" class="ghost" style="padding:2px 8px;" onclick='speakText(${JSON.stringify(m.content)})'>🔊 朗读</button>` : ""}
+                </div>
+                <p style="font-size:15px;margin-top:6px;">${esc(m.content)}</p>
+                ${m.translation ? `<p class="muted" style="margin-top:4px;">译：${esc(m.translation)}</p>` : ""}
+                ${m.feedback ? `<p style="color:var(--accent);font-size:12px;margin-top:4px;">点评：${esc(m.feedback)}</p>` : ""}
+              </div>`).join("")}
+          </div>
+          <form class="row" onsubmit="event.preventDefault(); sendMobileRoleplay();">
+            <input id="rpIn" placeholder="用外语回复一句（可点键盘语音输入）..." />
+            <button type="submit" class="primary">发送</button>
+          </form>
+        </div>`;
+    }
+
+    function speakText(text) {
+      if (!("speechSynthesis" in window)) return toast("当前浏览器不支持语音朗读");
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = /[\u3040-\u30ff]/.test(text) ? "ja-JP" : /[\uac00-\ud7af]/.test(text) ? "ko-KR" : "en-US";
+      speechSynthesis.speak(u);
+    }
+
+    async function startMobileRoleplay() {
+      rpHistory = [];
+      const words = (window.__studyCards || []).slice(0, 5).map(c => c.word);
+      toast("AI 伙伴正在开场...");
+      try {
+        const res = await postApi("/api/study/roleplay", { words, history: [] });
+        rpHistory.push({ role: "assistant", content: res.reply, translation: res.translation, feedback: res.feedback });
+        renderStudyRoleplay();
+      } catch (e) {
+        toast("启动失败：" + e.message);
+      }
+    }
+
+    async function sendMobileRoleplay() {
+      const inp = document.getElementById("rpIn");
+      const text = (inp.value || "").trim();
+      if (!text) return;
+      inp.value = "";
+      rpHistory.push({ role: "user", content: text });
+      renderStudyRoleplay();
+      const words = (window.__studyCards || []).slice(0, 5).map(c => c.word);
+      try {
+        const res = await postApi("/api/study/roleplay", {
+          words,
+          history: rpHistory.map(m => ({ role: m.role, content: m.content })),
+        });
+        rpHistory.push({ role: "assistant", content: res.reply, translation: res.translation, feedback: res.feedback });
+        renderStudyRoleplay();
+      } catch (e) {
+        toast("回复失败：" + e.message);
+      }
+    }
+
     function renderStudyVocab(filter) {
       const cards = window.__studyCards || [];
       const q = (filter || "").toLowerCase();
@@ -1326,6 +1671,16 @@
         <div class="panel col">
           <strong>🧩 第三方片源规则开关</strong>
           <div id="rulesBox" class="col"><p class="muted">加载片源列表中...</p></div>
+        </div>
+        <div class="panel col">
+          <div class="row between">
+            <strong>🧹 桌面缓存与系统体检</strong>
+            <div class="row">
+              <button type="button" class="pill" onclick="clearRemoteCache()">清理临时缓存</button>
+              <button type="button" class="pill primary" onclick="loadMobileDiagnostics()">一键体检</button>
+            </div>
+          </div>
+          <div id="diagBox" class="col"><p class="muted">点击「一键体检」查看桌面 FFmpeg / AI / 缓存状态</p></div>
         </div>`;
       try {
         const rules = await api("/api/rules");
@@ -1369,6 +1724,36 @@
         showMore();
       } catch (e) {
         toast("操作失败：" + e.message);
+      }
+    }
+
+    async function clearRemoteCache() {
+      try {
+        const r = await postApi("/api/cache/clear", { max_mb: 0 });
+        const mb = ((r.freed_bytes || 0) / 1048576).toFixed(1);
+        toast(`已释放桌面临时缓存 ${mb} MB（${r.removed_files || 0} 个文件）`);
+      } catch (e) {
+        toast("清理失败：" + e.message);
+      }
+    }
+
+    async function loadMobileDiagnostics() {
+      const box = document.getElementById("diagBox");
+      box.innerHTML = `<p class="muted">正在体检...</p>`;
+      try {
+        const [diags, cache] = await Promise.all([api("/api/diagnostics"), api("/api/cache/stats")]);
+        const mb = ((cache.total_bytes || 0) / 1048576).toFixed(1);
+        box.innerHTML = `
+          <div class="list-item"><div class="list-body"><div class="list-title">缓存总占用</div><div class="muted">${cache.total_files} 个文件 · ${mb} MB</div></div></div>
+          ${(diags || []).map(d => `
+            <div class="list-item">
+              <div class="list-body">
+                <div class="list-title">${d.ok ? "✓" : "✕"} ${esc(d.name)}</div>
+                <div class="muted">${esc(d.detail)}</div>
+              </div>
+            </div>`).join("")}`;
+      } catch (e) {
+        box.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
     }
 
