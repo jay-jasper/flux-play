@@ -415,6 +415,17 @@
       line-height: 1.5;
     }
 
+    .emoji-rain {
+      position: fixed;
+      top: -36px;
+      font-size: 28px;
+      z-index: 95;
+      pointer-events: none;
+      animation: rainFall 3.2s linear forwards;
+    }
+    @keyframes rainFall {
+      to { transform: translateY(105vh) rotate(24deg); opacity: 0.2; }
+    }
     .toast {
       position: fixed;
       left: 50%;
@@ -1765,6 +1776,16 @@
       const app = document.getElementById("app");
       app.innerHTML = `
         <div class="panel col">
+          <strong>🎧 治愈白噪音混音台（助眠 / 看小说 / 学习专注）</strong>
+          <p class="muted">纯 WebAudio 实时合成，零流量消耗，可与视频/播客自由混音</p>
+          <div class="col">
+            <label class="row between"><span style="font-size:13px;">🌧️ 窗外细雨</span><input type="range" min="0" max="1" step="0.05" value="0" style="max-width:180px;" oninput="setAmbientSound('rain', this.value)" /></label>
+            <label class="row between"><span style="font-size:13px;">🔥 温暖壁炉</span><input type="range" min="0" max="1" step="0.05" value="0" style="max-width:180px;" oninput="setAmbientSound('fire', this.value)" /></label>
+            <label class="row between"><span style="font-size:13px;">🌊 深夜海浪</span><input type="range" min="0" max="1" step="0.05" value="0" style="max-width:180px;" oninput="setAmbientSound('wave', this.value)" /></label>
+            <label class="row between"><span style="font-size:13px;">☕ 午后咖啡馆</span><input type="range" min="0" max="1" step="0.05" value="0" style="max-width:180px;" oninput="setAmbientSound('cafe', this.value)" /></label>
+          </div>
+        </div>
+        <div class="panel col">
           <strong>🎮 桌面无线遥控器 + 同步台词/AI 查词副屏</strong>
           <p class="muted">电脑全屏放画面，手机秒变遥控器 + 实时同步台词提词器与 AI 查词副屏</p>
           <div class="row">
@@ -2035,6 +2056,12 @@
           <strong>🍿 一起看房间：${esc(roomId)} (${role === "host" ? "房主同步中" : "已跟随房主"})</strong>
           <button type="button" class="pill" onclick="navigator.clipboard?.writeText(${JSON.stringify(shareUrl)});toast('已复制邀请链接');">复制邀请链接</button>
         </div>
+        <div class="row">
+          <button type="button" class="pill" onclick="sendPartyEmoji('🔥')">🔥 燃起来</button>
+          <button type="button" class="pill" onclick="sendPartyEmoji('😂')">😂 笑死</button>
+          <button type="button" class="pill" onclick="sendPartyEmoji('💖')">💖 撒花</button>
+          <button type="button" class="pill" onclick="sendPartyEmoji('😱')">😱 高能</button>
+        </div>
         <div id="partyChatLog" class="col" style="max-height:140px;overflow-y:auto;"></div>
         <form class="row" onsubmit="event.preventDefault(); sendPartyChat();">
           <input id="partyMsgIn" placeholder="发一条房间弹幕/互动消息..." />
@@ -2077,7 +2104,9 @@
           for (const m of msgs) {
             if (m.id > partyLastMsgId) {
               partyLastMsgId = m.id;
-              if (layer && dmEnabled) {
+              if ((m.text || "").startsWith("[EMOJI]")) {
+                spawnEmojiRain(m.text.slice(7));
+              } else if (layer && dmEnabled) {
                 const span = document.createElement("span");
                 span.className = "dm-item";
                 span.style.color = "#38bdf8";
@@ -2104,6 +2133,75 @@
         user: partyRole === "host" ? "房主" : "好友",
         text,
       });
+    }
+
+    async function sendPartyEmoji(emoji) {
+      spawnEmojiRain(emoji);
+      if (!activePartyRoom) return;
+      await postApi("/api/party/chat", {
+        room_id: activePartyRoom,
+        user: partyRole === "host" ? "房主" : "好友",
+        text: "[EMOJI]" + emoji,
+      });
+    }
+
+    function spawnEmojiRain(emoji) {
+      for (let i = 0; i < 10; i++) {
+        setTimeout(() => {
+          const el = document.createElement("span");
+          el.className = "emoji-rain";
+          el.textContent = emoji;
+          el.style.left = (8 + Math.random() * 84) + "vw";
+          document.body.appendChild(el);
+          el.addEventListener("animationend", () => el.remove(), { once: true });
+        }, i * 110);
+      }
+    }
+
+    // ==================== 8. 治愈白噪音混音台 (纯 WebAudio 零体积合成) ====================
+    const ambNodes = {};
+    let ambCtx = null;
+    function setAmbientSound(kind, vol) {
+      const v = Number(vol) || 0;
+      if (!ambCtx && v > 0) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) ambCtx = new AC();
+      }
+      if (!ambCtx) return;
+      if (ambCtx.state === "suspended") ambCtx.resume();
+      if (v <= 0.01) {
+        if (ambNodes[kind]) {
+          try { ambNodes[kind].src.stop(); } catch (_) {}
+          delete ambNodes[kind];
+        }
+        return;
+      }
+      if (!ambNodes[kind]) {
+        const sr = ambCtx.sampleRate;
+        const buf = ambCtx.createBuffer(1, sr * 3, sr);
+        const data = buf.getChannelData(0);
+        let last = 0;
+        for (let i = 0; i < data.length; i++) {
+          const w = Math.random() * 2 - 1;
+          last = (last + 0.04 * w) / 1.04;
+          data[i] = kind === "rain" ? w * 0.35 : last * 2.8;
+        }
+        const src = ambCtx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const filter = ambCtx.createBiquadFilter();
+        filter.type = kind === "rain" ? "bandpass" : "lowpass";
+        filter.frequency.value = kind === "rain" ? 1400 : kind === "fire" ? 360 : kind === "wave" ? 520 : 880;
+        const gain = ambCtx.createGain();
+        gain.gain.value = v * 0.35;
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(ambCtx.destination);
+        src.start();
+        ambNodes[kind] = { src, gain };
+      } else {
+        ambNodes[kind].gain.gain.value = v * 0.35;
+      }
     }
 
     // TV D-Pad keyboard focus navigation

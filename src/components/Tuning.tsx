@@ -2,6 +2,7 @@ import { Text, View, Scroll, signal, untracked, type JSX, type Signal } from "ns
 import { Button, Input } from "nsh/base";
 import { say } from "../stores/app";
 import * as live from "../stores/live";
+import * as ent from "../stores/entertainment";
 import * as player from "../stores/player";
 import * as prefs from "../stores/prefs";
 import * as tools from "../stores/tools";
@@ -327,8 +328,16 @@ function PlayTuning() {
             <TextButton label={player.exportingClip() ? "导出中…" : "导 5s GIF"} disabled={player.exportingClip()} onPress={() => void player.exportCurrentClip("gif", 5)} />
             <TextButton label="导 10s MP4" disabled={player.exportingClip()} onPress={() => void player.exportCurrentClip("mp4", 10)} />
           </View>
+          <View class="flex-row flex-wrap items-center" style={{ gap: 8, marginTop: 8 }}>
+            <TextButton label={`收录台词帧 (${ent.stripMarks().length}/6)`} onPress={ent.addStripMark} />
+            <TextButton kind="primary" label={ent.stitching() ? "拼接中…" : "拼电影台词长图"} disabled={ent.stitching() || ent.stripMarks().length < 2} onPress={() => void ent.exportSubtitleStrip()} />
+            {ent.stripMarks().length > 0 ? <TextButton label="清空帧" onPress={ent.clearStripMarks} /> : null}
+          </View>
         </Part>
       )}
+      <Part title="AI 陪看搭子（实时吐槽弹幕）">
+        <Tabs items={ent.BUDDY_PERSONAS.map((b) => ({ value: b.value, title: b.title }))} value={ent.buddyPersona()} onChange={(v) => { ent.buddyPersona.set(v as ent.BuddyPersona); player.flash(v === "off" ? "已关闭 AI 陪看搭子" : `AI 陪看搭子已上线：${ent.BUDDY_PERSONAS.find((x) => x.value === v)?.title}`, 1400); }} />
+      </Part>
       <Part title="智能跳片头 (AniSkip)">
         <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
           <Chip title={player.autoSkipIntro() ? "自动跳过 OP/ED：开" : "自动跳过 OP/ED：关"} on={player.autoSkipIntro()} onPress={player.toggleAutoSkipIntro} />

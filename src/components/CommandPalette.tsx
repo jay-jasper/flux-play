@@ -5,6 +5,7 @@ import { go, say, type Screen } from "../stores/app";
 import { toggleDisguise, toggleOfficeMode } from "../stores/office";
 import { item, openVideo } from "../stores/player";
 import { addToPlaylist, createPlaylist, playPlaylist, playlists } from "../stores/playlists";
+import { MOODS, spinBlindBox } from "../stores/entertainment";
 import * as study from "../stores/study";
 import { glass } from "../ui/glass";
 import { FIELD, TextButton } from "../ui/kit";
@@ -36,6 +37,12 @@ export function CommandPalette() {
     { id: "go-fav", title: "打开收藏夹 & 自定义片单", sub: `${playlists().length} 个自定义片单`, run: () => go("favorites") },
     { id: "go-settings", title: "打开设置", sub: "局域网 PWA · 公网穿透 · 同步 · 体检", run: () => go("settings") },
     { id: "boss-disguise", title: "一键老板键伪装 (Cmd+Shift+W)", sub: "立即切换为工作界面伪装", run: () => toggleDisguise() },
+    ...MOODS.map((m) => ({
+      id: `mood-${m.value}`,
+      title: `今晚看什么盲盒：${m.title}`,
+      sub: "从收藏/历史/新番中随机抽一部直接开播",
+      run: () => void spinBlindBox(m.value),
+    })),
     { id: "boss-office", title: "切换办公隐身模式 (Cmd+Shift+O)", sub: "Dock 隐身 + 防共享屏幕录屏", run: () => toggleOfficeMode() },
     {
       id: "lan-start",

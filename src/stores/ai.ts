@@ -268,3 +268,17 @@ export async function roleplayDialogue(
     feedback: parsed.feedback ?? "",
   };
 }
+
+/** Generates a single witty live danmaku comment for AI Watch Buddy mode. */
+export async function generateWatchBuddyComment(
+  personaPrompt: string,
+  title: string,
+  subtitleLine: string,
+): Promise<string> {
+  const ctx = subtitleLine ? `当前台词：${subtitleLine}` : `正在观看：${title}`;
+  const raw = await chat([
+    { role: "system", content: personaPrompt },
+    { role: "user", content: `作品：${title || "未知"}\n${ctx}` },
+  ]);
+  return raw.replace(/^["'「『]|["'」』]$/g, "").trim().slice(0, 32);
+}

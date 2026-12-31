@@ -931,6 +931,68 @@ pub async fn check_github_update(
     }))
 }
 
+/// Stitches 2..=6 video timestamps into a Xiaohongshu/cinema-style subtitle quote strip PNG:
+/// Frame 1 is kept full-height, frames 2..N crop the bottom 26% subtitle band and vstack below it.
+pub async fn stitch_subtitle_strip(
+    download_dir: &Path,
+    url: &str,
+    timestamps: &[f64],
+    name: &str,
+) -> FluxResult<String> {
+    if timestamps.is_empty() {
+        return Err(FluxError::InvalidArgument("至少需要收录 1 个画面时间点".into()));
+    }
+    let times: Vec<f64> = timestamps.iter().copied().take(6).collect();
+    let dir = download_dir.join("截图");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| FluxError::Network(format!("创建截图目录失败：{e}")))?;
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(40)
+        .collect();
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let out_path = dir.join(format!(
+        "{}_strip_{stamp}.png",
+        if safe.is_empty() { "fluxplay" } else { &safe }
+    ));
+
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-y");
+    for t in &times {
+        cmd.args(["-ss", &format!("{:.2}", t.max(0.0)), "-i", url]);
+    }
+    if times.len() == 1 {
+        cmd.args(["-vframes", "1"]);
+    } else {
+        let mut fc = String::from("[0:v]scale=960:-2[v0];");
+        for i in 1..times.len() {
+            fc.push_str(&format!("[{i}:v]scale=960:-2,crop=iw:ih*0.26:0:ih*0.74[v{i}];"));
+        }
+        for i in 0..times.len() {
+            fc.push_str(&format!("[v{i}]"));
+        }
+        fc.push_str(&format!("vstack=inputs={}[out]", times.len()));
+        cmd.args(["-filter_complex", &fc, "-map", "[out]", "-vframes", "1"]);
+    }
+    cmd.arg(&out_path);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| FluxError::Network(format!("无法启动 ffmpeg：{e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(FluxError::Network(format!(
+            "台词长图拼接失败：{}",
+            err.lines().last().unwrap_or("ffmpeg error")
+        )));
+    }
+    Ok(out_path.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

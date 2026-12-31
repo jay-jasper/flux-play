@@ -564,4 +564,6 @@ export const api = {
     open<string>(native().exportObsidianNote(vaultDir, title, markdown)),
   checkUpdate: (repo: string, currentVersion: string) =>
     wait<UpdateInfo>(native().checkUpdate(repo, currentVersion)),
+  stitchSubtitleStrip: (url: string, timestamps: number[], name: string) =>
+    wait<string>(native().stitchSubtitleStrip(url, JSON.stringify(timestamps), name)),
 };

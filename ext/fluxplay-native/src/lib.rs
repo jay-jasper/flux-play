@@ -1396,6 +1396,21 @@ impl FluxEngine {
         })
         .await
     }
+
+    /// Stitches 2-6 video timestamps into a cinema-style subtitle quote strip PNG via ffmpeg.
+    pub async fn stitch_subtitle_strip(
+        this: Instance<Self>,
+        url: String,
+        timestamps_json: String,
+        name: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let times: Vec<f64> = serde_json::from_str(&timestamps_json).unwrap_or_default();
+            let dir = core.downloads.download_dir();
+            tools::stitch_subtitle_strip(&dir, &url, &times, &name).await
+        })
+        .await
+    }
 }
 
 #[cfg(test)]

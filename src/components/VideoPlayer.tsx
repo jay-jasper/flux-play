@@ -372,6 +372,42 @@ const PARTS: Record<prefs.BarPart, (p: BarProps) => JSX.Element> = {
 };
 
 /** Sound at the left, playing in the middle, the rest at the right; what is seldom used goes when it is narrow. */
+function DanmakuWaveform() {
+  const list = player.danmaku();
+  const dur = player.duration();
+  if (list.length < 10 || dur <= 10) return null;
+  const N = 48;
+  const buckets = new Array<number>(N).fill(0);
+  for (const d of list) {
+    const idx = Math.floor(((d.time_ms / 1000) / dur) * N);
+    if (idx >= 0 && idx < N) buckets[idx]! += 1;
+  }
+  const peak = Math.max(1, ...buckets);
+  return (
+    <View class="flex-row items-end" style={{ height: 18, paddingHorizontal: 56, gap: 2 }}>
+      {buckets.map((cnt, i) => {
+        const h = Math.max(2, Math.round((cnt / peak) * 16));
+        const hot = cnt / peak >= 0.7;
+        return (
+          <Button
+            accessibilityLabel={`高能进度 ${clock((i / N) * dur)}`}
+            onPress={() => {
+              player.seek((i / N) * dur);
+              player.flash(`空降高能点 ${clock((i / N) * dur)}`, 1000);
+            }}
+            style={{
+              flex: 1,
+              height: h,
+              borderRadius: 2,
+              backgroundColor: hot ? "rgba(56, 189, 248, 0.85)" : "rgba(255, 255, 255, 0.22)",
+            }}
+          />
+        );
+      })}
+    </View>
+  );
+}
+
 function Controls(p: { onMenu: (open: boolean) => void }) {
   const width = signal(900);
   const roomy = () => width() >= 700;
@@ -385,6 +421,7 @@ function Controls(p: { onMenu: (open: boolean) => void }) {
       style={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8, gap: 2 }}
     >
       <View style={{ ...FILL, ...glass("sheet"), borderRadius: prefs.barDocked() ? 0 : 24, opacity: prefs.barOpacity(), pointerEvents: "none" }} />
+      {timed() ? <DanmakuWaveform /> : null}
       {timed() ? (
         <View class="flex-row items-center gap-3">
           <Text class="text-[12px] text-foreground tabular-nums" style={{ minWidth: 44 }}>

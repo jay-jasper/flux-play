@@ -1,11 +1,13 @@
-import { View, effect, signal, untracked } from "nsh";
-import { api, type LiveCategory, type LiveRoom } from "../bridge/engine";
-import { go } from "../stores/app";
+import { Text, Video, View, effect, signal, untracked } from "nsh";
+import { Button } from "nsh/base";
+import { api, message, type LiveCategory, type LiveRoom } from "../bridge/engine";
+import { go, say } from "../stores/app";
 import { LIVE_NAMES, openRoom, roomKey } from "../stores/live";
 import { askFilters, anyPicked, chosenIn, groupsIn } from "../stores/filters";
 import { numbered, pagers } from "../stores/pager";
 import { FilterButton } from "../ui/filters";
-import { CardGrid, Header, IconButton, SearchBox, Tabs, type Choice } from "../ui/kit";
+import { glass } from "../ui/glass";
+import { CardGrid, Header, IconButton, SearchBox, Tabs, TextButton, underHeader, type Choice } from "../ui/kit";
 import { count } from "../utils/format";
 
 const SITES = Object.entries(LIVE_NAMES).map(([value, title]) => ({ value, title }));
@@ -31,6 +33,24 @@ async function loadCategories(live: string) {
     categories.update((all) => ({ ...all, [live]: list }));
   } catch {
     // The rooms of every category still show; coming back asks again.
+  }
+}
+
+const wallMode = signal(false);
+const wallSlots = signal<{ room: LiveRoom; url: string }[]>([]);
+const wallAudio = signal(0);
+
+async function addRoomToWall(room: LiveRoom) {
+  const cur = untracked(wallSlots);
+  if (cur.some((s) => roomKey(s.room) === roomKey(room))) return say("该直播间已在四宫格中");
+  if (cur.length >= 4) return say("四宫格已满 4 路，请先移除一路");
+  try {
+    const p = await api.liveResolve(room.sub_platform, room.room_id);
+    if (!p.url || p.page) return say("该直播间暂不支持直接四宫格同屏");
+    wallSlots.set([...cur, { room, url: p.url }]);
+    say(`已加入四宫格：${room.streamer || room.title}`);
+  } catch (e) {
+    say(`拉流失败：${message(e)}`);
   }
 }
 
@@ -64,8 +84,54 @@ export function LiveScreen() {
         filters={!query() && groupsIn(at()).length > 0 ? <FilterButton at={at()} /> : null}
       >
         <SearchBox placeholder="搜索直播间" value={query()} memory="live" onSubmit={(q) => query.set(q)} width={200} />
+        <TextButton
+          kind={wallMode() ? "primary" : undefined}
+          label={wallMode() ? `四宫格 (${wallSlots().length}/4)` : "四宫格同屏"}
+          onPress={() => wallMode.update((v) => !v)}
+        />
         <IconButton icon="refresh" label="刷新" onPress={() => list().reload()} />
       </Header>
+      {wallMode() && wallSlots().length > 0 ? (
+        <View style={{ paddingTop: underHeader(), paddingHorizontal: 16, gap: 8 }}>
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[13px] font-semibold text-foreground">多路直播四宫格（点击画面切换声音焦点）</Text>
+            <View class="flex-row" style={{ gap: 8 }}>
+              <TextButton label="清空四宫格" onPress={() => wallSlots.set([])} />
+              <TextButton label="收起" onPress={() => wallMode.set(false)} />
+            </View>
+          </View>
+          <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+            {wallSlots().map((slot, idx) => (
+              <View
+                style={{
+                  ...glass("panel"),
+                  width: "49%",
+                  height: 220,
+                  borderRadius: 16,
+                  overflow: "hidden",
+                  borderWidth: wallAudio() === idx ? 2 : 1,
+                  borderColor: wallAudio() === idx ? "#38bdf8" : "rgba(255,255,255,0.1)",
+                }}
+              >
+                <Video
+                  src={slot.url}
+                  paused={false}
+                  muted={wallAudio() !== idx}
+                  style={{ width: "100%", height: "100%", objectFit: "contain" }}
+                />
+                <View class="flex-row items-center justify-between" style={{ position: "absolute", left: 8, right: 8, bottom: 8, backgroundColor: "rgba(3,6,12,0.72)", borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4 }}>
+                  <Button onPress={() => wallAudio.set(idx)}>
+                    <Text class="text-[12px] text-foreground line-clamp-1">{`${wallAudio() === idx ? "🔊 " : "🔇 "}${slot.room.streamer || slot.room.title}`}</Text>
+                  </Button>
+                  <Button onPress={() => wallSlots.update((all) => all.filter((_, i) => i !== idx))}>
+                    <Text class="text-[12px] text-destructive">移除</Text>
+                  </Button>
+                </View>
+              </View>
+            ))}
+          </View>
+        </View>
+      ) : null}
       <CardGrid
         pager={list()}
         face={(r) => ({
@@ -79,7 +145,7 @@ export function LiveScreen() {
         ratio={16 / 9}
         min={250}
         empty={query() ? "没有搜到正在直播的房间" : anyPicked(at()) ? "没有符合这些筛选的直播" : "现在没有直播"}
-        onOpen={(r) => openRoom(r)}
+        onOpen={(r) => (untracked(wallMode) ? void addRoomToWall(r) : openRoom(r))}
       />
     </View>
   );

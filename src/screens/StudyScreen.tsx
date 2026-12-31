@@ -8,7 +8,7 @@ import * as study from "../stores/study";
 import { glass } from "../ui/glass";
 import { BOTTOM, FIELD, Header, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
 
-type Mode = "review" | "deck" | "roleplay" | "report";
+type Mode = "review" | "deck" | "roleplay" | "report" | "quiz";
 
 interface ChatTurn {
   role: "user" | "assistant";
@@ -28,6 +28,36 @@ export function StudyScreen() {
   const report = signal<GrowthReport | null>(null);
   const vaultDir = signal(saved("obsidian_vault_dir") || "");
   const localAi = signal(api.detectLocalAi());
+  const quizIdx = signal(0);
+  const quizScore = signal(0);
+  const quizCombo = signal(0);
+  const quizPicked = signal("");
+
+  function quizQuestion() {
+    const all = study.cards();
+    if (all.length < 2) return null;
+    const target = all[quizIdx() % all.length]!;
+    const distractors = all
+      .filter((c) => c.id !== target.id)
+      .slice(0, 3)
+      .map((c) => c.meaning || c.animeTitle || c.word);
+    const correct = target.meaning || target.animeTitle || target.word;
+    const options = [correct, ...distractors].sort((a, b) => a.localeCompare(b));
+    return { target, correct, options };
+  }
+
+  function answerQuiz(opt: string, correct: string) {
+    if (untracked(quizPicked)) return;
+    quizPicked.set(opt);
+    if (opt === correct) {
+      quizScore.update((s) => s + 10 + untracked(quizCombo) * 2);
+      quizCombo.update((c) => c + 1);
+      say("回答正确！连击 +1");
+    } else {
+      quizCombo.set(0);
+      say(`正确答案：${correct}`);
+    }
+  }
 
   function refreshReport() {
     try {
@@ -161,6 +191,7 @@ export function StudyScreen() {
             items={[
               { value: "review", title: due().length > 0 ? `开始复习 (${due().length})` : "开始复习" },
               { value: "roleplay", title: "AI 口语陪练" },
+              { value: "quiz", title: "🎮 猜番挑战" },
               { value: "report", title: "成长报告" },
               { value: "deck", title: `全部生词 (${study.cards().length})` },
             ]}
@@ -220,7 +251,44 @@ export function StudyScreen() {
                         <TextButton label="简单" onPress={() => (study.reviewCard(card.id, 5), flipped.set(false))} />
                       </View>
                     </View>
-                  ) : mode() === "report" ? (
+                  ) : mode() === "quiz" ? (
+            (() => {
+              const q = quizQuestion();
+              if (!q) {
+                return (
+                  <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 36, gap: 8 }}>
+                    <Text class="text-[16px] font-semibold text-foreground">至少需要 2 张生词卡片即可开启猜番/猜台词挑战</Text>
+                    <Text class="text-[12px] text-muted-foreground">看番时在播放器「AI 学」点「挖卡」即可积累题库！</Text>
+                  </View>
+                );
+              }
+              return (
+                <View style={{ ...glass("panel"), borderRadius: 24, padding: 24, gap: 14 }}>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[15px] font-semibold text-foreground">{`🎮 听声/看图猜台词 · 得分 ${quizScore()} · 连击 ${quizCombo()}x`}</Text>
+                    <View class="flex-row" style={{ gap: 8 }}>
+                      <TextButton label="🔊 听原声提示" onPress={() => api.nativeTtsSpeak(q.target.sentence || q.target.word)} />
+                      <TextButton kind="primary" label="下一题 →" onPress={() => (quizIdx.update((i) => i + 1), quizPicked.set(""))} />
+                    </View>
+                  </View>
+                  {q.target.screenshotPath ? (
+                    <Image src={`file://${q.target.screenshotPath}`} style={{ width: "100%", height: 210, borderRadius: 16, objectFit: "cover" }} />
+                  ) : null}
+                  <Text class="text-[22px] font-bold text-primary">{q.target.word}</Text>
+                  <Text class="text-[15px] text-foreground" style={{ lineHeight: 22 }}>{q.target.sentence || `出自：${q.target.animeTitle}`}</Text>
+                  <View style={{ gap: 8 }}>
+                    {q.options.map((opt) => (
+                      <TextButton
+                        kind={quizPicked() ? (opt === q.correct ? "primary" : quizPicked() === opt ? "danger" : undefined) : undefined}
+                        label={opt}
+                        onPress={() => answerQuiz(opt, q.correct)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              );
+            })()
+          ) : mode() === "report" ? (
             (() => {
               const r = report() ?? api.growthReport();
               const maxHeat = Math.max(1, ...r.heatmap_28d);
@@ -322,6 +390,43 @@ export function StudyScreen() {
                 <TextButton kind="primary" label="发送" disabled={rpBusy()} onPress={() => void sendRoleplay()} />
               </View>
             </View>
+          ) : mode() === "quiz" ? (
+            (() => {
+              const q = quizQuestion();
+              if (!q) {
+                return (
+                  <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 36, gap: 8 }}>
+                    <Text class="text-[16px] font-semibold text-foreground">至少需要 2 张生词卡片即可开启猜番/猜台词挑战</Text>
+                    <Text class="text-[12px] text-muted-foreground">看番时在播放器「AI 学」点「挖卡」即可积累题库！</Text>
+                  </View>
+                );
+              }
+              return (
+                <View style={{ ...glass("panel"), borderRadius: 24, padding: 24, gap: 14 }}>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[15px] font-semibold text-foreground">{`🎮 听声/看图猜台词 · 得分 ${quizScore()} · 连击 ${quizCombo()}x`}</Text>
+                    <View class="flex-row" style={{ gap: 8 }}>
+                      <TextButton label="🔊 听原声提示" onPress={() => api.nativeTtsSpeak(q.target.sentence || q.target.word)} />
+                      <TextButton kind="primary" label="下一题 →" onPress={() => (quizIdx.update((i) => i + 1), quizPicked.set(""))} />
+                    </View>
+                  </View>
+                  {q.target.screenshotPath ? (
+                    <Image src={`file://${q.target.screenshotPath}`} style={{ width: "100%", height: 210, borderRadius: 16, objectFit: "cover" }} />
+                  ) : null}
+                  <Text class="text-[22px] font-bold text-primary">{q.target.word}</Text>
+                  <Text class="text-[15px] text-foreground" style={{ lineHeight: 22 }}>{q.target.sentence || `出自：${q.target.animeTitle}`}</Text>
+                  <View style={{ gap: 8 }}>
+                    {q.options.map((opt) => (
+                      <TextButton
+                        kind={quizPicked() ? (opt === q.correct ? "primary" : quizPicked() === opt ? "danger" : undefined) : undefined}
+                        label={opt}
+                        onPress={() => answerQuiz(opt, q.correct)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              );
+            })()
           ) : mode() === "report" ? (
             (() => {
               const r = report() ?? api.growthReport();
