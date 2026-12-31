@@ -57,15 +57,18 @@ void flux_macos_set_click_through(bool enabled) {
 
 void flux_macos_set_dock_hidden(bool hidden) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindowCollectionBehavior managedFlags =
+            NSWindowCollectionBehaviorManaged |
+            NSWindowCollectionBehaviorParticipatesInCycle;
         NSWindowCollectionBehavior stealthFlags =
             NSWindowCollectionBehaviorTransient |
             NSWindowCollectionBehaviorIgnoresCycle |
             NSWindowCollectionBehaviorStationary;
         for (NSWindow *win in [NSApp windows]) {
             if (hidden) {
-                win.collectionBehavior |= stealthFlags;
+                win.collectionBehavior = (win.collectionBehavior & ~managedFlags) | stealthFlags;
             } else {
-                win.collectionBehavior &= ~stealthFlags;
+                win.collectionBehavior = (win.collectionBehavior & ~stealthFlags) | managedFlags;
             }
         }
         if (hidden) {
