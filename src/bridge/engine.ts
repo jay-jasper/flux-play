@@ -216,6 +216,20 @@ export interface Place {
   platform: string;
   item_id: string;
 }
+export interface TorrentStats {
+  peers: number;
+  speed_mbps: number;
+  progress_bytes: number;
+  total_bytes: number;
+  state: string;
+}
+export interface LanWebStatus {
+  running: boolean;
+  port: number;
+  url: string;
+  has_pin: boolean;
+  qr_svg: string;
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -389,4 +403,8 @@ export const api = {
   /** Saves what a page drew, a `data:` URL, as `saveFrame` does. */
   savePicture: (data: string, name: string) => open<string>(native().savePicture(data, name)),
   paths: () => open<{ data_path: string; download_dir: string }>(native().paths()),
+  torrentStats: (sessionId: string) => open<TorrentStats | null>(native().torrentStats(sessionId)),
+  lanWebStatus: () => open<LanWebStatus>(native().lanWebStatus()),
+  lanWebStart: (port: number, pin: string) => wait<LanWebStatus>(native().lanWebStart(port, pin)),
+  lanWebStop: () => open<LanWebStatus>(native().lanWebStop()),
 };

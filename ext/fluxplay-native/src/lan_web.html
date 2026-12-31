@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>FluxPlay 局域网影院</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#141b28; --muted:#8c9ab5; --fg:#f1f5f9; --accent:#38bdf8; --border:rgba(255,255,255,.08); }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--fg); min-height:100vh; }
+    header { position:sticky; top:0; z-index:20; display:flex; gap:10px; align-items:center; padding:12px 16px; background:rgba(11,15,23,.86); backdrop-filter:blur(16px); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:700; font-size:17px; letter-spacing:.3px; color:var(--accent); cursor:pointer; }
+    .search { flex:1; min-width:180px; display:flex; gap:8px; }
+    input, select, button { font:inherit; border-radius:12px; border:1px solid var(--border); background:var(--card); color:var(--fg); padding:8px 12px; outline:none; }
+    input { flex:1; }
+    button { cursor:pointer; transition:.15s; }
+    button:hover { border-color:var(--accent); }
+    button.primary { background:var(--accent); color:#04121d; border-color:var(--accent); font-weight:600; }
+    main { max-width:1200px; margin:0 auto; padding:16px; }
+    .tabs { display:flex; gap:8px; overflow-x:auto; padding-bottom:12px; }
+    .tab { white-space:nowrap; padding:6px 14px; border-radius:999px; font-size:13px; background:var(--card); border:1px solid var(--border); color:var(--muted); cursor:pointer; }
+    .tab.active { background:var(--accent); color:#04121d; font-weight:600; border-color:var(--accent); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:14px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; cursor:pointer; transition:transform .15s; }
+    .card:hover { transform:translateY(-2px); border-color:rgba(56,189,248,.45); }
+    .card img { width:100%; aspect-ratio:3/4; object-fit:cover; background:#1c2536; display:block; }
+    .card .meta { padding:10px; }
+    .card .title { font-size:13px; font-weight:600; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+    .card .sub { font-size:11px; color:var(--muted); margin-top:4px; }
+    .panel { background:var(--card); border:1px solid var(--border); border-radius:20px; padding:18px; margin-bottom:16px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .ep-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; margin-top:12px; }
+    .video-wrap { position:relative; background:#000; border-radius:16px; overflow:hidden; aspect-ratio:16/9; width:100%; }
+    video { width:100%; height:100%; display:block; }
+    .bt-hud { position:absolute; top:12px; left:12px; background:rgba(0,0,0,.65); padding:6px 10px; border-radius:10px; font-size:12px; color:#e2e8f0; display:none; }
+    .pin-modal { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:50; }
+    .pin-box { width:300px; background:var(--card); border:1px solid var(--border); border-radius:20px; padding:22px; text-align:center; display:flex; flex-direction:column; gap:12px; }
+    .muted { color:var(--muted); font-size:13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand" onclick="showHome()">FluxPlay Web</div>
+    <form class="search" onsubmit="event.preventDefault(); doSearch();">
+      <input id="q" placeholder="搜索番剧、第三方规则源、B站或本地视频..." />
+      <select id="plat">
+        <option value="bangumi">番剧目录</option>
+        <option value="mytv">第三方片源</option>
+        <option value="bilibili">哔哩哔哩</option>
+        <option value="local">本地视频</option>
+      </select>
+      <button class="primary" type="submit">搜索</button>
+    </form>
+  </header>
+
+  <main id="app"></main>
+
+  <div class="pin-modal" id="pinModal">
+    <div class="pin-box">
+      <h3>需要访问 PIN 码</h3>
+      <p class="muted">请输入桌面端 FluxPlay 设置的局域网 PIN 码</p>
+      <input id="pinInput" type="password" placeholder="输入 PIN 码" />
+      <button class="primary" onclick="submitPin()">解锁进入</button>
+      <p id="pinErr" style="color:#f87171;font-size:12px;"></p>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
+  <script>
+    const DAYS = ["周一","周二","周三","周四","周五","周六","周日"];
+    let currentDay = String(new Date().getDay() || 7);
+    let hls = null, btTimer = null;
+
+    async function api(url) {
+      const r = await fetch(url);
+      if (r.status === 401) {
+        document.getElementById("pinModal").style.display = "flex";
+        throw new Error("需要 PIN 码");
+      }
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "请求失败");
+      return j.data;
+    }
+
+    async function submitPin() {
+      const pin = document.getElementById("pinInput").value.trim();
+      const r = await fetch("/api/auth", { method:"POST", body:JSON.stringify({ pin }) });
+      const j = await r.json();
+      if (j.ok) {
+        document.getElementById("pinModal").style.display = "none";
+        showHome();
+      } else {
+        document.getElementById("pinErr").textContent = j.error || "PIN 码错误";
+      }
+    }
+
+    function stopPlayer() {
+      if (hls) { hls.destroy(); hls = null; }
+      if (btTimer) { clearInterval(btTimer); btTimer = null; }
+    }
+
+    async function showHome() {
+      stopPlayer();
+      const app = document.getElementById("app");
+      app.innerHTML = `<div class="tabs">${DAYS.map((d,i)=>`<div class="tab ${String(i+1)===currentDay?'active':''}" onclick="pickDay('${i+1}')">${d}</div>`).join("")}</div><div id="grid" class="grid"><p class="muted">加载中...</p></div>`;
+      try {
+        const page = await api(`/api/week?day=${currentDay}`);
+        renderCards(page.items, "bangumi");
+      } catch (e) {
+        document.getElementById("grid").innerHTML = `<p class="muted">${e.message}</p>`;
+      }
+    }
+
+    function pickDay(d) { currentDay = d; showHome(); }
+
+    async function doSearch() {
+      stopPlayer();
+      const q = document.getElementById("q").value.trim();
+      const plat = document.getElementById("plat").value;
+      if (!q) return showHome();
+      const app = document.getElementById("app");
+      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回放送表</button><span class="muted">搜索「${esc(q)}」</span></div><div id="grid" class="grid"><p class="muted">正在搜索...</p></div>`;
+      try {
+        const page = await api(`/api/search?platform=${encodeURIComponent(plat)}&q=${encodeURIComponent(q)}`);
+        renderCards(page.items, plat);
+      } catch (e) {
+        document.getElementById("grid").innerHTML = `<p class="muted">${e.message}</p>`;
+      }
+    }
+
+    function renderCards(items, plat) {
+      const grid = document.getElementById("grid");
+      if (!items || !items.length) { grid.innerHTML = `<p class="muted">没有找到内容</p>`; return; }
+      grid.innerHTML = items.map(it => `
+        <div class="card" onclick='openItem(${JSON.stringify(plat)}, ${JSON.stringify(it.id)}, ${JSON.stringify(it.title)})'>
+          <img src="${esc(it.cover_url || '')}" loading="lazy" />
+          <div class="meta">
+            <div class="title">${esc(it.title)}</div>
+            <div class="sub">${esc(it.author || (it.tags && it.tags[0]) || plat)}</div>
+          </div>
+        </div>`).join("");
+    }
+
+    async function openItem(plat, id, title) {
+      stopPlayer();
+      const app = document.getElementById("app");
+      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回</button><h3>${esc(title)}</h3></div>
+        <div id="playerArea"></div>
+        <div class="panel"><div class="row"><strong id="srcTitle">加载片源与剧集...</strong></div><div id="sources" class="row" style="margin-top:10px;"></div><div id="eps" class="ep-grid"></div></div>`;
+      if (plat === "bangumi") {
+        // Search user's third-party rules + bilibili + local for this anime title
+        const [mytv, bili] = await Promise.all([
+          api(`/api/search?platform=mytv&q=${encodeURIComponent(title)}`).catch(()=>({items:[]})),
+          api(`/api/search?platform=bilibili&q=${encodeURIComponent(title)}`).catch(()=>({items:[]})),
+        ]);
+        const all = [...(mytv.items||[]), ...(bili.items||[]).slice(0,2)];
+        const box = document.getElementById("sources");
+        if (!all.length) {
+          document.getElementById("srcTitle").textContent = "未找到可用片源（请在桌面端「添加片源」添加规则）";
+          return;
+        }
+        document.getElementById("srcTitle").textContent = `找到 ${all.length} 个片源，点击切换：`;
+        box.innerHTML = all.map((s,i)=>`<button onclick='loadEpisodes(${JSON.stringify(s.platform)}, ${JSON.stringify(s.id)}, ${JSON.stringify(s.author || s.title)})'>${esc(s.author || s.platform)} · ${esc(s.title.slice(0,18))}</button>`).join("");
+        loadEpisodes(all[0].platform, all[0].id, all[0].author || all[0].title);
+      } else {
+        document.getElementById("srcTitle").textContent = "剧集列表";
+        loadEpisodes(plat, id, title);
+      }
+    }
+
+    async function loadEpisodes(plat, id, label) {
+      const box = document.getElementById("eps");
+      box.innerHTML = `<span class="muted">加载 ${esc(label)} 剧集中...</span>`;
+      try {
+        const eps = await api(`/api/episodes?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}`);
+        if (!eps.length) {
+          box.innerHTML = `<button class="primary" onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, "")'>直接播放</button>`;
+          return;
+        }
+        box.innerHTML = eps.map(e => `<button onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, ${JSON.stringify(e.id)})'>${esc(e.title || ('第'+e.index+'话'))}</button>`).join("");
+      } catch (e) {
+        box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+      }
+    }
+
+    async function playEpisode(plat, id, ep) {
+      stopPlayer();
+      const area = document.getElementById("playerArea");
+      area.innerHTML = `<div class="panel"><div class="video-wrap"><video id="vid" controls autoplay playsinline></video><div id="btHud" class="bt-hud"></div></div><div class="row" style="margin-top:10px;"><button onclick="skipOp()">跳过片头 (+85s)</button><span id="playStatus" class="muted">正在解析播放地址...</span></div></div>`;
+      try {
+        const p = await api(`/api/resolve?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep)}`);
+        const vid = document.getElementById("vid");
+        const status = document.getElementById("playStatus");
+        if (p.page) {
+          status.innerHTML = `该片源仅支持网页播放：<a href="${esc(p.url)}" target="_blank" style="color:var(--accent)">在新标签打开</a>`;
+          return;
+        }
+        status.textContent = p.quality_label || "正在播放";
+        if (p.url.includes(".m3u8") && window.Hls && Hls.isSupported()) {
+          hls = new Hls();
+          hls.loadSource(p.url);
+          hls.attachMedia(vid);
+        } else {
+          vid.src = p.url;
+        }
+        if (p.session_id && p.session_id.startsWith("t")) {
+          const hud = document.getElementById("btHud");
+          hud.style.display = "block";
+          hud.textContent = "BT 引擎连接节点中...";
+          btTimer = setInterval(async () => {
+            try {
+              const st = await api(`/api/torrent_stats?sid=${encodeURIComponent(p.session_id)}`);
+              if (st) {
+                const pct = st.total_bytes > 0 ? ((st.progress_bytes / st.total_bytes) * 100).toFixed(1) : "0.0";
+                hud.textContent = `BT 节点 ${st.peers} · ${st.speed_mbps.toFixed(2)} MB/s · 已缓存 ${pct}%`;
+              }
+            } catch (_) {}
+          }, 1500);
+        }
+      } catch (e) {
+        document.getElementById("playStatus").textContent = "播放失败：" + e.message;
+      }
+    }
+
+    function skipOp() {
+      const vid = document.getElementById("vid");
+      if (vid && !isNaN(vid.currentTime)) vid.currentTime += 85;
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    showHome();
+  </script>
+</body>
+</html>

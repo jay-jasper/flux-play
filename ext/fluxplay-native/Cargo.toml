@@ -7,14 +7,20 @@ publish = false
 [workspace]
 
 [dependencies]
+base64 = "0.22"
 flux-auth = { path = "../../crates/flux-auth" }
 flux-core = { path = "../../crates/flux-core" }
 flux-net = { path = "../../crates/flux-net" }
-flux-plugin = { path = "../../crates/flux-plugin" }
 flux-providers = { path = "../../crates/flux-providers" }
 flux-stream = { path = "../../crates/flux-stream" }
-nsh-base = { version = "0.11.1", default-features = false }
-nsh-core = "0.11.1"
+nsh-core = "0.12.0"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSHTTPCookie", "NSString"] }

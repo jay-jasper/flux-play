@@ -9,8 +9,19 @@ use std::time::Duration;
 use flux_core::{FluxError, FluxResult};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions};
+use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncSeek};
 use tokio::sync::OnceCell;
+
+/// Real-time status of an active BitTorrent stream session.
+#[derive(Debug, Clone, Serialize)]
+pub struct TorrentStatsInfo {
+    pub peers: usize,
+    pub speed_mbps: f64,
+    pub progress_bytes: u64,
+    pub total_bytes: u64,
+    pub state: String,
+}
 
 const VIDEO_EXTS: &[(&str, &str)] = &[
     (".mp4", "video/mp4"),
@@ -68,6 +79,25 @@ impl TorrentHandle {
             .stream(self.file_idx)
             .await
             .map_err(|e| FluxError::Network(format!("打开 BT 视频流失败：{e}")))
+    }
+
+    pub fn needs_remux(&self) -> bool {
+        matches!(self.mime_type, "video/x-matroska" | "video/x-msvideo" | "video/x-flv")
+    }
+
+    pub fn stats(&self) -> TorrentStatsInfo {
+        let s = self.handle.stats();
+        let (peers, speed_mbps) = match &s.live {
+            Some(live) => (live.snapshot.peer_stats.live as usize, live.download_speed.mbps),
+            None => (0, 0.0),
+        };
+        TorrentStatsInfo {
+            peers,
+            speed_mbps,
+            progress_bytes: s.progress_bytes,
+            total_bytes: s.total_bytes.max(self.file_len),
+            state: format!("{:?}", s.state),
+        }
     }
 
     pub fn close(&self) {

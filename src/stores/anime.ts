@@ -26,6 +26,8 @@ export interface Source {
   why: string;
   /** Its own web page plays it, inside the player. */
   page: boolean;
+  /** Response time in ms for the last successful check; used to rank fast sources first. */
+  latencyMs?: number;
   parts: Episode[];
 }
 export const sources = signal<Source[]>([]);
@@ -41,13 +43,53 @@ export const looking = signal(0);
 /** The source the user picked for this one. */
 export const picked = signal("");
 
+/** Persisted reliability + latency metrics per source name, so fast reliable rules rank higher. */
+const PERF_KEY = "anime_source_perf";
+interface SourcePerf { ok: number; bad: number; ms: number }
+let perfCache: Record<string, SourcePerf> | null = null;
+function readPerf(): Record<string, SourcePerf> {
+  if (perfCache) return perfCache;
+  try {
+    perfCache = JSON.parse(saved(PERF_KEY) || "{}") as Record<string, SourcePerf>;
+  } catch {
+    perfCache = {};
+  }
+  return perfCache;
+}
+function recordPerf(name: string, ok: boolean, ms: number) {
+  const all = readPerf();
+  const prev = all[name] ?? { ok: 0, bad: 0, ms: 0 };
+  const next: SourcePerf = {
+    ok: prev.ok + (ok ? 1 : 0),
+    bad: prev.bad + (ok ? 0 : 1),
+    ms: ok ? (prev.ms > 0 ? Math.round(prev.ms * 0.6 + ms * 0.4) : ms) : prev.ms,
+  };
+  all[name] = next;
+  save(PERF_KEY, JSON.stringify(all));
+}
+function perfScore(s: Source): number {
+  const p = readPerf()[s.name];
+  const ms = s.latencyMs ?? p?.ms ?? 3000;
+  const rate = p && p.ok + p.bad > 0 ? p.ok / (p.ok + p.bad) : 0.7;
+  // Lower score is better: prioritize high reliability and low latency.
+  return Math.round((1 - rate) * 10_000 + Math.min(ms, 15_000));
+}
+
 /** Those that last come first: one's own, then official ones. */
 const ORDER = ["local", "server", "bilibili", "youtube", "renren", "mytv"];
 const rankOf = (s: Source) => ORDER.indexOf(s.item.id.startsWith("jf:") ? "server" : s.platform);
 const STATES = { ok: 0, checking: 1, bad: 2 };
-/** Those that play first. */
+/** Those that play first, ranked by picked, direct vs page, platform priority, reliability & latency. */
 export const ranked = computed(() =>
-  [...sources()].sort((a, b) => STATES[a.state] - STATES[b.state] || Number(b.key === picked()) - Number(a.key === picked()) || Number(a.page) - Number(b.page) || rankOf(a) - rankOf(b) || Number(b.exact) - Number(a.exact)),
+  [...sources()].sort(
+    (a, b) =>
+      STATES[a.state] - STATES[b.state] ||
+      Number(b.key === picked()) - Number(a.key === picked()) ||
+      Number(a.page) - Number(b.page) ||
+      rankOf(a) - rankOf(b) ||
+      Number(b.exact) - Number(a.exact) ||
+      perfScore(a) - perfScore(b),
+  ),
 );
 const siteKey = (p: Place) => `site|${p.site}`;
 const sitePicked = () => links().find((l) => siteKey(l) === picked());
@@ -151,27 +193,73 @@ export async function askNews() {
   await Promise.all([next(), next(), next()]);
 }
 
-// Its page
+// Its page — 5-minute in-memory cache so navigating back & forth is instant.
+interface PageSnapshot {
+  at: number;
+  about: MediaDetail;
+  parts: Episode[];
+  sources: Source[];
+  known: Place[];
+  calledAs: string[];
+  fans: MediaItem[];
+}
+const SNAPSHOTS = new Map<string, PageSnapshot>();
+const CACHE_TTL_MS = 5 * 60_000;
+
+function stashCurrent() {
+  const id = untracked(animeId);
+  const detail = untracked(about);
+  if (!id || !detail) return;
+  SNAPSHOTS.set(id, {
+    at: Date.now(),
+    about: detail,
+    parts: untracked(parts),
+    sources: untracked(sources),
+    known: untracked(known),
+    calledAs: untracked(calledAs),
+    fans: untracked(fans),
+  });
+  if (SNAPSHOTS.size > 24) {
+    const oldest = SNAPSHOTS.keys().next().value;
+    if (oldest) SNAPSHOTS.delete(oldest);
+  }
+}
 
 export function openAnime(id: string) {
   go("anime");
   if (untracked(animeId) === id && untracked(about)) return;
+  stashCurrent();
   animeId.set(id);
+  picked.set(readPicks()[id] ?? "");
+  failed.set("");
+  const cached = SNAPSHOTS.get(id);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    about.set(cached.about);
+    parts.set(cached.parts);
+    sources.set(cached.sources);
+    known.set(cached.known);
+    calledAs.set(cached.calledAs);
+    fans.set(cached.fans);
+    looking.set(0);
+    return;
+  }
   about.set(null);
   parts.set([]);
-  failed.set("");
   sources.set([]);
   known.set([]);
   calledAs.set([]);
   fans.set([]);
-  picked.set(readPicks()[id] ?? "");
   looking.set(0);
   void load(id);
 }
 
-export const closeAnime = () => animeId.set("");
+export const closeAnime = () => {
+  stashCurrent();
+  animeId.set("");
+};
 export const reloadAnime = () => {
   const id = untracked(animeId);
+  SNAPSHOTS.delete(id);
   animeId.set("");
   openAnime(id);
 };
@@ -288,6 +376,7 @@ const firstOf = () => untracked(parts)[0]?.index ?? 1;
 
 /** Whether it really plays from here: finds the stream of the episode the user will want. */
 async function check(id: string, s: Source) {
+  const started = Date.now();
   try {
     const all = await within(12_000, api.episodes(s.platform, s.item.id));
     if (!isOpen(id)) return;
@@ -295,13 +384,18 @@ async function check(id: string, s: Source) {
     const part = partOf(all, untracked(nextPart), firstOf()) ?? all.find((e) => e.is_free) ?? all[0];
     // Magnet / .torrent episodes are already ready for the built-in BT engine; don't spin up P2P DHT just for a badge check.
     if (part && (part.id.includes("magnet:") || /\.torrent([?#\n]|$)/i.test(part.id))) {
-      mark(s.key, { state: "ok", why: "", page: false });
+      const ms = Date.now() - started;
+      recordPerf(s.name, true, ms);
+      mark(s.key, { state: "ok", why: "", page: false, latencyMs: ms });
       return;
     }
     const stream = await within(15_000, api.resolve(s.platform, s.item.id, part?.id ?? "", ""));
     api.release(stream.session_id);
-    if (isOpen(id)) mark(s.key, { state: "ok", why: "", page: stream.page });
+    const ms = Date.now() - started;
+    recordPerf(s.name, true, ms);
+    if (isOpen(id)) mark(s.key, { state: "ok", why: "", page: stream.page, latencyMs: ms });
   } catch (e) {
+    recordPerf(s.name, false, Date.now() - started);
     if (isOpen(id)) mark(s.key, { state: "bad", why: plainly(message(e)) });
   }
 }
@@ -394,14 +488,40 @@ setCompanion({
     say(`${source.name}放不了，已换到${on!.source.name}`);
     return true;
   },
-  /** What people wrote on 哔哩哔哩 at the same episode, for sources without any. */
+  /** What people wrote on 哔哩哔哩 at the same episode, with DanDanPlay-compatible fallback for sources without any. */
   async danmaku(it, episode): Promise<DanmakuItem[]> {
     if (!playsOurs(it)) return [];
     const { first, all } = on!;
     const n = numberOf(episode);
     const there = [...untracked(sources), ...all].find((s) => s.platform === "bilibili" && s.exact && s.parts.length > 0);
     const part = there && there.key !== on!.source.key ? partOf(there.parts, n, first) : undefined;
-    return part ? api.danmaku("bilibili", there!.item.id, part.id) : [];
+    if (part) {
+      const bili = await api.danmaku("bilibili", there!.item.id, part.id).catch(() => []);
+      if (bili.length > 0) return bili;
+    }
+    const base = saved("danmaku_api").trim().replace(/\/+$/, "");
+    const title = untracked(about)?.item.title || it.title;
+    if (!base || !title) return [];
+    try {
+      const searchRes = await fetch(`${base}/api/v2/search/episodes?anime=${encodeURIComponent(title)}&episode=${n}`);
+      if (!searchRes.ok) return [];
+      const searchJson = (await searchRes.json()) as { animes?: { episodes?: { episodeId?: number }[] }[] };
+      const epId = searchJson.animes?.[0]?.episodes?.[0]?.episodeId;
+      if (!epId) return [];
+      const cmRes = await fetch(`${base}/api/v2/comment/${epId}?withRelated=true`);
+      if (!cmRes.ok) return [];
+      const cmJson = (await cmRes.json()) as { comments?: { p?: string; m?: string }[] };
+      return (cmJson.comments ?? []).flatMap((c) => {
+        const parts = (c.p ?? "").split(",");
+        const sec = Number.parseFloat(parts[0] ?? "");
+        if (!Number.isFinite(sec) || !c.m) return [];
+        const rawMode = Number.parseInt(parts[1] ?? "1", 10);
+        const color = Number.parseInt(parts[2] ?? "16777215", 10);
+        return [{ time_ms: Math.round(sec * 1000), text: c.m, color_rgb: Number.isFinite(color) ? color : 0xffffff, mode: rawMode === 5 ? 1 : rawMode === 4 ? 2 : 0 }];
+      });
+    } catch {
+      return [];
+    }
   },
   watched(it, episode, at, total) {
     if (!playsOurs(it) || at < 5) return;
@@ -409,6 +529,34 @@ setCompanion({
     // It plays: were it to break later, the others may be tried again.
     if (n !== on!.n) on!.tried = new Set();
     on!.n = n;
-    setSeen(on!.id, { n, done: total > 0 && at / total > 0.85 });
+    const done = total > 0 && at / total > 0.85;
+    setSeen(on!.id, { n, done });
+    if (done) void syncBangumiEpisode(on!.id, n);
   },
 });
+
+const bgmSynced = new Set<string>();
+async function syncBangumiEpisode(subjectId: string, epNumber: number) {
+  const token = saved("bangumi_token").trim();
+  if (!token || !subjectId) return;
+  const key = `${subjectId}:${epNumber}`;
+  if (bgmSynced.has(key)) return;
+  const ep = untracked(parts).find((e) => e.index === epNumber);
+  if (!ep?.id) return;
+  bgmSynced.add(key);
+  try {
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "fluxplay/0.2" };
+    await fetch(`https://api.bgm.tv/v0/users/-/collections/${encodeURIComponent(subjectId)}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ type: 3 }),
+    }).catch(() => undefined);
+    await fetch(`https://api.bgm.tv/v0/users/-/collections/-/episodes/${encodeURIComponent(ep.id)}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ type: 2 }),
+    });
+  } catch {
+    bgmSynced.delete(key);
+  }
+}

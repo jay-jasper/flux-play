@@ -15,9 +15,9 @@ use tokio::task::JoinHandle;
 use crate::cache::{ChunkCache, CHUNK_SIZE};
 use crate::cenc::CencDecryptor;
 use crate::hls;
-use crate::probe::Probe;
+use crate::probe::{Probe, tool};
 use crate::remux::Remux;
-use crate::torrent::{TorrentEngine, TorrentHandle};
+use crate::torrent::{TorrentEngine, TorrentHandle, TorrentStatsInfo};
 
 const MOOV_PROBE_SIZE: u64 = 512 * 1024;
 /// How many chunks a connection fetches at once, the one it writes next included.
@@ -56,10 +56,26 @@ struct Repacked {
     remux: Arc<Remux>,
 }
 
-/// A live BitTorrent file streamed over HTTP Range.
+/// A live BitTorrent file streamed over HTTP Range, optionally remuxed to HLS via FFmpeg for MKV.
 struct TorrentSession {
     token: String,
     handle: TorrentHandle,
+    remux_dir: Option<std::path::PathBuf>,
+    remux_child: std::sync::Mutex<Option<std::process::Child>>,
+}
+
+impl TorrentSession {
+    fn stop_remux(&self) {
+        if let Ok(mut guard) = self.remux_child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        if let Some(dir) = &self.remux_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// A chunk on its way, given up when dropped.
@@ -202,21 +218,77 @@ impl StreamProxy {
         Ok(RegisteredStream { session_id, local_url, token })
     }
 
-    /// Opens a magnet URI or `.torrent` URL via the built-in BitTorrent engine and serves its video over HTTP Range.
+    /// Opens a magnet URI or `.torrent` URL via the built-in BitTorrent engine and serves its video over HTTP Range
+    /// (or live FFmpeg HLS remux for MKV/AVI/FLV containers when FFmpeg is available).
     pub async fn register_torrent(&self, url: &str) -> FluxResult<RegisteredStream> {
         let handle = self.state.torrent_engine.open(url).await?;
+        let needs_remux = handle.needs_remux();
         let session_id = format!("t{}", self.state.next_id.fetch_add(1, Ordering::Relaxed));
         let token = random_token();
-        let local_url = format!("http://{}/t/{session_id}?t={token}", self.addr);
+        let raw_url = format!("http://{}/t/{session_id}?t={token}", self.addr);
+
+        let (remux_dir, remux_child, local_url) = if needs_remux {
+            if let Some(ffmpeg) = tool("ffmpeg") {
+                let dir = remux_dir().join(format!("{}-{session_id}", std::process::id()));
+                let _ = std::fs::create_dir_all(&dir);
+                let playlist = dir.join("index.m3u8");
+                let seg_pattern = dir.join("seg_%05d.ts");
+                let spawned = std::process::Command::new(ffmpeg)
+                    .args([
+                        "-hide_banner", "-loglevel", "error",
+                        "-i", &raw_url,
+                        "-map", "0:v:0?", "-map", "0:a:0?",
+                        "-c:v", "copy",
+                        "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                        "-f", "hls",
+                        "-hls_time", "4",
+                        "-hls_list_size", "0",
+                        "-hls_playlist_type", "event",
+                        "-hls_segment_filename", &seg_pattern.to_string_lossy(),
+                        &playlist.to_string_lossy(),
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .ok();
+                if let Some(child) = spawned {
+                    (Some(dir), Some(child), format!("http://{}/t/{session_id}/index.m3u8?t={token}", self.addr))
+                } else {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    (None, None, raw_url)
+                }
+            } else {
+                (None, None, raw_url)
+            }
+        } else {
+            (None, None, raw_url)
+        };
+
         if let Ok(mut map) = self.state.torrents.write() {
-            map.insert(session_id.clone(), Arc::new(TorrentSession { token: token.clone(), handle }));
+            map.insert(
+                session_id.clone(),
+                Arc::new(TorrentSession {
+                    token: token.clone(),
+                    handle,
+                    remux_dir,
+                    remux_child: std::sync::Mutex::new(remux_child),
+                }),
+            );
         }
         Ok(RegisteredStream { session_id, local_url, token })
+    }
+
+    /// Returns real-time BitTorrent peer count, download speed, and progress for an active torrent session.
+    pub fn torrent_stats(&self, session_id: &str) -> Option<TorrentStatsInfo> {
+        let session = self.state.torrents.read().ok()?.get(session_id).cloned()?;
+        Some(session.handle.stats())
     }
 
     pub fn unregister(&self, session_id: &str) {
         let torrent = self.state.torrents.write().ok().and_then(|mut m| m.remove(session_id));
         if let Some(torrent) = torrent {
+            torrent.stop_remux();
             torrent.handle.close();
             return;
         }
@@ -294,7 +366,7 @@ async fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Flu
     if let Some(name) = path.strip_prefix("/r/") {
         return write_repacked(&mut socket, &state, name, query).await;
     }
-    if let Some(session_id) = path.strip_prefix("/t/") {
+    if let Some(rest) = path.strip_prefix("/t/") {
         let mut range_header = None;
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
@@ -303,7 +375,10 @@ async fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Flu
                 }
             }
         }
-        return write_torrent(&mut socket, &state, session_id, query, method == "HEAD", range_header.as_deref()).await;
+        if let Some((session_id, file)) = rest.split_once('/') {
+            return write_torrent_hls(&mut socket, &state, session_id, file, query).await;
+        }
+        return write_torrent(&mut socket, &state, rest, query, method == "HEAD", range_header.as_deref()).await;
     }
     let Some(session_id) = path.strip_prefix("/s/") else {
         write_error(&mut socket, 404, "Not Found").await;
@@ -645,6 +720,66 @@ fn parse_total_from_content_range(headers: &HashMap<String, String>) -> Option<u
     let cr = headers.get("content-range")?;
     let (_, total) = cr.rsplit_once('/')?;
     total.trim().parse::<u64>().ok()
+}
+
+async fn write_torrent_hls(
+    socket: &mut TcpStream,
+    state: &Arc<ProxyState>,
+    session_id: &str,
+    file: &str,
+    query: &str,
+) -> FluxResult<()> {
+    let token = query.split('&').find_map(|kv| kv.strip_prefix("t=")).unwrap_or("");
+    let session = state.torrents.read().ok().and_then(|m| m.get(session_id).cloned());
+    let Some(session) = session else {
+        write_error(socket, 404, "Session Not Found").await;
+        return Ok(());
+    };
+    if session.token != token {
+        write_error(socket, 403, "Forbidden").await;
+        return Ok(());
+    }
+    let Some(dir) = &session.remux_dir else {
+        write_error(socket, 404, "Not Found").await;
+        return Ok(());
+    };
+    if file.contains("..") || file.contains('/') || file.contains('\\') {
+        write_error(socket, 400, "Bad Request").await;
+        return Ok(());
+    }
+    let target = dir.join(file);
+    // Wait up to 15s for FFmpeg to produce the initial playlist or segment.
+    for _ in 0..75 {
+        if tokio::fs::metadata(&target).await.is_ok_and(|m| m.len() > 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let Ok(mut body) = tokio::fs::read(&target).await else {
+        write_error(socket, 504, "Gateway Timeout").await;
+        return Ok(());
+    };
+    let mime = if file.ends_with(".m3u8") {
+        // Append ?t=<token> to segment filenames inside the playlist so player requests authenticate.
+        let text = String::from_utf8_lossy(&body);
+        let patched: String = text
+            .lines()
+            .map(|l| if l.ends_with(".ts") { format!("{l}?t={token}") } else { l.to_string() })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        body = patched.into_bytes();
+        "application/vnd.apple.mpegurl"
+    } else {
+        "video/mp2t"
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = socket.write_all(head.as_bytes()).await;
+    let _ = socket.write_all(&body).await;
+    Ok(())
 }
 
 async fn write_torrent(

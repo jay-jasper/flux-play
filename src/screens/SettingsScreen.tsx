@@ -1,0 +1,758 @@
+import { Clipboard, Image, List, Scroll, Text, View, appInfo, openUrl, signal, windowSize, type JSX, type Signal } from "nsh";
+import { Button, Input } from "nsh/base";
+import { FileDialog, openPath } from "nsh/desktop";
+import appIcon from "../../assets/icons/fluxplay-app.svg";
+import { api, message } from "../bridge/engine";
+import { RuleActions, RuleAdder, RuleRow, SiteChoices } from "../components/AnimeSources";
+import { keyList } from "../components/Shortcuts";
+import { LookTuning } from "../components/Tuning";
+import { SIGN_INS, accountOf, checkAccount, signIn, signOut } from "../stores/accounts";
+import { LAST, PLATFORM_NAMES, SCREEN_TITLES, appearance, go, save, saved, say, setAppearance, setStartScreen, startScreen, type Appearance, type Screen } from "../stores/app";
+import { clearHistory, downloads, favorites, history, loadDownloads, loadFavorites, loadHistory } from "../stores/library";
+import * as player from "../stores/player";
+import * as prefs from "../stores/prefs";
+import { fontSize, resizeText } from "../stores/reader";
+import { forgetAllSearches } from "../stores/searches";
+import { loadRules, removeAllRules, rules } from "../stores/rules";
+import { resetSettings, restoreSettings } from "../stores/settings";
+import { beam, glass, lit, unlit } from "../ui/glass";
+import type { IconName } from "../ui/icons";
+import { BOTTOM, FIELD, Header, Icon, roomLeft, Logo, Picker, roomRight, Spinner, TextButton, Toggle, underHeader, type Choice } from "../ui/kit";
+import { Scrubber } from "../ui/Scrubber";
+import { bytes } from "../utils/format";
+
+const PAGES = [
+  { id: "accounts", title: "账号", icon: "user" },
+  { id: "general", title: "通用", icon: "settings" },
+  { id: "playing", title: "播放", icon: "play" },
+  { id: "player", title: "播放器外观", icon: "panel" },
+  { id: "sources", title: "动漫片源", icon: "layers" },
+  { id: "network", title: "网络", icon: "globe" },
+  { id: "storage", title: "存储", icon: "folder" },
+  { id: "keys", title: "快捷键", icon: "keyboard" },
+  { id: "about", title: "关于", icon: "info" },
+] as const satisfies readonly { id: string; title: string; icon: IconName }[];
+type Page = (typeof PAGES)[number]["id"];
+const page = signal<Page>("accounts");
+
+// Parts
+
+function Group(p: { title?: string; children?: JSX.Element }) {
+  return (
+    <View style={{ ...glass("panel"), borderRadius: 24, paddingHorizontal: 20, paddingVertical: 4 }}>
+      {p.title ? <Text class="text-[13px] font-semibold text-foreground" style={{ paddingTop: 16, paddingBottom: 4 }}>{p.title}</Text> : null}
+      {p.children}
+    </View>
+  );
+}
+
+/** What is set at the left, how at the right. */
+function Row(p: { title: string; hint?: string; first?: boolean; children?: JSX.Element }) {
+  return (
+    <View class={`flex-row items-center ${p.first ? "" : "border-t border-border"}`} style={{ minHeight: 60, paddingVertical: 12, gap: 16 }}>
+      <View class="flex-1" style={{ gap: 4 }}>
+        <Text class="text-[14px] text-foreground">{p.title}</Text>
+        {p.hint ? <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{p.hint}</Text> : null}
+      </View>
+      {p.children}
+    </View>
+  );
+}
+
+function PrefRow(p: { title: string; hint?: string; first?: boolean; of: Signal<boolean> }) {
+  return (
+    <Row title={p.title} hint={p.hint} first={p.first}>
+      <Toggle label={p.title} on={p.of()} onChange={(on) => prefs.setSwitch(p.of, on)} />
+    </Row>
+  );
+}
+
+function Amount(p: { label: string; value: number; min?: number; max: number; step: number; shown: string; onChange: (v: number) => void }) {
+  const min = p.min ?? 0;
+  return (
+    <View class="flex-row items-center" style={{ width: 230, gap: 12 }}>
+      <Scrubber label={p.label} value={p.value - min} max={p.max - min} step={p.step} live onSeek={(v) => p.onChange(Number((v + min).toFixed(2)))} />
+      <Text class="text-[13px] text-muted-foreground tabular-nums text-right" style={{ width: 48 }}>{p.shown}</Text>
+    </View>
+  );
+}
+
+function Pick(p: { label: string; items: Choice[]; value: string; onChange: (v: string) => void }) {
+  return (
+    <View class="rounded-full bg-muted border border-border">
+      <Picker label={p.label} items={p.items} value={p.value} onChange={p.onChange} placement="bottom" />
+    </View>
+  );
+}
+
+function attempt(work: () => void, done: string) {
+  try {
+    work();
+    say(done);
+    return true;
+  } catch (e) {
+    say(message(e));
+    return false;
+  }
+}
+
+/** Something that cannot be undone: asks once more in place. */
+function Sure(p: { label: string; confirm: string; icon?: IconName; disabled?: boolean; onPress: () => void }) {
+  const sure = signal(false);
+  return (
+    <View class="flex-row" style={{ gap: 8 }}>
+      {sure() ? (
+        <>
+          <TextButton label="取消" onPress={() => sure.set(false)} />
+          <TextButton
+            kind="danger"
+            label={p.confirm}
+            onPress={() => {
+              sure.set(false);
+              p.onPress();
+            }}
+          />
+        </>
+      ) : (
+        <TextButton icon={p.icon} label={p.label} disabled={p.disabled} onPress={() => sure.set(true)} />
+      )}
+    </View>
+  );
+}
+
+/** What the engine tells, or `other` when it cannot. */
+function told<T>(ask: () => T, other: T): T {
+  try {
+    return ask();
+  } catch {
+    return other;
+  }
+}
+
+// General
+
+const LOOKS: { value: Appearance; title: string; ground: string[] }[] = [
+  { value: "system", title: "跟随系统", ground: ["#dfeaf4", "#0d1626"] },
+  { value: "light", title: "浅色", ground: ["#dfeaf4"] },
+  { value: "dark", title: "深色", ground: ["#0d1626"] },
+];
+
+/** A small window in that look. */
+function Look(p: { of: (typeof LOOKS)[number] }) {
+  const on = () => appearance() === p.of.value;
+  return (
+    <Button
+      accessibilityLabel={p.of.title}
+      selected={on()}
+      onPress={() => setAppearance(p.of.value)}
+      class="flex-1 transition duration-200 hover:opacity-90 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring"
+      style={{ ...(on() ? lit() : unlit), borderRadius: 16, padding: 8, gap: 8, alignItems: "stretch" }}
+    >
+      <View class="flex-row" style={{ height: 84, borderRadius: 12, overflow: "hidden" }}>
+        {p.of.ground.map((color) => {
+          const ink = color === "#0d1626" ? "rgba(190,225,255,0.24)" : "rgba(30,70,110,0.20)";
+          return (
+            <View class="flex-1 flex-row" style={{ backgroundColor: color, padding: 12, gap: 8 }}>
+              <View style={{ width: 9, borderRadius: 5, backgroundColor: ink }} />
+              <View class="flex-1" style={{ gap: 8 }}>
+                <View style={{ height: 30, borderRadius: 8, backgroundImage: "linear-gradient(120deg, #6fe9ff, #6f8dff)" }} />
+                <View style={{ height: 7, width: "80%", borderRadius: 4, backgroundColor: ink }} />
+                <View style={{ height: 7, width: "50%", borderRadius: 4, backgroundColor: ink }} />
+              </View>
+            </View>
+          );
+        })}
+      </View>
+      <Text class={`text-[13px] text-center ${on() ? "text-foreground font-semibold" : "text-muted-foreground"}`}>{p.of.title}</Text>
+    </Button>
+  );
+}
+
+const SIDES: Choice[] = [{ value: "left", title: "左边" }, { value: "right", title: "右边" }];
+const STARTS: Choice[] = [
+  { value: "home", title: "首页" },
+  { value: LAST, title: "上次离开的页面" },
+  ...(["douyin", "bilibili", "youtube", "tiktok", "renren", "hongguo", "anime", "novel", "audio", "podcast", "live", "local", "sources"] as Screen[]).map((s) => ({ value: s, title: SCREEN_TITLES[s] })),
+];
+
+function General() {
+  return (
+    <>
+      <Group title="外观">
+        <View class="flex-row" style={{ paddingVertical: 12, marginHorizontal: -8, gap: 8 }}>{LOOKS.map((l) => <Look of={l} />)}</View>
+      </Group>
+      <Group title="侧栏">
+        <Row first title="位置">
+          <Pick label="侧栏位置" items={SIDES} value={prefs.railSide()} onChange={(v) => prefs.setRailSide(v as prefs.Side)} />
+        </Row>
+        <PrefRow title="收到边缘" hint="平时只留一条短线，鼠标移到那一侧边缘时滑出；关掉后一直显示图标" of={prefs.railHides} />
+      </Group>
+      <Group title="启动与阅读">
+        <Row first title="打开应用时显示">
+          <Pick label="打开应用时显示" items={STARTS} value={startScreen()} onChange={(v) => setStartScreen(v as Screen | typeof LAST)} />
+        </Row>
+        <Row title="小说字号" hint="14 到 30，读小说时也能调">
+          <View class="flex-row items-center gap-1">
+            <TextButton label="A−" disabled={fontSize() <= 14} onPress={() => resizeText(-1)} />
+            <Text class="text-[13px] text-foreground tabular-nums text-center" style={{ width: 40 }}>{String(fontSize())}</Text>
+            <TextButton label="A+" disabled={fontSize() >= 30} onPress={() => resizeText(1)} />
+          </View>
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+// Playing
+
+const SUBTITLES: Choice[] = [
+  { value: "", title: "不显示" },
+  { value: "zh-Hans", title: "中文" },
+  { value: "en", title: "英语" },
+  { value: "ja", title: "日语" },
+  { value: "ko", title: "韩语" },
+];
+
+const QUALITIES: Choice[] = [
+  { value: "", title: "最高" },
+  { value: "1080", title: "1080P" },
+  { value: "720", title: "720P" },
+  { value: "480", title: "480P" },
+  { value: "360", title: "360P" },
+];
+const SKIPS: Choice[] = [5, 10, 15, 30].map((n) => ({ value: String(n), title: `${n} 秒` }));
+const HOLDS: Choice[] = [1.5, 2, 2.5, 3].map((n) => ({ value: String(n), title: `${n}×` }));
+
+function Playing() {
+  const spoken = () => SUBTITLES.find((s) => s.value && s.value.slice(0, 2) === player.subtitle().slice(0, 2))?.value ?? "";
+  return (
+    <>
+      <Group title="连续观看">
+        <PrefRow first title="自动播放下一集" hint="剧集和短视频放完后接着放下一个" of={prefs.autoNext} />
+        <PrefRow title="从上次的位置继续" hint="关掉后每次都从头播放，历史仍会记录" of={prefs.resume} />
+        <PrefRow title="提前加载下一个" hint="切换更快，会多用一点流量" of={prefs.loadAhead} />
+        <PrefRow title="抖音和 TikTok 打开就播放" hint="像手机上那样直接看推荐，关掉后先显示封面列表" of={prefs.playFirst} />
+        <PrefRow title="循环播放短视频" hint="放完后重放这一个，不放下一个" of={prefs.loopOne} />
+      </Group>
+      <Group title="画面和声音">
+        <PrefRow first title="每个平台分别记住" hint="播放时改的倍速、画面比例和清晰度只用在那个平台，下面的设置用于还没改过的平台" of={prefs.byPlatform} />
+        <Row title="忘掉各平台的选择" hint="所有平台都重新用下面的设置">
+          <Sure label="忘掉" confirm="确认忘掉" onPress={() => (player.forgetOwn(), say("各平台的选择已清除"))} />
+        </Row>
+        <Row title="音量">
+          <Amount label="音量" value={player.volume()} max={1} step={0.05} shown={`${Math.round(player.volume() * 100)}%`} onChange={player.setVolume} />
+        </Row>
+        <Row title="播放速度">
+          <Pick label="播放速度" items={player.RATES.map((r) => ({ value: String(r), title: `${r}×` }))} value={String(player.rate())} onChange={(v) => player.setRate(Number(v))} />
+        </Row>
+        <Row title="默认清晰度" hint="用于 YouTube 和哔哩哔哩；视频没有这一档时自动选择，播放时可以再换">
+          <Pick label="默认清晰度" items={QUALITIES} value={prefs.usualQuality()} onChange={prefs.setUsualQuality} />
+        </Row>
+        <Row title="画面比例">
+          <Pick label="画面比例" items={player.FITS} value={player.fit()} onChange={(v) => player.setFit(v as player.Fit)} />
+        </Row>
+        <Row title="字幕语言" hint="视频带有这种字幕时自动显示，目前只有 YouTube 提供">
+          <Pick label="字幕语言" items={SUBTITLES} value={spoken()} onChange={player.setSubtitle} />
+        </Row>
+      </Group>
+      <Group title="操作">
+        <Row first title="← 和 → 跳过的时间" hint="视频和有声书都用这个时间">
+          <Pick label="跳过的时间" items={SKIPS} value={String(prefs.skipStep())} onChange={(v) => prefs.setNumber(prefs.skipStep, Number(v))} />
+        </Row>
+        <Row title="按住短视频时的速度" hint="松开后恢复原来的速度">
+          <Pick label="按住时的速度" items={HOLDS} value={String(prefs.holdRate())} onChange={(v) => prefs.setNumber(prefs.holdRate, Number(v))} />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+// The look of the player
+
+/** The marks of the controls' parts in the preview; the others are words there. */
+const MARKS: Partial<Record<prefs.BarPart, IconName>> = { danmaku: "danmaku", loop: "loop", frames: "frame-next", shot: "camera", timer: "timer", download: "download", pip: "pip", tune: "filter", full: "fullscreen" };
+const SHORT: Partial<Record<prefs.BarPart, string>> = { source: "片源", subtitle: "字幕", rate: "倍速", fit: "画面" };
+
+function PlayerPage() {
+  const width = signal(600);
+  /** The preview is a player 1240 wide, made smaller. */
+  const small = () => width() / 1240;
+  const whole = () => prefs.barDocked() || prefs.barWidth() >= prefs.WIDEST;
+  return (
+    <>
+      <View onLayout={(e) => width.set(Math.max(1, e.bounds.size.width))}>
+        <View
+          accessibilityLabel="播放器预览"
+          style={{ height: 250, borderRadius: 24, overflow: "hidden", borderWidth: 1, borderColor: "rgba(170,220,255,0.18)", backgroundImage: "linear-gradient(140deg, #17344d, #0c1524 55%, #2b2350)" }}
+        >
+          <View style={{ position: "absolute", left: 0, bottom: 0, width: 1240, height: 250 / small(), transformOrigin: "0% 100%", scale: small() }}>
+            <View style={{ position: "absolute", left: 0, right: 0, bottom: Math.max(124, prefs.subtitleLift()), alignItems: "center" }}>
+              <Text style={{ color: prefs.subtitleColor(), fontSize: prefs.subtitleSize(), lineHeight: Math.round(prefs.subtitleSize() * 1.5), fontWeight: 600, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 4, backgroundColor: `rgba(3,6,12,${prefs.subtitleGround()})`, textShadow: prefs.subtitleGround() < 0.3 ? prefs.edgeOf("outline") : undefined }}>字幕会是这个样子</Text>
+            </View>
+            <View style={{ position: "absolute", left: prefs.barDocked() ? 0 : 16, right: prefs.barDocked() ? 0 : 16, bottom: prefs.barDocked() ? 0 : 16, alignItems: "center" }}>
+              <View style={{ width: whole() ? "100%" : prefs.barWidth(), transformOrigin: "50% 100%", scale: prefs.barScale(), paddingHorizontal: 16, paddingVertical: 8, gap: 2 }}>
+                <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, ...glass("sheet"), borderRadius: prefs.barDocked() ? 0 : 24, opacity: prefs.barOpacity() }} />
+                <View class="flex-row items-center" style={{ height: 24 }}>
+                  <View class="bg-input" style={{ flex: 1, height: 4, borderRadius: 2 }}><View style={{ width: "38%", height: 4, borderRadius: 2, backgroundColor: prefs.accentColors()[1] }} /></View>
+                </View>
+                <View class="flex-row items-center" style={{ height: 44 }}>
+                  <View class="flex-1 flex-row"><Icon name="volume" /></View>
+                  <View style={{ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundImage: `linear-gradient(120deg, ${prefs.accentColors()[0]}, ${prefs.accentColors()[1]})` }}><Icon name="play" size={24} tone="ink" /></View>
+                  <View class="flex-1 flex-row items-center justify-end" style={{ gap: 12 }}>
+                    {() => prefs.barParts().map((b) => (MARKS[b] ? <Icon name={MARKS[b]!} /> : <Text class="text-[13px] text-foreground">{SHORT[b] ?? ""}</Text>))}
+                  </View>
+                </View>
+              </View>
+            </View>
+          </View>
+        </View>
+      </View>
+      <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 12 }}>
+        <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>用于横屏播放器，播放时按 C 也能改。有些按钮只在用得上时出现，比如没有弹幕的视频不显示弹幕按钮。</Text>
+        <LookTuning />
+      </View>
+    </>
+  );
+}
+
+// Accounts
+
+const STATES = { checking: "正在确认", valid: "已登录", expired: "已过期", unknown: "已登录" } as const;
+
+function AccountRow(p: { platform: string; first?: boolean }) {
+  const { platform } = p;
+  const account = () => accountOf(platform);
+  const expired = () => account()?.state === "expired";
+  const line = () => {
+    const a = account();
+    if (!a) return `登录后有：${SIGN_INS[platform]!.gives}`;
+    if (a.state === "expired") return "平台不再认可这次登录，重新登录后就能恢复。";
+    if (a.state === "unknown") return `登录信息还在，暂时查不到资料：${a.why}`;
+    return a.note || SIGN_INS[platform]!.gives;
+  };
+  return (
+    <View class={`flex-row items-center ${p.first ? "" : "border-t border-border"}`} style={{ minHeight: 76, paddingVertical: 16, gap: 16 }}>
+      <View style={{ width: 44, height: 44 }}>
+        {account()?.avatar ? (
+          <>
+            <Image src={account()!.avatar} style={{ width: 44, height: 44, borderRadius: 22, objectFit: "cover" }} />
+            <View class="bg-background items-center justify-center" style={{ position: "absolute", right: -6, bottom: -6, width: 24, height: 24, borderRadius: 12 }}><Logo platform={platform} size={16} /></View>
+          </>
+        ) : (
+          <View class="bg-muted items-center justify-center" style={{ width: 44, height: 44, borderRadius: 22 }}><Logo platform={platform} size={26} /></View>
+        )}
+      </View>
+      <View class="flex-1" style={{ gap: 4 }}>
+        <View class="flex-row items-center" style={{ gap: 8 }}>
+          <Text class="text-[14px] font-semibold text-foreground line-clamp-1" style={{ flexShrink: 1 }}>{account()?.name || PLATFORM_NAMES[platform]!}</Text>
+          {account() ? <Text class={`text-[12px] ${expired() ? "text-destructive" : "text-primary"} font-semibold`} style={{ flexShrink: 0 }}>{STATES[account()!.state]}</Text> : null}
+        </View>
+        <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{line()}</Text>
+      </View>
+      <View class="flex-row items-center" style={{ gap: 8, flexShrink: 0 }}>
+        {account()?.state === "checking" ? <Spinner /> : null}
+        {account()?.state === "unknown" ? <TextButton label="再查一次" onPress={() => void checkAccount(platform)} /> : null}
+        {account() ? <Sure label="退出登录" confirm="确认退出" onPress={() => void signOut(platform)} /> : null}
+        {!account() || expired() ? <Login platform={platform} again={expired()} /> : null}
+      </View>
+    </View>
+  );
+}
+
+function Login(p: { platform: string; again: boolean }) {
+  return (
+    <Button
+      accessibilityLabel={`登录${PLATFORM_NAMES[p.platform]}`}
+      onPress={() => void signIn(p.platform)}
+      class="items-center justify-center rounded-full transition duration-150 hover:opacity-90 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring"
+      style={{ ...beam(), height: 32, paddingHorizontal: 16 }}
+    >
+      <Text class="text-[13px] font-medium text-primary-foreground">{p.again ? "重新登录" : "登录"}</Text>
+    </Button>
+  );
+}
+
+const WITHOUT: [string, string][] = [
+  ["youtube", "Google 不允许在应用内的网页里登录，所以这里只看公开视频。"],
+  ["renren", "还没有接入登录，只能看不登录就开放的剧集。"],
+  ["ximalaya", "还没有接入登录，只能听免费的节目和试听。"],
+];
+
+function Accounts() {
+  return (
+    <>
+      <Group>{Object.keys(SIGN_INS).map((platform, i) => <AccountRow first={i === 0} platform={platform} />)}</Group>
+      <Group title="不能登录的平台">
+        {WITHOUT.map(([platform, why], i) => (
+          <View class={`flex-row items-center ${i === 0 ? "" : "border-t border-border"}`} style={{ minHeight: 60, paddingVertical: 12, gap: 16 }}>
+            <View style={{ width: 44, alignItems: "center" }}><Logo platform={platform} size={28} /></View>
+            <View class="flex-1" style={{ gap: 4 }}>
+              <Text class="text-[14px] text-foreground">{PLATFORM_NAMES[platform]!}</Text>
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{why}</Text>
+            </View>
+          </View>
+        ))}
+      </Group>
+      <Text class="text-[12px] text-foreground opacity-75 text-center" style={{ lineHeight: 18 }}>
+        密码只在平台自己的网页里输入。登录信息存在这台电脑上，只发给对应的平台，备份里也没有。
+      </Text>
+    </>
+  );
+}
+
+// Network
+
+/** The least that shows each platform answers. */
+const TESTS: [string, () => Promise<unknown>][] = [
+  ...["douyin", "bilibili", "renren", "hongguo", "youtube", "tiktok"].map((p): [string, () => Promise<unknown>] => [p, () => api.feed(p, "", "", "")]),
+  ["fanqie", () => api.books("", "", 1)],
+  ["bangumi", () => api.feed("bangumi", "1", "", "")],
+  ["ximalaya", () => api.audioCategories("ximalaya")],
+  ["podcast", () => api.albums("podcast", "", "", 1)],
+];
+
+function Network() {
+  const proxy = signal(told(() => api.getSetting("overseas_proxy"), ""));
+  const found = signal<Record<string, { text: string; ok: boolean }>>({});
+  const testing = signal(false);
+
+  async function check() {
+    testing.set(true);
+    found.set({});
+    await Promise.all(
+      TESTS.map(async ([platform, ask]) => {
+        const from = Date.now();
+        let said: { text: string; ok: boolean };
+        try {
+          await ask();
+          said = { ok: true, text: `连得上，${((Date.now() - from) / 1000).toFixed(1)} 秒` };
+        } catch (e) {
+          said = { ok: false, text: message(e) };
+        }
+        found.update((f) => ({ ...f, [platform]: said }));
+      }),
+    );
+    testing.set(false);
+  }
+
+  const lanStatus = signal(told(() => api.lanWebStatus(), { running: false, port: 18999, url: "", has_pin: false, qr_svg: "" }));
+  const lanPort = signal(saved("lan_web_port") || String(lanStatus().port || 18999));
+  const lanPin = signal(saved("lan_web_pin") || "");
+  const lanBusy = signal(false);
+
+  async function toggleLanWeb() {
+    lanBusy.set(true);
+    try {
+      if (lanStatus().running) {
+        lanStatus.set(api.lanWebStop());
+        say("局域网 Web 服务已停止");
+      } else {
+        const portNum = Math.max(1024, Math.min(65535, Number.parseInt(lanPort().trim(), 10) || 18999));
+        save("lan_web_port", String(portNum));
+        save("lan_web_pin", lanPin().trim());
+        const st = await api.lanWebStart(portNum, lanPin().trim());
+        lanStatus.set(st);
+        say(`局域网 Web 已启动：${st.url}`);
+      }
+    } catch (e) {
+      say(message(e));
+    } finally {
+      lanBusy.set(false);
+    }
+  }
+
+  return (
+    <>
+      <Group title="局域网 Web 访问">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 12 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            开启后，同一局域网的手机、iPad、电视或电脑浏览器打开下方地址即可直接搜番、换源、播 BT/本地视频（流媒体由本机代理，无需客户端）。
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="端口" placeholder="端口（默认 18999）" value={lanPort()} onChange={(e) => lanPort.set(e.value)} />
+            <Input class={FIELD} accessibilityLabel="访问 PIN 码" placeholder="可选 PIN 码（留空免密）" value={lanPin()} onChange={(e) => lanPin.set(e.value)} />
+            <TextButton
+              kind={lanStatus().running ? undefined : "primary"}
+              label={lanBusy() ? "请稍等" : lanStatus().running ? "停止服务" : "开启服务"}
+              disabled={lanBusy()}
+              onPress={() => void toggleLanWeb()}
+            />
+          </View>
+          {() =>
+            lanStatus().running ? (
+              <View class="flex-row items-center" style={{ gap: 8 }}>
+                <Text class="flex-1 text-[13px] font-medium text-primary">{`${lanStatus().url}${lanStatus().has_pin ? "（已启用 PIN 保护）" : ""}`}</Text>
+                <TextButton label="复制地址" onPress={() => void Clipboard.writeText(lanStatus().url).then(() => say("局域网地址已复制"))} />
+                <TextButton label="在浏览器打开" onPress={() => void openUrl(lanStatus().url)} />
+              </View>
+            ) : null
+          }
+        </View>
+      </Group>
+      <Group title="海外代理">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 12 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            只用于 YouTube 和 TikTok，国内平台始终直连。留空表示不使用。
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="海外代理地址" placeholder="http://127.0.0.1:7890" value={proxy()} onChange={(e) => proxy.set(e.value)} />
+            <TextButton label="保存" onPress={() => attempt(() => api.setProxy(proxy().trim()), proxy().trim() ? "代理已保存" : "已停用代理")} />
+          </View>
+        </View>
+      </Group>
+      <Group title="连接测试">
+        {TESTS.map(([platform], i) => (
+          <View class={`flex-row items-center ${i === 0 ? "" : "border-t border-border"}`} style={{ minHeight: 48, paddingVertical: 8, gap: 12 }}>
+            <Logo platform={platform} size={24} />
+            <Text class="text-[14px] text-foreground" style={{ width: 96 }}>{PLATFORM_NAMES[platform]!}</Text>
+            <Text class={`flex-1 text-[12px] text-right ${found()[platform]?.ok ? "text-primary" : found()[platform] ? "text-destructive" : "text-muted-foreground"}`} style={{ lineHeight: 18 }}>
+              {found()[platform]?.text ?? (testing() ? "正在连接" : "还没有测试")}
+            </Text>
+          </View>
+        ))}
+        <View class="flex-row justify-center border-t border-border" style={{ paddingVertical: 16 }}>
+          <TextButton kind="primary" label={testing() ? "正在测试" : "测试连接"} disabled={testing()} onPress={() => void check()} />
+        </View>
+      </Group>
+    </>
+  );
+}
+
+// Storage
+
+const NOWHERE = { data_path: "", download_dir: "" };
+const BACKUP = [{ name: "FluxPlay 备份", extensions: ["json"] }];
+
+async function backUp() {
+  try {
+    const file = await FileDialog.saveFile({ title: "导出备份", fileName: `FluxPlay 备份 ${new Date().toISOString().slice(0, 10)}.json`, filters: BACKUP });
+    if (!file) return;
+    api.exportData(file);
+    say("备份已导出");
+  } catch (e) {
+    say(message(e));
+  }
+}
+
+async function takeBack() {
+  try {
+    const file = await FileDialog.openFile({ title: "导入备份", filters: BACKUP });
+    if (!file) return;
+    const [seen, kept] = api.importData(file);
+    loadHistory();
+    loadFavorites();
+    restoreSettings();
+    say(`已导入：新增 ${seen} 条历史、${kept} 个收藏`);
+  } catch (e) {
+    say(message(e));
+  }
+}
+
+function Storage() {
+  loadDownloads();
+  const where = signal(told(() => api.paths(), NOWHERE));
+  const kept = () => downloads().filter((d) => d.status === "completed");
+  const size = () => kept().reduce((sum, d) => sum + d.downloaded_bytes, 0);
+
+  async function move() {
+    try {
+      const dir = await FileDialog.openFolder({ title: "选择下载文件夹", directory: where().download_dir });
+      if (!dir) return;
+      api.setDownloadDir(dir);
+      where.set(api.paths());
+      say("以后的下载会存到这里");
+    } catch (e) {
+      say(message(e));
+    }
+  }
+
+  return (
+    <>
+      <Group title="下载">
+        <Row first title="已下载的视频" hint={kept().length > 0 ? `${kept().length} 个，共 ${bytes(size())}` : "还没有下载"}>
+          <TextButton label="管理" onPress={() => go("downloads")} />
+        </Row>
+        <Row title="下载文件夹" hint={where().download_dir}>
+          <View class="flex-row" style={{ gap: 8 }}>
+            <TextButton label="更改" onPress={() => void move()} />
+            <TextButton icon="folder" label="打开" onPress={() => openPath(where().download_dir).catch((e) => say(message(e)))} />
+          </View>
+        </Row>
+      </Group>
+      <Group title="记录">
+        <PrefRow first title="记录观看历史" hint="关掉后不再记新的，也不会记住新看的内容看到哪里" of={prefs.keepHistory} />
+        <Row title="观看历史" hint={`${history().length} 条。清空后，上次看到的位置也会丢失`}>
+          <Sure icon="trash" label="清空历史" confirm="确认清空" disabled={history().length === 0} onPress={clearHistory} />
+        </Row>
+        <Row title="搜索记录" hint="每个平台最近搜过的词">
+          <Sure icon="trash" label="清除搜索记录" confirm="确认清除" onPress={() => (forgetAllSearches(), say("搜索记录已清除"))} />
+        </Row>
+        <Row title="收藏" hint={`${favorites().length} 个`}>
+          <TextButton label="查看" onPress={() => go("favorites")} />
+        </Row>
+      </Group>
+      <Group title="备份">
+        <Row first title="导出和导入" hint="包含历史、收藏、设置和片源地址（地址里的密码也在内），不含账号登录。导入会补上缺少的记录，并换成备份里的设置">
+          <View class="flex-row" style={{ gap: 8 }}>
+            <TextButton label="导入" onPress={() => void takeBack()} />
+            <TextButton label="导出" onPress={() => void backUp()} />
+          </View>
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+// About
+
+function About() {
+  const where = told(() => api.paths(), NOWHERE);
+  return (
+    <>
+      <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 32, gap: 8 }}>
+        <Image src={appIcon} style={{ width: 72, height: 72, marginBottom: 8 }} />
+        <Text class="text-[20px] font-bold text-foreground">FluxPlay</Text>
+        <Text class="text-[13px] text-muted-foreground">{`版本 ${appInfo().version ?? "开发版"}`}</Text>
+      </View>
+      <Group>
+        <Row first title="数据文件" hint={where.data_path}>
+          <TextButton icon="folder" label="打开所在文件夹" onPress={() => openPath(where.data_path.replace(/[\\/][^\\/]*$/, "")).catch((e) => say(message(e)))} />
+        </Row>
+        <Row title="动漫数据" hint="番剧资料来自番组计划。各番在哪些网站有正版，来自 bangumi-data（CC BY 4.0）">
+          <TextButton icon="globe" label="bangumi-data" onPress={() => void openUrl("https://github.com/bangumi-data/bangumi-data")} />
+        </Row>
+        <Row title="恢复默认设置" hint="外观、侧栏、播放、弹幕和字号回到最初的样子。账号、代理、片源、下载文件夹和记录都不变">
+          <Sure
+            label="恢复默认"
+            confirm="确认恢复"
+            onPress={() => {
+              resetSettings();
+              say("已恢复默认设置");
+            }}
+          />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+// Keys
+
+function Keys() {
+  return (
+    <Group>
+      {keyList().map(([key, does], i) => (
+        <View class={`flex-row items-center ${i === 0 ? "" : "border-t border-border"}`} style={{ minHeight: 40, gap: 16 }}>
+          <Text class="flex-1 text-[13px] text-foreground">{does}</Text>
+          <View class="rounded-lg bg-muted border border-border" style={{ paddingHorizontal: 12, paddingVertical: 4 }}>
+            <Text class="text-[12px] font-semibold text-foreground">{key}</Text>
+          </View>
+        </View>
+      ))}
+    </Group>
+  );
+}
+
+// Not a component: under `nsh run` one's body runs once, and the page would never change.
+/** The same sources as in 我的片源 and beside every anime. */
+function AnimeSourcesPage() {
+  void loadRules();
+  const danmuApi = signal(saved("danmaku_api") || "");
+  const bgmToken = signal(saved("bangumi_token") || "");
+  return (
+    <>
+      <Group title="追番增强（弹幕源 & Bangumi 同步）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 12 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            当 B 站无弹幕时自动回退到弹弹play 兼容接口；绑定 Bangumi Personal Access Token 后看满 85% 自动同步已看进度（点格子）。
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="弹幕接口地址" placeholder="弹弹play 兼容弹幕源地址（如 https://api.dandanplay.net）" value={danmuApi()} onChange={(e) => danmuApi.set(e.value)} />
+            <TextButton label="保存" onPress={() => (save("danmaku_api", danmuApi().trim()), say(danmuApi().trim() ? "弹幕接口已保存" : "已恢复默认弹幕"))} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="Bangumi Token" placeholder="Bangumi Access Token（next.bgm.tv/demo/access-token 获取）" value={bgmToken()} onChange={(e) => bgmToken.set(e.value)} />
+            <TextButton label="保存" onPress={() => (save("bangumi_token", bgmToken().trim()), say(bgmToken().trim() ? "Bangumi 同步已启用" : "已关闭 Bangumi 同步"))} />
+          </View>
+        </View>
+      </Group>
+      <Group title="正版网站">
+        <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18, paddingBottom: 4 }}>添加后会出现在每部动漫的片源里，在应用内打开它的搜索。能不能看以各网站的规定为准。</Text>
+        <SiteChoices />
+      </Group>
+      <Group title="自己添加">
+        <View style={{ paddingTop: 4, paddingBottom: 16 }}><RuleAdder /></View>
+      </Group>
+      {() => rules().length > 0 ? (
+        <Group title={`已添加的片源 ${rules().length}`}>
+          <RuleActions note="追番和搜索会一起找启用的片源" />
+          <List style={{ height: Math.min(8, rules().length) * 57, marginVertical: 8 }} each={rules()} keyExtractor={(r) => r.name} estimatedItemSize={56}>
+            {(r) => <View>{() => <RuleRow of={r()} />}</View>}
+          </List>
+          <View class="flex-row justify-end border-t border-border" style={{ paddingVertical: 12 }}>
+            <Sure label="全部移除" confirm="确定移除" onPress={() => void removeAllRules()} />
+          </View>
+        </Group>
+      ) : null}
+    </>
+  );
+}
+
+function contentOf(at: Page) {
+  switch (at) {
+    case "general":
+      return <General />;
+    case "playing":
+      return <Playing />;
+    case "player":
+      return <PlayerPage />;
+    case "accounts":
+      return <Accounts />;
+    case "sources":
+      return <AnimeSourcesPage />;
+    case "network":
+      return <Network />;
+    case "storage":
+      return <Storage />;
+    case "keys":
+      return <Keys />;
+    case "about":
+      return <About />;
+  }
+}
+
+/** The pages' names beside the chosen one, together in the middle of the content's room. */
+export function SettingsScreen() {
+  const width = () => Math.min(900, windowSize().width - roomLeft() - roomRight());
+  return (
+    <View class="flex-1 items-center" style={{ paddingLeft: roomLeft(), paddingRight: roomRight() }}>
+      <Header title="设置" />
+      <View class="flex-row flex-1" style={{ width: width(), gap: 12, minHeight: 0 }}>
+        <View style={{ paddingTop: underHeader() }}>
+          <View testID="settings-pages" role="tablist" style={{ ...glass("panel"), width: 172, borderRadius: 24, padding: 8, gap: 4 }}>
+            {PAGES.map((s) => (
+              <Button
+                accessibilityLabel={s.title}
+                selected={page() === s.id}
+                onPress={() => page.set(s.id)}
+                class={`flex-row items-center transition duration-200 focus-visible:ring-2 focus-visible:ring-ring ${page() === s.id ? "" : "hover:bg-accent"}`}
+                style={{ ...(page() === s.id ? lit() : unlit), height: 40, borderRadius: 16, paddingHorizontal: 12, gap: 12 }}
+              >
+                <Icon name={s.icon} size={18} tone={page() === s.id ? "accent" : "muted"} />
+                <Text class={`text-[13px] ${page() === s.id ? "text-foreground font-semibold" : "text-muted-foreground"}`}>{s.title}</Text>
+              </Button>
+            ))}
+          </View>
+        </View>
+        {/* Wider than its cards, so that their shadows are not cut at its edges. */}
+        <Scroll
+          class="flex-1"
+          style={{ marginLeft: -14, marginRight: -44 }}
+          contentStyle={{ paddingTop: underHeader(), paddingBottom: BOTTOM, paddingLeft: 18, paddingRight: 44 }}
+        >
+          <View style={{ gap: 16 }}>{() => contentOf(page())}</View>
+        </Scroll>
+      </View>
+    </View>
+  );
+}

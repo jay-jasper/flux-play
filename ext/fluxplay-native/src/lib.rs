@@ -3,6 +3,7 @@
 //! Methods that touch the network are `async` and run on the engine's own Tokio runtime, so the
 //! interface never waits for them. Every method answers a JSON envelope: `{ ok, data, error }`.
 
+mod lan_web;
 mod web_cookies;
 
 use base64::Engine as _;
@@ -40,7 +41,7 @@ struct Envelope<T: Serialize> {
     error: Option<String>,
 }
 
-fn answer<T: Serialize>(result: FluxResult<T>) -> String {
+pub(crate) fn answer<T: Serialize>(result: FluxResult<T>) -> String {
     let envelope = match result {
         Ok(data) => Envelope { ok: true, data: Some(data), error: None },
         Err(e) => Envelope { ok: false, data: None, error: Some(e.to_string()) },
@@ -86,12 +87,13 @@ struct Playable {
     subtitles: Vec<SubtitleTrack>,
 }
 
-struct Core {
-    router: Arc<NetworkRouter>,
-    auth: Arc<LocalAuthStore>,
-    streams: StreamProxy,
-    downloads: DownloadManager,
-    providers: ProviderRegistry,
+pub(crate) struct Core {
+    pub(crate) router: Arc<NetworkRouter>,
+    pub(crate) auth: Arc<LocalAuthStore>,
+    pub(crate) streams: StreamProxy,
+    pub(crate) downloads: DownloadManager,
+    pub(crate) providers: ProviderRegistry,
+    pub(crate) lan_web: lan_web::LanWebManager,
 }
 
 impl Core {
@@ -111,13 +113,13 @@ impl Core {
         Ok(file)
     }
 
-    fn media(&self, raw: &str) -> FluxResult<Arc<dyn MediaProvider>> {
+    pub(crate) fn media(&self, raw: &str) -> FluxResult<Arc<dyn MediaProvider>> {
         self.providers
             .media(platform(raw)?)
             .ok_or_else(|| FluxError::InvalidArgument(format!("{raw} 不是视频平台")))
     }
 
-    async fn play(&self, mut source: PlayableSource) -> FluxResult<Playable> {
+    pub(crate) async fn play(&self, mut source: PlayableSource) -> FluxResult<Playable> {
         let page = source.mime_type == "text/html";
         let mut playable = Playable {
             page,
@@ -145,7 +147,7 @@ impl Core {
     }
 
     /// Plays a file of this computer; the sounds in it stand where the qualities of others do.
-    async fn play_file(&self, req: &PlaybackRequest) -> FluxResult<Playable> {
+    pub(crate) async fn play_file(&self, req: &PlaybackRequest) -> FluxResult<Playable> {
         let plan = self.providers.local().plan(req).await?;
         let mut playable =
             Playable { quality_label: plan.label, qualities: plan.sounds, subtitles: plan.subtitles, ..Default::default() };
@@ -224,6 +226,7 @@ impl FluxEngine {
                 Some(dir.join("downloads.json")),
             ),
             providers: ProviderRegistry::new(router.clone(), auth.clone()),
+            lan_web: lan_web::LanWebManager::new(),
             router,
             auth,
         };
@@ -977,6 +980,31 @@ impl FluxEngine {
             "data_path": self.core.auth.storage_path(),
             "download_dir": self.core.downloads.download_dir(),
         })))
+    }
+
+    /// Real-time peer count, download speed, and progress for an active BitTorrent stream session.
+    pub fn torrent_stats(&self, session_id: String) -> String {
+        answer(Ok(self.core.streams.torrent_stats(&session_id)))
+    }
+
+    /// Status of the built-in LAN Web server: `{ running, port, url, has_pin, qr_svg }`.
+    pub fn lan_web_status(&self) -> String {
+        answer(Ok(self.core.lan_web.status()))
+    }
+
+    /// Starts the built-in LAN Web server on `port` (default 18999) with optional `pin`.
+    pub async fn lan_web_start(this: Instance<Self>, port: u32, pin: String) -> String {
+        Self::run(this, |core| async move {
+            let port = u16::try_from(port).unwrap_or(18999);
+            core.lan_web.start(core.clone(), port, pin).await
+        })
+        .await
+    }
+
+    /// Stops the built-in LAN Web server.
+    pub fn lan_web_stop(&self) -> String {
+        self.core.lan_web.stop();
+        answer(Ok(self.core.lan_web.status()))
     }
 }
 

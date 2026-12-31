@@ -11,4 +11,4 @@ pub use cache::{ChunkCache, CHUNK_SIZE};
 pub use cenc::{CencDecryptor, EncryptedSample, Mp4CencIndex};
 pub use download::{DownloadManager, DownloadRequest, DownloadStatus, DownloadTask};
 pub use server::{RegisteredStream, StreamProxy};
-pub use torrent::{is_torrent_url, TorrentEngine, TorrentHandle};
+pub use torrent::{is_torrent_url, TorrentEngine, TorrentHandle, TorrentStatsInfo};
