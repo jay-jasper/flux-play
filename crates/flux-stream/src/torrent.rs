@@ -52,6 +52,7 @@ pub fn pick_video_file(files: &[(String, u64)]) -> Option<(usize, u64, &'static 
 
 /// A live BitTorrent stream ready to open sequential `FileStream` readers for HTTP Range requests.
 pub struct TorrentHandle {
+    rt: tokio::runtime::Handle,
     session: Arc<Session>,
     pub torrent_id: usize,
     pub handle: Arc<ManagedTorrent>,
@@ -72,7 +73,7 @@ impl TorrentHandle {
     pub fn close(&self) {
         let session = self.session.clone();
         let id = self.torrent_id;
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let _ = session.delete(TorrentIdOrHash::Id(id), true).await;
         });
     }
@@ -148,6 +149,7 @@ impl TorrentEngine {
         };
 
         Ok(TorrentHandle {
+            rt: tokio::runtime::Handle::current(),
             session,
             torrent_id,
             handle,

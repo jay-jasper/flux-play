@@ -87,7 +87,20 @@ export function RuleAdder(p: { onAdded?: () => void }) {
         支持 Kazumi、Animeko、Stremio、苹果CMS、RSS/磁力、Miru/Sora JS 扩展和自定义规则，格式会自动识别。
       </Text>
       <View style={{ gap: 6 }}>
-        <Text class="text-[12px] text-muted-foreground">常用公开番剧源（内置 BT 边下边播，一键添加）</Text>
+        <Text class="text-[12px] text-muted-foreground">社区在线番剧规则库（点击拉取后可一键全选或自由挑选）</Text>
+        <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+          {store.BUILTIN_REPOS.map((repo) => (
+            <TextButton
+              label={`加载 ${repo.name}`}
+              shown={`+ ${repo.name}`}
+              disabled={store.finding()}
+              onPress={() => void store.takeRules(repo.url)}
+            />
+          ))}
+        </View>
+      </View>
+      <View style={{ gap: 6 }}>
+        <Text class="text-[12px] text-muted-foreground">常用公开番剧 RSS 源（内置 BT 边下边播，一键添加）</Text>
         <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
           {store.BUILTIN_SOURCES.map((preset) => {
             const added = () => store.rules().some((r) => r.name === preset.name);

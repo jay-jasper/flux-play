@@ -103,6 +103,34 @@ export const FORMATS: Record<SourceRule["format"], string> = {
   js: "JS 扩展",
 };
 
+/** Built-in community rule repositories (online streaming sources, opened in preview to pick). */
+export interface BuiltinRepo {
+  id: string;
+  name: string;
+  note: string;
+  url: string;
+}
+export const BUILTIN_REPOS: BuiltinRepo[] = [
+  {
+    id: "kazumi-official",
+    name: "Kazumi 官方规则库",
+    note: "社区维护的数十个在线番剧直链/网页源",
+    url: "https://raw.githubusercontent.com/Predidit/KazumiRules/main/index.json",
+  },
+  {
+    id: "animeko-creamycake",
+    name: "Animeko 精选在线源",
+    note: "Creamycake 维护的稳定在线动漫订阅",
+    url: "https://sub.creamycake.org/v1/css1.json",
+  },
+  {
+    id: "animeko-majosissi",
+    name: "Animeko 聚合在线源",
+    note: "MajoSissi 社区聚合在线番剧订阅",
+    url: "https://raw.githubusercontent.com/MajoSissi/animeko-source/main/dist/online.json",
+  },
+];
+
 /** Built-in one-click public anime RSS/magnet sources. */
 export interface BuiltinSource {
   id: string;
@@ -118,10 +146,22 @@ export const BUILTIN_SOURCES: BuiltinSource[] = [
     payload: JSON.stringify({ format: "rss", name: "Mikan 蜜柑计划", url: "https://mikanani.me/RSS/Search?searchstr={keyword}" }),
   },
   {
+    id: "mikan-mirror",
+    name: "Mikan 镜像站",
+    note: "蜜柑计划备用镜像 RSS / 磁力源",
+    payload: JSON.stringify({ format: "rss", name: "Mikan 镜像站", url: "https://mikanime.tv/RSS/Search?searchstr={keyword}" }),
+  },
+  {
     id: "dmhy",
     name: "动漫花园（DMHY）",
     note: "综合动漫资源 RSS / 磁力源（内置 BT 边下边播）",
     payload: JSON.stringify({ format: "rss", name: "动漫花园（DMHY）", url: "https://share.dmhy.org/topics/rss/rss.xml?keyword={keyword}" }),
+  },
+  {
+    id: "acgrip",
+    name: "ACG.RIP",
+    note: "轻量稳定字幕组番剧 RSS / 磁力源",
+    payload: JSON.stringify({ format: "rss", name: "ACG.RIP", url: "https://acg.rip/.xml?term={keyword}" }),
   },
   {
     id: "nyaa",
