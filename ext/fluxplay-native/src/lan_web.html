@@ -477,10 +477,11 @@
     let discoverPlat = "bilibili";
     let librarySub = "favorites";
     let studySub = "review";
-    let hls = null, btTimer = null, historyTimer = null, dmTimer = null;
+    let hls = null, btTimer = null, historyTimer = null, dmTimer = null, remoteTimer = null, partyTimer = null;
     let dmList = [], dmEnabled = true, dmIdx = 0;
     let curPlaying = null;
     let mediaRec = null, recChunks = [], recAudioUrl = "";
+    let activePartyRoom = "", partyRole = "guest", partyLastMsgId = 0;
 
     // Safari light-dismiss fallback for <dialog closedby="any">
     if (!("closedBy" in HTMLDialogElement.prototype)) {
@@ -555,6 +556,8 @@
       if (btTimer) { clearInterval(btTimer); btTimer = null; }
       if (historyTimer) { clearInterval(historyTimer); historyTimer = null; }
       if (dmTimer) { clearInterval(dmTimer); dmTimer = null; }
+      if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; }
+      if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
       dmList = [];
       curPlaying = null;
     }
@@ -749,6 +752,7 @@
             <button type="button" class="pill ${dmEnabled ? "active" : ""}" id="dmBtn" onclick="toggleDm()">弹幕</button>
             <button type="button" class="pill" onclick="castDlna()">DLNA 投屏</button>
             <button type="button" class="pill" onclick="pushHandoff()">推回桌面</button>
+            <button type="button" class="pill" onclick="createPartyFromCurrent()">🍿 建一起看房间</button>
           </div>
           <p id="playStatus" class="muted" style="margin-top:8px;">正在解析播放地址...</p>
         </div>`;
@@ -1294,6 +1298,14 @@
       const app = document.getElementById("app");
       app.innerHTML = `
         <div class="panel col">
+          <strong>🎮 桌面无线遥控器 + 同步台词/AI 查词副屏</strong>
+          <p class="muted">电脑全屏放画面，手机秒变遥控器 + 实时同步台词提词器与 AI 查词副屏</p>
+          <div class="row">
+            <button type="button" class="primary" onclick="openRemoteCompanion()">打开遥控与双屏提词</button>
+            <button type="button" onclick="openWatchPartyPrompt()">🍿 加入/创建一起看房间</button>
+          </div>
+        </div>
+        <div class="panel col">
           <strong>🛡️ 手机一键遥控桌面老板键</strong>
           <p class="muted">离开工位或突然有人路过，用手机远程伪装/隐身电脑上的 FluxPlay</p>
           <div class="row">
@@ -1360,6 +1372,233 @@
       }
     }
 
+    // ==================== 6. 桌面遥控器 + 双屏台词/AI 副屏 ====================
+    function openRemoteCompanion() {
+      stopPlayer();
+      const app = document.getElementById("app");
+      app.innerHTML = `
+        <div class="row between" style="margin-bottom:10px;">
+          <button type="button" onclick="switchTab('more')">← 返回</button>
+          <span class="badge">双屏实时同步中</span>
+        </div>
+        <div class="panel col">
+          <strong id="rcTitle">正在连接桌面播放器...</strong>
+          <div class="muted" id="rcMeta">-- / --</div>
+          <div class="row">
+            <button type="button" onclick="sendRemote('seek_delta', -10)">⏪ -10s</button>
+            <button type="button" class="primary" id="rcPlayBtn" onclick="sendRemote('toggle_play')">⏯ 播放/暂停</button>
+            <button type="button" onclick="sendRemote('seek_delta', 10)">⏩ +10s</button>
+            <button type="button" onclick="sendRemote('skip_op')">⏭ 跳片头</button>
+          </div>
+          <div class="row">
+            <button type="button" onclick="sendRemote('prev_ep')">上一集</button>
+            <button type="button" onclick="sendRemote('next_ep')">下一集</button>
+            <button type="button" onclick="sendRemote('volume_delta', -0.1)">🔉 音量-</button>
+            <button type="button" onclick="sendRemote('volume_delta', 0.1)">🔊 音量+</button>
+            <select onchange="sendRemote('set_rate', Number(this.value))" aria-label="遥控倍速">
+              <option value="1">1.0x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2.0x</option>
+            </select>
+          </div>
+        </div>
+        <div class="panel col">
+          <div class="row between">
+            <strong>📖 桌面同步台词副屏</strong>
+            <button type="button" class="primary" onclick="explainLiveSubtitle()">✨ AI 精讲当前台词</button>
+          </div>
+          <div id="rcSub" style="font-size:18px;font-weight:600;line-height:1.5;min-height:48px;">（等待桌面端字幕...）</div>
+          <div id="rcNearby" class="muted" style="line-height:1.5;"></div>
+          <div id="rcAiOut" class="col"></div>
+        </div>`;
+
+      async function poll() {
+        try {
+          const st = await api("/api/remote/now_playing");
+          if (!st || !st.title) {
+            document.getElementById("rcTitle").textContent = "桌面端当前未播放视频";
+            return;
+          }
+          window.__liveSubtitle = st.subtitle_text || "";
+          document.getElementById("rcTitle").textContent = st.title;
+          document.getElementById("rcMeta").textContent = `${fmtTime(st.position)} / ${fmtTime(st.duration)} · ${st.paused ? "已暂停" : "播放中"} · ${st.rate || 1}x`;
+          document.getElementById("rcPlayBtn").textContent = st.paused ? "▶ 继续播放" : "⏸ 暂停";
+          document.getElementById("rcSub").textContent = st.subtitle_text || "（当前无字幕）";
+          const near = Array.isArray(st.cues_nearby) ? st.cues_nearby.filter(t => t && t !== st.subtitle_text) : [];
+          document.getElementById("rcNearby").textContent = near.join("  |  ");
+        } catch (_) {}
+      }
+      poll();
+      remoteTimer = setInterval(poll, 1000);
+    }
+
+    async function sendRemote(action, value) {
+      try {
+        await postApi("/api/remote/player", value === undefined ? { action } : { action, value });
+        toast("已发送遥控指令");
+      } catch (e) {
+        toast("遥控失败：" + e.message);
+      }
+    }
+
+    async function explainLiveSubtitle() {
+      const line = (window.__liveSubtitle || "").trim();
+      if (!line) return toast("当前没有可精讲的台词");
+      const out = document.getElementById("rcAiOut");
+      out.innerHTML = `<p class="muted">AI 正在解析「${esc(line)}」...</p>`;
+      try {
+        const res = await postApi("/api/study/explain", { line });
+        window.__lastAi = { line, res };
+        const words = Array.isArray(res.words) ? res.words : [];
+        out.innerHTML = `
+          <div class="panel" style="background:var(--card-2);margin-bottom:0;">
+            <p style="font-weight:600;margin-bottom:4px;">${esc(res.translation || "")}</p>
+            <p class="muted" style="margin-bottom:8px;">语法：${esc(res.grammar || "")}</p>
+            <div class="col">
+              ${words.map((w, i) => `
+                <div class="list-item" style="background:var(--card);">
+                  <div class="list-body">
+                    <div class="list-title">${esc(w.word)} <span class="muted">${esc(w.reading || "")}</span></div>
+                    <div class="muted">${esc(w.meaning || "")}</div>
+                  </div>
+                  <button type="button" class="primary" onclick="saveAiWord(${i})">+ 挖卡</button>
+                </div>`).join("")}
+            </div>
+          </div>`;
+      } catch (e) {
+        out.innerHTML = `<p style="color:var(--danger);font-size:13px;">${esc(e.message)}</p>`;
+      }
+    }
+
+    // ==================== 7. 异地一起看 (Watch Party) ====================
+    async function createPartyFromCurrent() {
+      if (!curPlaying) return toast("请先播放一个视频");
+      const vid = document.getElementById("vid");
+      const room = await postApi("/api/party/sync", {
+        host: "房主",
+        platform: curPlaying.platform,
+        item_id: curPlaying.item_id,
+        episode_id: curPlaying.episode_id,
+        title: curPlaying.title,
+        seconds: vid && !isNaN(vid.currentTime) ? vid.currentTime : 0,
+        paused: vid ? vid.paused : false,
+      });
+      startPartySession(room.room_id, "host");
+    }
+
+    function openWatchPartyPrompt() {
+      const code = prompt("输入一起看房间号（留空则从桌面当前视频创建新房间）：");
+      if (code === null) return;
+      if (code.trim()) {
+        joinPartyRoom(code.trim());
+      } else {
+        openHandoff().then(() => setTimeout(createPartyFromCurrent, 600));
+      }
+    }
+
+    async function joinPartyRoom(roomId) {
+      try {
+        const room = await api(`/api/party/state?room=${encodeURIComponent(roomId)}`);
+        if (!room || !room.item_id) return toast("未找到该房间或房主尚未开始播放");
+        await openItem(room.platform, room.item_id, room.title || "一起看", "");
+        await playEpisode(room.platform, room.item_id, room.episode_id || "", room.seconds || 0, room.title || "一起看", "");
+        startPartySession(roomId, "guest");
+      } catch (e) {
+        toast("加入房间失败：" + e.message);
+      }
+    }
+
+    function startPartySession(roomId, role) {
+      activePartyRoom = roomId;
+      partyRole = role;
+      partyLastMsgId = 0;
+      const area = document.getElementById("playerArea");
+      if (!area) return;
+      let panel = document.getElementById("partyPanel");
+      if (!panel) {
+        panel = document.createElement("div");
+        panel.id = "partyPanel";
+        panel.className = "panel col";
+        area.appendChild(panel);
+      }
+      const shareUrl = `${location.origin}/#party=${encodeURIComponent(roomId)}`;
+      panel.innerHTML = `
+        <div class="row between">
+          <strong>🍿 一起看房间：${esc(roomId)} (${role === "host" ? "房主同步中" : "已跟随房主"})</strong>
+          <button type="button" class="pill" onclick="navigator.clipboard?.writeText(${JSON.stringify(shareUrl)});toast('已复制邀请链接');">复制邀请链接</button>
+        </div>
+        <div id="partyChatLog" class="col" style="max-height:140px;overflow-y:auto;"></div>
+        <form class="row" onsubmit="event.preventDefault(); sendPartyChat();">
+          <input id="partyMsgIn" placeholder="发一条房间弹幕/互动消息..." />
+          <button type="submit" class="primary">发送</button>
+        </form>`;
+
+      if (partyTimer) clearInterval(partyTimer);
+      partyTimer = setInterval(async () => {
+        const vid = document.getElementById("vid");
+        if (!vid || !activePartyRoom) return;
+        try {
+          if (partyRole === "host" && curPlaying) {
+            await postApi("/api/party/sync", {
+              room_id: activePartyRoom,
+              host: "房主",
+              platform: curPlaying.platform,
+              item_id: curPlaying.item_id,
+              episode_id: curPlaying.episode_id,
+              title: curPlaying.title,
+              seconds: isNaN(vid.currentTime) ? 0 : vid.currentTime,
+              paused: vid.paused,
+            });
+          }
+          const st = await api(`/api/party/state?room=${encodeURIComponent(activePartyRoom)}`);
+          if (!st) return;
+          if (partyRole === "guest") {
+            if (st.paused && !vid.paused) vid.pause();
+            if (!st.paused && vid.paused) vid.play().catch(() => {});
+            if (!isNaN(vid.currentTime) && Math.abs(vid.currentTime - st.seconds) > 2.2) {
+              vid.currentTime = st.seconds;
+            }
+          }
+          const msgs = st.messages || [];
+          const log = document.getElementById("partyChatLog");
+          if (log) {
+            log.innerHTML = msgs.slice(-12).map(m => `<div class="muted"><strong style="color:var(--accent);">${esc(m.user)}:</strong> ${esc(m.text)}</div>`).join("");
+            log.scrollTop = log.scrollHeight;
+          }
+          const layer = document.getElementById("dmLayer");
+          for (const m of msgs) {
+            if (m.id > partyLastMsgId) {
+              partyLastMsgId = m.id;
+              if (layer && dmEnabled) {
+                const span = document.createElement("span");
+                span.className = "dm-item";
+                span.style.color = "#38bdf8";
+                span.textContent = `${m.user}: ${m.text}`;
+                span.style.top = (10 + Math.floor(Math.random() * 4) * 16) + "%";
+                span.style.animationDuration = "6.5s";
+                layer.appendChild(span);
+                span.addEventListener("animationend", () => span.remove(), { once: true });
+              }
+            }
+          }
+        } catch (_) {}
+      }, 2000);
+      toast(`已进入一起看房间 ${roomId}`);
+    }
+
+    async function sendPartyChat() {
+      const inp = document.getElementById("partyMsgIn");
+      const text = (inp.value || "").trim();
+      if (!text || !activePartyRoom) return;
+      inp.value = "";
+      await postApi("/api/party/chat", {
+        room_id: activePartyRoom,
+        user: partyRole === "host" ? "房主" : "好友",
+        text,
+      });
+    }
+
     // TV D-Pad keyboard focus navigation
     document.addEventListener("keydown", (e) => {
       if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
@@ -1374,6 +1613,7 @@
     });
 
     if (location.hash === "#handoff") openHandoff();
+    else if (location.hash.startsWith("#party=")) joinPartyRoom(decodeURIComponent(location.hash.slice(7)));
     else showAnime();
   </script>
 </body>

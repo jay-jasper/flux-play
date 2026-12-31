@@ -1,7 +1,7 @@
 import { Image, List, Scroll, Text, View, effect, signal, untracked } from "nsh";
 import { Button, Input } from "nsh/base";
 import { api, message, type Cue } from "../bridge/engine";
-import { askLineQuestion, evaluateShadowing, explainSubtitle, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation } from "../stores/ai";
+import { askLineQuestion, evaluateShadowing, explainSubtitle, summarizeVideoSubtitles, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation, type VideoSummary } from "../stores/ai";
 import { say } from "../stores/app";
 import * as player from "../stores/player";
 import * as study from "../stores/study";
@@ -9,9 +9,9 @@ import { ShadowRecorder } from "./ShadowRecorder";
 import { FIELD, Spinner, Tabs, TextButton } from "../ui/kit";
 import { clock } from "../utils/format";
 
-type Tab = "lines" | "dictation" | "review";
+type Tab = "lines" | "dictation" | "review" | "summary";
 
-/** Right-side AI language learning panel: interactive subtitle breakdown, listening/dictation/shadowing drills, Whisper ASR, and SM-2 review. */
+/** Right-side AI language learning panel: interactive subtitle breakdown, listening/dictation/shadowing drills, Whisper ASR, AI summary/chapters, and SM-2 review. */
 export function StudyPanel() {
   const tab = signal<Tab>("lines");
   const selected = signal<Cue | null>(null);
@@ -25,6 +25,22 @@ export function StudyPanel() {
   const flipped = signal(false);
   const dictInput = signal("");
   const dictChecked = signal<{ ok: boolean; score: number; expected: string; coach?: string } | null>(null);
+  const vidSummary = signal<VideoSummary | null>(null);
+  const sumBusy = signal(false);
+
+  async function generateSummary() {
+    const all = untracked(player.cues);
+    if (all.length === 0) return say("当前视频没有字幕，请先点击「Whisper 语音识别」或加载字幕");
+    sumBusy.set(true);
+    try {
+      const res = await summarizeVideoSubtitles(untracked(player.item)?.title ?? "", all);
+      vidSummary.set(res);
+    } catch (e) {
+      say(`AI 总结失败：${message(e)}`);
+    } finally {
+      sumBusy.set(false);
+    }
+  }
 
   const currentIdx = () => {
     const at = (player.position() - player.subtitleShift()) * 1000;
@@ -180,6 +196,7 @@ export function StudyPanel() {
       <Tabs
         items={[
           { value: "lines", title: "AI 精讲" },
+          { value: "summary", title: "总结/章节" },
           { value: "dictation", title: "听写/跟读" },
           { value: "review", title: due().length > 0 ? `复习 (${due().length})` : `生词 (${study.cards().length})` },
         ]}
@@ -192,7 +209,48 @@ export function StudyPanel() {
       />
 
       {() =>
-        tab() === "dictation" ? (
+        tab() === "summary" ? (
+          <Scroll class="flex-1" contentStyle={{ gap: 12, paddingBottom: 16 }}>
+            <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 10 }}>
+              <Text class="text-[14px] font-semibold text-foreground">AI 视频内容总结 & 空降时间轴</Text>
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+                自动提炼当前视频字幕的核心要点，并生成可点击空降的章节目录，适合 B 站课程、YouTube 教程与长播客。
+              </Text>
+              <TextButton kind="primary" label={sumBusy() ? "AI 正在提炼…" : "一键生成总结与章节"} disabled={sumBusy()} onPress={() => void generateSummary()} />
+            </View>
+            {vidSummary() ? (
+              <View style={{ gap: 10 }}>
+                <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 6 }}>
+                  <Text class="text-[13px] font-semibold text-foreground">核心摘要</Text>
+                  <Text class="text-[13px] text-foreground" style={{ lineHeight: 20, userSelect: "text" }}>{vidSummary()!.summary}</Text>
+                </View>
+                {vidSummary()!.keypoints.length > 0 ? (
+                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 6 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">关键要点</Text>
+                    {vidSummary()!.keypoints.map((k, i) => (
+                      <Text class="text-[12px] text-foreground" style={{ lineHeight: 18, userSelect: "text" }}>{`• ${k}`}</Text>
+                    ))}
+                  </View>
+                ) : null}
+                {vidSummary()!.chapters.length > 0 ? (
+                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">空降章节（点击跳转）</Text>
+                    {vidSummary()!.chapters.map((ch, i) => (
+                      <Button
+                        onPress={() => player.seek(ch.time_sec)}
+                        class="rounded-xl hover:bg-accent"
+                        style={{ padding: 8, alignItems: "flex-start", gap: 2 }}
+                      >
+                        <Text class="text-[12px] font-semibold text-primary tabular-nums">{`${clock(ch.time_sec)} · ${ch.title}`}</Text>
+                        <Text class="text-[11px] text-muted-foreground">{ch.desc}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </Scroll>
+        ) : tab() === "dictation" ? (
           <Scroll class="flex-1" contentStyle={{ gap: 12, paddingBottom: 16 }}>
             <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 10 }}>
               <Text class="text-[14px] font-semibold text-foreground">影子跟读 & 盲听听写</Text>

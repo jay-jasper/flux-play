@@ -46,14 +46,106 @@ struct RunningServer {
     task: JoinHandle<()>,
 }
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct PartyChatMsg {
+    pub id: u64,
+    pub user: String,
+    pub text: String,
+    pub ts: u64,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct PartyRoom {
+    pub room_id: String,
+    pub host: String,
+    pub platform: String,
+    pub item_id: String,
+    pub episode_id: String,
+    pub title: String,
+    pub seconds: f64,
+    pub paused: bool,
+    pub updated_at: u64,
+    pub messages: Vec<PartyChatMsg>,
+}
+
 pub struct LanWebManager {
     inner: Mutex<Option<RunningServer>>,
     handoff: Mutex<Option<HandoffState>>,
+    now_playing: Mutex<Option<Value>>,
+    remote_cmds: Mutex<Vec<Value>>,
+    parties: Mutex<HashMap<String, PartyRoom>>,
 }
 
 impl LanWebManager {
     pub fn new() -> Self {
-        Self { inner: Mutex::new(None), handoff: Mutex::new(None) }
+        Self {
+            inner: Mutex::new(None),
+            handoff: Mutex::new(None),
+            now_playing: Mutex::new(None),
+            remote_cmds: Mutex::new(Vec::new()),
+            parties: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_now_playing(&self, state: Value) {
+        if let Ok(mut g) = self.now_playing.lock() {
+            *g = Some(state);
+        }
+    }
+
+    pub fn get_now_playing(&self) -> Option<Value> {
+        self.now_playing.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn push_remote_command(&self, cmd: Value) {
+        if let Ok(mut g) = self.remote_cmds.lock() {
+            if g.len() >= 32 {
+                g.remove(0);
+            }
+            g.push(cmd);
+        }
+    }
+
+    pub fn drain_remote_commands(&self) -> Vec<Value> {
+        if let Ok(mut g) = self.remote_cmds.lock() {
+            std::mem::take(&mut *g)
+        } else {
+            vec![]
+        }
+    }
+
+    pub fn upsert_party(&self, room: PartyRoom) -> PartyRoom {
+        if let Ok(mut g) = self.parties.lock() {
+            let entry = g.entry(room.room_id.clone()).or_insert_with(|| room.clone());
+            entry.platform = room.platform.clone();
+            entry.item_id = room.item_id.clone();
+            entry.episode_id = room.episode_id.clone();
+            entry.title = room.title.clone();
+            entry.seconds = room.seconds;
+            entry.paused = room.paused;
+            entry.updated_at = room.updated_at;
+            return entry.clone();
+        }
+        room
+    }
+
+    pub fn get_party(&self, room_id: &str) -> Option<PartyRoom> {
+        self.parties.lock().ok().and_then(|g| g.get(room_id).cloned())
+    }
+
+    pub fn push_party_chat(&self, room_id: &str, user: String, text: String) -> Option<PartyRoom> {
+        let mut g = self.parties.lock().ok()?;
+        let room = g.get_mut(room_id)?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let id = room.messages.last().map_or(1, |m| m.id + 1);
+        room.messages.push(PartyChatMsg { id, user, text, ts });
+        if room.messages.len() > 60 {
+            let drain = room.messages.len() - 60;
+            room.messages.drain(0..drain);
+        }
+        Some(room.clone())
     }
 
     pub fn set_handoff(&self, state: HandoffState) {
@@ -445,6 +537,52 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             let name = parsed.get("name").and_then(Value::as_str).unwrap_or_default();
             let off = parsed.get("off").and_then(Value::as_bool).unwrap_or(false);
             answer(core.providers.mytv().rules().set_off(name, off))
+        }
+        "/api/remote/now_playing" => answer(Ok(core.lan_web.get_now_playing())),
+        "/api/remote/player" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            core.lan_web.push_remote_command(parsed);
+            answer(Ok(true))
+        }
+        "/api/party/sync" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let room_id = parsed
+                .get("room_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("R{:04}", now_ms % 10000));
+            let room = PartyRoom {
+                room_id,
+                host: parsed.get("host").and_then(Value::as_str).unwrap_or("房主").to_string(),
+                platform: parsed.get("platform").and_then(Value::as_str).unwrap_or_default().to_string(),
+                item_id: parsed.get("item_id").and_then(Value::as_str).unwrap_or_default().to_string(),
+                episode_id: parsed.get("episode_id").and_then(Value::as_str).unwrap_or_default().to_string(),
+                title: parsed.get("title").and_then(Value::as_str).unwrap_or("一起看房间").to_string(),
+                seconds: parsed.get("seconds").and_then(Value::as_f64).unwrap_or(0.0),
+                paused: parsed.get("paused").and_then(Value::as_bool).unwrap_or(false),
+                updated_at: now_ms,
+                messages: vec![],
+            };
+            answer(Ok(core.lan_web.upsert_party(room)))
+        }
+        "/api/party/state" => {
+            let room_id = query.get("room").cloned().unwrap_or_default();
+            answer(Ok(core.lan_web.get_party(&room_id)))
+        }
+        "/api/party/chat" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let room_id = parsed.get("room_id").and_then(Value::as_str).unwrap_or_default();
+            let user = parsed.get("user").and_then(Value::as_str).unwrap_or("观众").to_string();
+            let text = parsed.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            if text.is_empty() {
+                answer::<Option<PartyRoom>>(Err(FluxError::InvalidArgument("消息不能为空".into())))
+            } else {
+                answer(Ok(core.lan_web.push_party_chat(room_id, user, text)))
+            }
         }
         "/api/remote/privacy" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();

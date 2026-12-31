@@ -139,6 +139,23 @@ export function Surface(p?: { touch?: () => JSX.Element }) {
       >
         {pictureMark()}
       </Button>}
+      {player.activeSkipSegment() && !player.wholePage() && !player.pip() ? (
+        <View style={{ position: "absolute", right: 24, bottom: player.chrome() ? 132 : 48, flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <Button
+            onPress={() => player.skipActiveSegment()}
+            style={{
+              backgroundColor: "rgba(56, 189, 248, 0.92)",
+              borderRadius: 999,
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+            }}
+          >
+            <Text style={{ color: "#04121d", fontSize: 13, fontWeight: 700 }}>
+              {player.activeSkipSegment()?.skip_type === "ed" ? "跳过片尾 ⏭" : "跳过片头 ⏭"}
+            </Text>
+          </Button>
+        </View>
+      ) : null}
       {player.ended() && !player.gated() && !player.wholePage() && !player.problem() ? (
         <View style={{ ...MIDDLE, backgroundColor: "rgba(3,6,12,0.62)", pointerEvents: "box-none", gap: 16, padding: 24 }}>
           {player.nextTitle() ? (

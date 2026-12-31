@@ -244,6 +244,56 @@ export interface VisionPoll {
   running: boolean;
   events: VisionEvent[];
 }
+export interface SkipSegment {
+  skip_type: string;
+  start: number;
+  end: number;
+}
+export interface OnlineSubtitle {
+  title: string;
+  lang: string;
+  format: string;
+  url: string;
+  source: string;
+}
+export interface ProbeResult {
+  ok: boolean;
+  ms: number;
+  status: number;
+}
+export interface RuleTestResult {
+  ok: boolean;
+  count: number;
+  matches: string[];
+  preview: string;
+}
+export interface CacheCategory {
+  name: string;
+  path: string;
+  bytes: number;
+  files: number;
+}
+export interface CacheStats {
+  total_bytes: number;
+  total_files: number;
+  categories: CacheCategory[];
+}
+export interface DiagnosticItem {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+export interface ScrapedMeta {
+  query: string;
+  title: string;
+  cover_url: string;
+  summary: string;
+  bangumi_id: string;
+}
+export interface RemoteCommand {
+  action: string;
+  value?: number;
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -442,4 +492,23 @@ export const api = {
   visionStart: (gestures: boolean, faceGuard: boolean) => open<boolean>(native().visionStart(gestures, faceGuard)),
   visionStop: () => open<boolean>(native().visionStop()),
   visionPoll: () => open<VisionPoll>(native().visionPoll()),
+  fetchSkipTimes: (title: string, episode: number) => wait<SkipSegment[]>(native().fetchSkipTimes(title, episode)),
+  searchOnlineSubtitles: (query: string) => wait<OnlineSubtitle[]>(native().searchOnlineSubtitles(query)),
+  downloadOnlineSubtitle: (url: string) => wait<Cue[]>(native().downloadOnlineSubtitle(url)),
+  probeUrlTtft: (url: string) => wait<ProbeResult>(native().probeUrlTtft(url)),
+  testRuleSelector: (url: string, mode: string, expr: string) =>
+    wait<RuleTestResult>(native().testRuleSelector(url, mode, expr)),
+  exportClip: (url: string, startSec: number, durationSec: number, format: "gif" | "mp4", name: string) =>
+    wait<string>(native().exportClip(url, startSec, durationSec, format, name)),
+  cacheStats: () => open<CacheStats>(native().cacheStats()),
+  clearCacheLru: (maxMb: number) =>
+    open<{ freed_bytes: number; remaining_bytes: number; removed_files: number }>(native().clearCacheLru(maxMb)),
+  runDiagnostics: () => wait<DiagnosticItem[]>(native().runDiagnostics()),
+  httpPostJson: (url: string, body: string, headers: Record<string, string>) =>
+    wait<string>(native().httpPostJson(url, body, JSON.stringify(headers))),
+  scrapeLocalMetadata: (titles: string[]) =>
+    wait<ScrapedMeta[]>(native().scrapeLocalMetadata(JSON.stringify(titles))),
+  remoteUpdateNowPlaying: (state: Record<string, unknown>) =>
+    open<boolean>(native().remoteUpdateNowPlaying(JSON.stringify(state))),
+  remotePollPlayerCommands: () => open<RemoteCommand[]>(native().remotePollPlayerCommands()),
 };

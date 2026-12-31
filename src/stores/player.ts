@@ -8,9 +8,12 @@ import {
   type Episode,
   type FavoriteCategory,
   type MediaItem,
+  type OnlineSubtitle,
   type Playable,
+  type SkipSegment,
   type Subtitle,
 } from "../bridge/engine";
+import { scrobbleEpisode } from "./tracker";
 import { signIn, signedIn, SIGN_INS } from "./accounts";
 import { say, save, saved } from "./app";
 import { listsAuthors, type Author } from "./browse";
@@ -523,6 +526,87 @@ export function setSubtitle(lang: string) {
 
 /** By how many seconds they come later than they say. */
 export const subtitleShift = signal(0);
+/** Shifts subtitle timing by `delta` seconds (e.g. ±0.5s). */
+export function shiftSubtitle(delta: number) {
+  const next = Math.round((untracked(subtitleShift) + delta) * 10) / 10;
+  subtitleShift.set(next);
+  flash(`字幕偏移 ${next >= 0 ? "+" : ""}${next.toFixed(1)}s`, 1200);
+}
+
+/** AniSkip OP/ED segments for the current episode. */
+export const skipSegments = signal<SkipSegment[]>([]);
+export const autoSkipIntro = signal(saved("auto_skip_intro") === "1");
+let skippedOnce = new Set<string>();
+
+export function toggleAutoSkipIntro() {
+  const next = !untracked(autoSkipIntro);
+  autoSkipIntro.set(next);
+  save("auto_skip_intro", next ? "1" : "0");
+  flash(next ? "已开启自动跳过片头/片尾" : "已关闭自动跳过片头/片尾", 1400);
+}
+
+export const activeSkipSegment = computed(() => {
+  const at = position();
+  return skipSegments().find((s) => at >= s.start && at < s.end - 1) ?? null;
+});
+
+export function skipActiveSegment() {
+  const seg = untracked(activeSkipSegment);
+  if (!seg) return;
+  seek(seg.end);
+  flash(seg.skip_type === "ed" ? "已跳过片尾" : "已跳过片头", 1200);
+}
+
+/** Online subtitle search results & loader. */
+export const onlineSubs = signal<OnlineSubtitle[]>([]);
+export const searchingSubs = signal(false);
+
+export async function searchOnlineSubtitles() {
+  const it = untracked(item);
+  if (!it) return;
+  searchingSubs.set(true);
+  try {
+    const list = await api.searchOnlineSubtitles(it.title);
+    onlineSubs.set(list);
+    if (!list.length) say("未搜索到匹配的在线字幕");
+  } catch (e) {
+    say(`在线字幕搜索失败：${message(e)}`);
+  } finally {
+    searchingSubs.set(false);
+  }
+}
+
+export async function applyOnlineSubtitle(sub: OnlineSubtitle) {
+  try {
+    const parsed = await api.downloadOnlineSubtitle(sub.url);
+    if (!parsed.length) return say("该字幕文件解析为空");
+    cues.set(parsed);
+    subtitle.set(`online:${sub.title}`);
+    say(`已挂载在线字幕：${sub.title}（${parsed.length} 条）`);
+  } catch (e) {
+    say(`字幕下载失败：${message(e)}`);
+  }
+}
+
+/** FFmpeg GIF / MP4 clip export. */
+export const exportingClip = signal(false);
+export async function exportCurrentClip(format: "gif" | "mp4", durationSec = 5) {
+  const p = untracked(playable);
+  const it = untracked(item);
+  if (!p || p.page || !it) return say("当前播放源不支持导出剪辑");
+  exportingClip.set(true);
+  flash(`正在导出 ${durationSec} 秒 ${format.toUpperCase()}…`, 2200);
+  try {
+    const start = Math.max(0, untracked(position) - 1);
+    const out = await api.exportClip(p.url, start, durationSec, format, it.title);
+    say(`已导出 ${format.toUpperCase()}：${out}`);
+  } catch (e) {
+    say(`导出失败：${message(e)}`);
+  } finally {
+    exportingClip.set(false);
+  }
+}
+
 /** The line to show now. */
 export const line = computed(() => {
   const at = (position() - subtitleShift()) * 1000;
@@ -691,6 +775,20 @@ export function onLoad(seconds: number, width = 0, height = 0) {
   if (resumeAt > 0) jumpTo(resumeAt);
   resumeAt = 0;
   savePosition();
+  // Fetch AniSkip OP/ED intervals for this episode
+  skipSegments.set([]);
+  skippedOnce = new Set();
+  const it = untracked(item);
+  const ep = untracked(episodes).find((e) => e.id === untracked(episodeId));
+  const epNum = ep?.index || 1;
+  if (it && it.title) {
+    void api
+      .fetchSkipTimes(it.title, epNum)
+      .then((segs) => {
+        if (untracked(item)?.id === it.id) skipSegments.set(segs);
+      })
+      .catch(() => {});
+  }
 }
 
 export function onProgress(at: number, total: number | null) {
@@ -701,6 +799,23 @@ export function onProgress(at: number, total: number | null) {
     jump = null;
   }
   position.set(at);
+  // AniSkip auto-skip when enabled
+  const seg = untracked(activeSkipSegment);
+  if (seg && untracked(autoSkipIntro)) {
+    const key = `${seg.skip_type}:${seg.start}`;
+    if (!skippedOnce.has(key)) {
+      skippedOnce.add(key);
+      skipActiveSegment();
+      return;
+    }
+  }
+  // Cross-platform tracker auto-scrobble at >=85%
+  const dur = total && Number.isFinite(total) ? total : untracked(duration);
+  if (dur > 60 && at / dur >= 0.85) {
+    const it = untracked(item);
+    const ep = untracked(episodes).find((e) => e.id === untracked(episodeId));
+    if (it) void scrobbleEpisode(it.title, ep?.index || 1);
+  }
   if (watcher?.progress(at, untracked(duration))) return;
   // Short ones are left sooner.
   if (at > (untracked(flows) ? 1 : 3) && !untracked(buffering)) warmNext();
@@ -973,3 +1088,43 @@ onSilence("video", () => {
     paused.set(true);
   }
 });
+
+// Phone Wireless Remote Control + Live Companion Subtitle Screen loop
+setInterval(() => {
+  try {
+    const it = untracked(item);
+    if (it) {
+      const pos = untracked(position);
+      const allCues = untracked(cues);
+      const ms = (pos - untracked(subtitleShift)) * 1000;
+      const idx = allCues.findIndex((c) => c.start_ms <= ms && ms < c.end_ms);
+      const nearby = idx >= 0 ? allCues.slice(Math.max(0, idx - 1), idx + 3).map((c) => c.text) : [];
+      api.remoteUpdateNowPlaying({
+        title: it.title,
+        platform: it.platform,
+        item_id: it.id,
+        episode_id: untracked(episodeId),
+        position: pos,
+        duration: untracked(duration),
+        paused: untracked(paused),
+        rate: untracked(rate),
+        subtitle_text: untracked(line),
+        cues_nearby: nearby,
+      });
+    }
+    const cmds = api.remotePollPlayerCommands();
+    for (const cmd of cmds) {
+      if (cmd.action === "toggle_play") togglePlay();
+      else if (cmd.action === "seek_delta") skip(cmd.value ?? 10);
+      else if (cmd.action === "set_rate" && cmd.value) setRate(cmd.value);
+      else if (cmd.action === "skip_op") {
+        if (untracked(activeSkipSegment)) skipActiveSegment();
+        else skip(85);
+      } else if (cmd.action === "next_ep") step(1);
+      else if (cmd.action === "prev_ep") step(-1);
+      else if (cmd.action === "volume_delta") louder(cmd.value ?? 0.1);
+    }
+  } catch {
+    // ignore when engine not ready
+  }
+}, 900);

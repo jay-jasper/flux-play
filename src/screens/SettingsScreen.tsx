@@ -18,6 +18,7 @@ import * as office from "../stores/office";
 import * as ai from "../stores/ai";
 import * as study from "../stores/study";
 import * as cloudSync from "../stores/sync";
+import * as tracker from "../stores/tracker";
 import { resetSettings, restoreSettings } from "../stores/settings";
 import { beam, glass, lit, unlit } from "../ui/glass";
 import type { IconName } from "../ui/icons";
@@ -674,6 +675,34 @@ function Storage() {
   const where = signal(told(() => api.paths(), NOWHERE));
   const kept = () => downloads().filter((d) => d.status === "completed");
   const size = () => kept().reduce((sum, d) => sum + d.downloaded_bytes, 0);
+  const cStats = signal(told(() => api.cacheStats(), { total_bytes: 0, total_files: 0, categories: [] }));
+  const diags = signal<{ name: string; ok: boolean; detail: string }[]>([]);
+  const diagBusy = signal(false);
+
+  function refreshCache() {
+    cStats.set(told(() => api.cacheStats(), { total_bytes: 0, total_files: 0, categories: [] }));
+  }
+
+  function cleanLru(maxMb: number) {
+    try {
+      const r = api.clearCacheLru(maxMb);
+      refreshCache();
+      say(`已释放 ${bytes(r.freed_bytes)}（清理 ${r.removed_files} 个临时缓存文件）`);
+    } catch (e) {
+      say(message(e));
+    }
+  }
+
+  async function runDiag() {
+    diagBusy.set(true);
+    try {
+      diags.set(await api.runDiagnostics());
+    } catch (e) {
+      say(message(e));
+    } finally {
+      diagBusy.set(false);
+    }
+  }
 
   async function move() {
     try {
@@ -749,6 +778,46 @@ function Storage() {
             {cloudSync.lastSyncAt() ? <Text class="text-[11px] text-muted-foreground">{`上次同步：${cloudSync.lastSyncAt()}`}</Text> : null}
           </View>
         </View>
+      </Group>
+      <Group title="磁盘缓存与 LRU 回收">
+        <Row first title="缓存与媒体总占用" hint={`${cStats().total_files} 个文件，共 ${bytes(cStats().total_bytes)}`}>
+          <View class="flex-row" style={{ gap: 8 }}>
+            <TextButton label="刷新" onPress={refreshCache} />
+            <TextButton label="保留最近 2GB" onPress={() => cleanLru(2048)} />
+            <TextButton label="清空临时缓存" onPress={() => cleanLru(0)} />
+          </View>
+        </Row>
+        {cStats().categories.map((c) => (
+          <Row title={c.name} hint={`${c.files} 个文件 · ${bytes(c.bytes)}`}>
+            <TextButton label="打开目录" onPress={() => openPath(c.path).catch(() => {})} />
+          </Row>
+        ))}
+      </Group>
+      <Group title="跨平台追番同步（AniList / MAL / Simkl）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            单集观看进度超过 85% 时，自动将集数同步到已配置的 AniList / MyAnimeList / Simkl 追番列表。
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="AniList Token" placeholder="AniList OAuth Token" value={tracker.anilistToken()} onChange={(e) => tracker.anilistToken.set(e.value)} />
+            <Input class={FIELD} accessibilityLabel="Simkl Token" placeholder="Simkl OAuth Token" value={tracker.simklToken()} onChange={(e) => tracker.simklToken.set(e.value)} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="MAL Token" placeholder="MyAnimeList OAuth Token (可选)" value={tracker.malToken()} onChange={(e) => tracker.malToken.set(e.value)} />
+            <Toggle label="自动同步" on={tracker.trackerAutoSync()} onChange={(v) => tracker.trackerAutoSync.set(v)} />
+            <Text class="text-[12px] text-muted-foreground">自动同步</Text>
+            <TextButton kind="primary" label="保存" onPress={() => tracker.saveTrackerConfig(tracker.anilistToken(), tracker.malToken(), tracker.simklToken(), tracker.trackerAutoSync())} />
+          </View>
+          {tracker.lastSyncNote() ? <Text class="text-[11px] text-muted-foreground">{`最近同步：${tracker.lastSyncNote()}`}</Text> : null}
+        </View>
+      </Group>
+      <Group title="系统诊断中心">
+        <Row first title="一键环境体检" hint="检测 FFmpeg 媒体引擎、局域网 PWA、AI Key、存储权限与第三方规则状态">
+          <TextButton kind="primary" label={diagBusy() ? "检测中…" : "开始体检"} disabled={diagBusy()} onPress={() => void runDiag()} />
+        </Row>
+        {diags().map((d) => (
+          <Row title={`${d.ok ? "✓" : "✕"} ${d.name}`} hint={d.detail} />
+        ))}
       </Group>
       <Group title="备份">
         <Row first title="导出和导入" hint="包含历史、收藏、设置和片源地址（地址里的密码也在内），不含账号登录。导入会补上缺少的记录，并换成备份里的设置">

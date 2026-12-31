@@ -193,3 +193,78 @@ export async function translateSubtitleBatch(lines: string[]): Promise<string[]>
   const parsed = JSON.parse(cleaned) as { items?: string[] };
   return Array.isArray(parsed.items) ? parsed.items : [];
 }
+
+export interface VideoChapter {
+  time_sec: number;
+  title: string;
+  desc: string;
+}
+
+export interface VideoSummary {
+  summary: string;
+  keypoints: string[];
+  chapters: VideoChapter[];
+}
+
+/** Summarizes a video's subtitles into an overview, key points, and clickable timestamp chapters. */
+export async function summarizeVideoSubtitles(
+  title: string,
+  cues: { start_ms: number; text: string }[],
+): Promise<VideoSummary> {
+  if (cues.length === 0) throw new Error("当前视频没有字幕，请先加载字幕或点击 Whisper 转录");
+  // Sample up to ~120 evenly-spaced cues so long 1h videos stay well within token budget
+  const step = Math.max(1, Math.floor(cues.length / 120));
+  const transcript = cues
+    .filter((_, i) => i % step === 0)
+    .map((c) => `[${Math.floor(c.start_ms / 1000)}s] ${c.text.replace(/\n/g, " ")}`)
+    .join("\n")
+    .slice(0, 14000);
+  const raw = await chat(
+    [
+      {
+        role: "system",
+        content:
+          '你是专业视频内容分析师。根据带秒数时间戳的字幕，严格输出纯 JSON：{"summary":"100字内核心总结","keypoints":["要点1","要点2","要点3"],"chapters":[{"time_sec":12,"title":"章节短标题","desc":"一句话简介"}]}。chapters 给 3~8 个按时间递增的空降节点。',
+      },
+      { role: "user", content: `视频标题：${title || "未知"}\n字幕：\n${transcript}` },
+    ],
+    true,
+  );
+  const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+  const parsed = JSON.parse(cleaned) as Partial<VideoSummary>;
+  return {
+    summary: parsed.summary ?? "",
+    keypoints: Array.isArray(parsed.keypoints) ? parsed.keypoints : [],
+    chapters: Array.isArray(parsed.chapters) ? parsed.chapters : [],
+  };
+}
+
+export interface RoleplayReply {
+  reply: string;
+  translation: string;
+  feedback: string;
+}
+
+/** Runs an interactive foreign-language roleplay turn weaving in the learner's target vocab words. */
+export async function roleplayDialogue(
+  targetWords: string[],
+  history: { role: "user" | "assistant"; content: string }[],
+): Promise<RoleplayReply> {
+  const wordsStr = targetWords.length > 0 ? targetWords.join("、") : "日常问候";
+  const system = `你是轻松有趣的动漫/影视外语口语陪练伙伴。请用目标外语（根据用户词汇判断日语/英语/韩语）自然对话，并引导学习者在对话中运用这些生词：${wordsStr}。
+严格返回纯 JSON：{"reply":"你的外语回复（1~2句自然口语）","translation":"中文翻译","feedback":"对学习者上一句的简短表扬或地道表达建议（首轮可为空）"}`;
+  const msgs: { role: "system" | "user" | "assistant"; content: string }[] = [
+    { role: "system", content: system },
+    ...(history.length === 0
+      ? [{ role: "user" as const, content: "请开始一个简短有趣的日常情景对话，先向我打招呼并抛出一个问题。" }]
+      : history),
+  ];
+  const raw = await chat(msgs, true);
+  const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+  const parsed = JSON.parse(cleaned) as Partial<RoleplayReply>;
+  return {
+    reply: parsed.reply ?? cleaned,
+    translation: parsed.translation ?? "",
+    feedback: parsed.feedback ?? "",
+  };
+}

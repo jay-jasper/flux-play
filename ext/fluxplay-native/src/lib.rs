@@ -6,6 +6,7 @@
 mod dlna;
 mod lan_web;
 mod privacy;
+mod tools;
 mod web_cookies;
 
 use base64::Engine as _;
@@ -1216,6 +1217,123 @@ impl FluxEngine {
             "running": privacy::vision_running(),
             "events": privacy::drain_events(),
         })))
+    }
+
+    // ---- Advanced Media Tools, Watch Party, Remote Companion & Local Scraper ----
+
+    /// Fetches AniSkip OP/ED intervals for an anime title and episode number.
+    pub async fn fetch_skip_times(this: Instance<Self>, title: String, episode: u32) -> String {
+        Self::run(this, |core| async move {
+            tools::fetch_skip_times(&core.router, &title, episode).await
+        })
+        .await
+    }
+
+    /// Searches public online subtitle databases for an episode or movie.
+    pub async fn search_online_subtitles(this: Instance<Self>, query: String) -> String {
+        Self::run(this, |core| async move {
+            tools::search_online_subtitles(&core.router, &query).await
+        })
+        .await
+    }
+
+    /// Downloads and parses an online SRT/VTT/ASS subtitle into cues.
+    pub async fn download_online_subtitle(this: Instance<Self>, url: String) -> String {
+        Self::run(this, |core| async move {
+            tools::download_online_subtitle(&core.router, &url).await
+        })
+        .await
+    }
+
+    /// Probes a URL's HTTP TTFT latency in ms for smart source racing.
+    pub async fn probe_url_ttft(this: Instance<Self>, url: String) -> String {
+        Self::run(this, |core| async move {
+            Ok(tools::probe_url_ttft(&core.router, &url).await)
+        })
+        .await
+    }
+
+    /// Visual Rule Playground: tests a CSS selector, Regex, or JSON dot-path against a live URL.
+    pub async fn test_rule_selector(
+        this: Instance<Self>,
+        url: String,
+        mode: String,
+        expr: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            tools::test_rule_selector(&core.router, &url, &mode, &expr).await
+        })
+        .await
+    }
+
+    /// Exports a GIF or MP4 clip from a media URL using ffmpeg.
+    pub async fn export_clip(
+        this: Instance<Self>,
+        url: String,
+        start_sec: f64,
+        duration_sec: f64,
+        format: String,
+        name: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let dir = core.downloads.download_dir();
+            tools::export_clip(&dir, &url, start_sec, duration_sec, &format, &name).await
+        })
+        .await
+    }
+
+    /// Reports disk usage across FluxPlay's cache and media output directories.
+    pub fn cache_stats(&self) -> String {
+        let dir = self.core.downloads.download_dir();
+        answer(Ok(tools::cache_stats(&dir)))
+    }
+
+    /// Evicts oldest temporary BT/HLS cache files until below `max_mb` MB.
+    pub fn clear_cache_lru(&self, max_mb: u32) -> String {
+        let dir = self.core.downloads.download_dir();
+        answer(Ok(tools::clear_cache_lru(&dir, max_mb as u64)))
+    }
+
+    /// Runs system health diagnostics (FFmpeg, LAN Web, AI Key, Storage, Rules).
+    pub async fn run_diagnostics(this: Instance<Self>) -> String {
+        Self::run(this, |core| async move {
+            Ok(tools::run_diagnostics(&core).await)
+        })
+        .await
+    }
+
+    /// Pure-Rust JSON POST helper (used for AniList / MAL / Simkl tracker sync).
+    pub async fn http_post_json(
+        this: Instance<Self>,
+        url: String,
+        body: String,
+        headers_json: String,
+    ) -> String {
+        Self::run(this, |core| async move {
+            tools::http_post_json(&core.router, &url, &body, &headers_json).await
+        })
+        .await
+    }
+
+    /// Scrapes Bangumi metadata/posters for local filenames or anime titles.
+    pub async fn scrape_local_metadata(this: Instance<Self>, titles_json: String) -> String {
+        Self::run(this, |core| async move {
+            let titles: Vec<String> = serde_json::from_str(&titles_json).unwrap_or_default();
+            tools::scrape_local_metadata(&core, titles).await
+        })
+        .await
+    }
+
+    /// Updates the desktop player's live playback & subtitle state for the mobile remote/companion screen.
+    pub fn remote_update_now_playing(&self, state_json: String) -> String {
+        let v: serde_json::Value = serde_json::from_str(&state_json).unwrap_or_default();
+        self.core.lan_web.set_now_playing(v);
+        answer(Ok(true))
+    }
+
+    /// Drains queued wireless remote commands sent from the mobile PWA.
+    pub fn remote_poll_player_commands(&self) -> String {
+        answer(Ok(self.core.lan_web.drain_remote_commands()))
     }
 }
 

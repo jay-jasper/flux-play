@@ -90,6 +90,8 @@ export function bindKeys() {
       "shift+right": () => video() && player.skip(30),
       ",": () => video() && player.faster(-1),
       ".": () => video() && player.faster(1),
+      "shift+[": () => video() && player.shiftSubtitle(-0.5),
+      "shift+]": () => video() && player.shiftSubtitle(0.5),
       up: () => upDown(-1),
       down: () => upDown(1),
       pageup: () => flows() && player.step(-1),
