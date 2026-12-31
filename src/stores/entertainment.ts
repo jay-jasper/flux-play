@@ -1,7 +1,7 @@
 import { signal, untracked } from "nsh";
 import { api, message, type MediaItem } from "../bridge/engine";
 import { generateWatchBuddyComment } from "./ai";
-import { say } from "./app";
+import { save, saved, say } from "./app";
 import { favorites, history } from "./library";
 import * as player from "./player";
 
@@ -39,6 +39,89 @@ export const buddyPersona = signal<BuddyPersona>("off");
 export const stripMarks = signal<number[]>([]);
 export const stitching = signal(false);
 export const endlessRadio = signal(false);
+
+// ---- AI Spoiler Shield ----
+export const SPOILER_DEFAULTS = [
+  "剧透",
+  "凶手是",
+  "幕后黑手",
+  "最后死了",
+  "领便当",
+  "后面会死",
+  "其实是反派",
+  "结局是",
+  "被刀了",
+  "黑化了",
+  "spoiler",
+  "dies at",
+  "the killer is",
+];
+export const spoilerShield = signal(saved("spoiler_shield_v1") === "1");
+export const spoilerCustom = signal(saved("spoiler_custom_v1") || "");
+
+export function toggleSpoilerShield() {
+  const next = !untracked(spoilerShield);
+  spoilerShield.set(next);
+  save("spoiler_shield_v1", next ? "1" : "0");
+  player.flash(next ? "🛡️ 已开启防剧透弹幕护盾" : "已关闭防剧透护盾", 1300);
+}
+
+export function activeSpoilerWords(): string[] {
+  if (!spoilerShield()) return [];
+  const extra = spoilerCustom()
+    .split(/[,，\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...SPOILER_DEFAULTS, ...extra];
+}
+
+// ---- Personal Rewatch Timeline Danmaku Notes ----
+const NOTES_KEY = "personal_danmaku_notes_v1";
+export interface PersonalNote {
+  time_ms: number;
+  text: string;
+}
+
+function readNotesMap(): Record<string, PersonalNote[]> {
+  try {
+    return JSON.parse(saved(NOTES_KEY) || "{}") as Record<string, PersonalNote[]>;
+  } catch {
+    return {};
+  }
+}
+
+export function currentVideoNoteKey(): string {
+  const it = untracked(player.item);
+  if (!it) return "";
+  return `${it.platform}|${it.id}|${untracked(player.episodeId)}`;
+}
+
+export function addPersonalNote(rawText: string) {
+  const text = rawText.trim();
+  const key = currentVideoNoteKey();
+  if (!text || !key) return;
+  const time_ms = Math.round(untracked(player.position) * 1000);
+  const all = readNotesMap();
+  const list = [...(all[key] ?? []), { time_ms, text }];
+  all[key] = list;
+  save(NOTES_KEY, JSON.stringify(all));
+  player.danmaku.update((dm) => [
+    ...dm,
+    { time_ms: time_ms + 200, text: `★ [我的笔记] ${text}`, color_rgb: 0xfde047, mode: 4 },
+  ]);
+  say("已记下时间轴弹幕笔记，下次二刷到这一秒会自动飘出！");
+}
+
+export function injectPersonalNotesForCurrent() {
+  const key = currentVideoNoteKey();
+  if (!key) return;
+  const notes = readNotesMap()[key];
+  if (!notes || notes.length === 0) return;
+  player.danmaku.update((dm) => [
+    ...dm,
+    ...notes.map((n) => ({ time_ms: n.time_ms, text: `★ [我的笔记] ${n.text}`, color_rgb: 0xfde047, mode: 4 })),
+  ]);
+}
 
 export function addStripMark() {
   const pos = untracked(player.position);

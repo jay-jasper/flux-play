@@ -1,6 +1,7 @@
 import { Text, View, mount, untracked } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { AudioBar } from "./src/components/AudioBar";
+import { ComicReader, comicImages } from "./src/components/ComicReader";
 import { CommandPalette, paletteOpen } from "./src/components/CommandPalette";
 import { DisguiseOverlay } from "./src/components/DisguiseOverlay";
 import { SniffHost } from "./src/components/SniffHost";
@@ -164,6 +165,7 @@ function App() {
       </View>
       {track() ? <AudioBar /> : null}
       {book() ? <Reader /> : null}
+      {comicImages().length > 0 ? <ComicReader /> : null}
       {stageOpen() ? <LiveStage /> : null}
       {!playing() ? null : tall() ? <ShortPlayer /> : <VideoPlayer />}
       {site() ? <SiteStage /> : null}

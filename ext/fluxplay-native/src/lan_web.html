@@ -415,6 +415,31 @@
       line-height: 1.5;
     }
 
+    .vinyl-stage {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      padding: 20px 12px;
+      background: radial-gradient(circle at center, rgba(56,189,248,0.16), rgba(11,15,23,0.96));
+      border-radius: 16px;
+      margin-top: 10px;
+    }
+    .vinyl-stage.active { display: flex; }
+    .vinyl-disc {
+      width: 170px;
+      height: 170px;
+      border-radius: 50%;
+      background: repeating-radial-gradient(#111 0, #111 4px, #1e293b 5px, #111 7px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 30px rgba(0,0,0,0.65);
+      animation: vinylSpin 14s linear infinite;
+    }
+    .vinyl-disc.paused { animation-play-state: paused; }
+    .vinyl-disc img { width: 76px; height: 76px; border-radius: 50%; object-fit: cover; border: 3px solid #0b0f17; }
+    @keyframes vinylSpin { to { transform: rotate(360deg); } }
     .emoji-rain {
       position: fixed;
       top: -36px;
@@ -539,8 +564,8 @@
     let activePartyRoom = "", partyRole = "guest", partyLastMsgId = 0;
     let skipSegs = [], subCues = [], subShiftSec = 0, sleepEndOfEp = false;
     let rpHistory = [];
-    let anime4kOn = false, voiceBoostOn = false, silenceSkipOn = false;
-    let audioCtx = null, audioNode = null, analyser = null, silenceTimer = null;
+    let anime4kOn = false, voiceBoostOn = false, silenceSkipOn = false, ktvOn = false, vinylOn = false;
+    let audioCtx = null, audioNode = null, analyser = null, silenceTimer = null, ktvNodes = null;
 
     // Safari light-dismiss fallback for <dialog closedby="any">
     if (!("closedBy" in HTMLDialogElement.prototype)) {
@@ -827,6 +852,8 @@
             <button type="button" class="pill ${anime4kOn ? "active" : ""}" id="a4kBtn" onclick="toggleAnime4k()">✨ 超分锐化</button>
             <button type="button" class="pill ${voiceBoostOn ? "active" : ""}" id="vbBtn" onclick="toggleVoiceBoost()">🎙️ 人声增强</button>
             <button type="button" class="pill ${silenceSkipOn ? "active" : ""}" id="silBtn" onclick="toggleSilenceSkip()">⚡ 跳静音</button>
+            <button type="button" class="pill ${ktvOn ? "active" : ""}" id="ktvBtn" onclick="toggleKtvVocalCut()">🎤 KTV 消人声</button>
+            <button type="button" class="pill ${vinylOn ? "active" : ""}" id="vinylBtn" onclick="toggleVinylMode()">💿 黑胶模式</button>
             <button type="button" class="pill" onclick="openSubSearch()">搜挂字幕</button>
             <button type="button" class="pill" onclick="exportMobileGif()">导 5s GIF</button>
             <button type="button" class="pill" onclick="runMobileSummary()">AI 总结</button>
@@ -835,6 +862,11 @@
             <button type="button" class="pill" onclick="createPartyFromCurrent()">🍿 一起看</button>
           </div>
           <p id="playStatus" class="muted" style="margin-top:8px;">正在解析播放地址...</p>
+          <div id="vinylStage" class="vinyl-stage">
+            <div id="vinylDisc" class="vinyl-disc"><img id="vinylCover" src="/icon.svg" alt="" /></div>
+            <strong id="vinylTitle" style="font-size:15px;">沉浸听歌 / KTV 模式</strong>
+            <p class="muted">左右声道反相抵消人声，随时开启卡拉 OK 伴奏</p>
+          </div>
           <div id="playerExtra" class="col" style="margin-top:10px;"></div>
         </div>`;
 
@@ -1100,6 +1132,57 @@
         if (vid) vid.playbackRate = Number(document.getElementById("speedSel")?.value || 1);
       }
       toast(silenceSkipOn ? "已开启播客/课程智能跳过静音" : "已关闭跳过静音");
+    }
+
+    function toggleKtvVocalCut() {
+      ensureAudioGraph();
+      ktvOn = !ktvOn;
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      const btn = document.getElementById("ktvBtn");
+      if (btn) btn.classList.toggle("active", ktvOn);
+      if (audioCtx && analyser) {
+        try {
+          if (ktvOn) {
+            analyser.disconnect();
+            const splitter = audioCtx.createChannelSplitter(2);
+            const invert = audioCtx.createGain();
+            invert.gain.value = -1;
+            const merger = audioCtx.createGain();
+            merger.gain.value = 0.85;
+            analyser.connect(splitter);
+            splitter.connect(merger, 0);
+            splitter.connect(invert, 1);
+            invert.connect(merger);
+            merger.connect(audioCtx.destination);
+            ktvNodes = { splitter, invert, merger };
+          } else {
+            if (ktvNodes) {
+              try { ktvNodes.merger.disconnect(); ktvNodes.splitter.disconnect(); ktvNodes.invert.disconnect(); } catch (_) {}
+              ktvNodes = null;
+            }
+            analyser.disconnect();
+            analyser.connect(audioCtx.destination);
+          }
+        } catch (_) {}
+      }
+      toast(ktvOn ? "🎤 已开启 KTV 消人声伴奏模式" : "已恢复原唱人声");
+    }
+
+    function toggleVinylMode() {
+      vinylOn = !vinylOn;
+      const stage = document.getElementById("vinylStage");
+      const disc = document.getElementById("vinylDisc");
+      const btn = document.getElementById("vinylBtn");
+      if (btn) btn.classList.toggle("active", vinylOn);
+      if (stage) stage.classList.toggle("active", vinylOn);
+      if (curPlaying) {
+        const cov = document.getElementById("vinylCover");
+        const ttl = document.getElementById("vinylTitle");
+        if (cov && curPlaying.cover_url) cov.src = curPlaying.cover_url;
+        if (ttl) ttl.textContent = curPlaying.title || "黑胶听歌模式";
+      }
+      const vid = document.getElementById("vid");
+      if (disc && vid) disc.classList.toggle("paused", vid.paused);
     }
 
     function skipOp() {

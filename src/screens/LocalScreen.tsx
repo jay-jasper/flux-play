@@ -2,6 +2,7 @@ import { Text, View, effect } from "nsh";
 import { api } from "../bridge/engine";
 import { chosenIn, anyPicked, askFilters, groupsIn } from "../stores/filters";
 import { channel, lists, query } from "../stores/feeds";
+import { openComicFolder } from "../components/ComicReader";
 import { chooseFiles, chooseFolder, converts, folders, loadLocal, nameOf, removeFolder, scrapeItems, scrapedPosters, scraping } from "../stores/local";
 import { openVideo } from "../stores/player";
 import { FilterButton } from "../ui/filters";
@@ -71,6 +72,7 @@ export function LocalScreen() {
         <IconButton icon="file" label="打开文件" onPress={() => void chooseFiles()} />
         <IconButton icon="plus" label="添加文件夹" onPress={() => void chooseFolder()} />
         {folder() && !searched() ? <IconButton icon="trash" label="不再列出这个文件夹" onPress={() => removeFolder(folder())} /> : null}
+        <TextButton label="打开漫画" onPress={() => void openComicFolder()} />
         {any() ? <TextButton label={scraping() ? "刮削中…" : "刮削海报墙"} disabled={scraping()} onPress={() => void scrapeItems(list().items())} /> : null}
         {any() ? <IconButton icon="refresh" label="刷新" onPress={() => list().reload()} /> : null}
       </Header>

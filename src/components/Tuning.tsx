@@ -303,6 +303,7 @@ export function PictureTuning() {
 
 function PlayTuning() {
   const looping = () => tools.loopFrom() !== null;
+  const noteText = signal("");
   return (
     <View style={{ gap: 20 }}>
       <Part title="倍速与听感增强">
@@ -335,8 +336,34 @@ function PlayTuning() {
           </View>
         </Part>
       )}
-      <Part title="AI 陪看搭子（实时吐槽弹幕）">
-        <Tabs items={ent.BUDDY_PERSONAS.map((b) => ({ value: b.value, title: b.title }))} value={ent.buddyPersona()} onChange={(v) => { ent.buddyPersona.set(v as ent.BuddyPersona); player.flash(v === "off" ? "已关闭 AI 陪看搭子" : `AI 陪看搭子已上线：${ent.BUDDY_PERSONAS.find((x) => x.value === v)?.title}`, 1400); }} />
+      <Part title="AI 陪看搭子 & 防剧透护盾">
+        <View style={{ gap: 8 }}>
+          <Tabs items={ent.BUDDY_PERSONAS.map((b) => ({ value: b.value, title: b.title }))} value={ent.buddyPersona()} onChange={(v) => { ent.buddyPersona.set(v as ent.BuddyPersona); player.flash(v === "off" ? "已关闭 AI 陪看搭子" : `AI 陪看搭子已上线：${ent.BUDDY_PERSONAS.find((x) => x.value === v)?.title}`, 1400); }} />
+          <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+            <Chip title={ent.spoilerShield() ? "🛡️ 防剧透弹幕护盾：开" : "🛡️ 防剧透弹幕护盾：关"} on={ent.spoilerShield()} onPress={ent.toggleSpoilerShield} />
+          </View>
+          <View class="flex-row items-center" style={{ gap: 6 }}>
+            <Input
+              class={FIELD}
+              accessibilityLabel="个人二刷时间轴弹幕笔记"
+              placeholder="记一条当前秒数的吐槽，二刷时准时飘出…"
+              value={noteText()}
+              onChange={(e) => noteText.set(e.value)}
+              onSubmit={() => {
+                ent.addPersonalNote(noteText());
+                noteText.set("");
+              }}
+            />
+            <TextButton
+              kind="primary"
+              label="记弹幕"
+              onPress={() => {
+                ent.addPersonalNote(noteText());
+                noteText.set("");
+              }}
+            />
+          </View>
+        </View>
       </Part>
       <Part title="智能跳片头 (AniSkip)">
         <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>

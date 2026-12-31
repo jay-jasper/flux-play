@@ -2,6 +2,7 @@ import { Text, View, cleanup, createAnimatedValue, effect, signal, untracked, ty
 import { buffering, chrome, danmaku, danmakuOn, paused, pip, position, shownSubtitle, speed, tall } from "../stores/player";
 import * as live from "../stores/live";
 import * as prefs from "../stores/prefs";
+import { activeSpoilerWords } from "../stores/entertainment";
 import { danmakuShift } from "../stores/tools";
 import { lanesOf, layDanmaku, speedOn, wantedOnly, type Placed, type Stage } from "../utils/danmaku";
 
@@ -25,7 +26,7 @@ const wants = () => ({
   top: prefs.danmakuTop(),
   bottom: prefs.danmakuBottom(),
   colored: prefs.danmakuColored(),
-  blocked: prefs.danmakuBlocked(),
+  blocked: [...prefs.danmakuBlocked(), ...activeSpoilerWords()],
   merged: prefs.danmakuMerged(),
 });
 

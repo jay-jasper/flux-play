@@ -14,6 +14,7 @@ import {
   type Subtitle,
 } from "../bridge/engine";
 import { scrobbleEpisode } from "./tracker";
+import { injectPersonalNotesForCurrent } from "./entertainment";
 import { signIn, signedIn, SIGN_INS } from "./accounts";
 import { say, save, saved } from "./app";
 import { listsAuthors, type Author } from "./browse";
@@ -775,6 +776,7 @@ export function onLoad(seconds: number, width = 0, height = 0) {
   if (resumeAt > 0) jumpTo(resumeAt);
   resumeAt = 0;
   savePosition();
+  injectPersonalNotesForCurrent();
   // Fetch AniSkip OP/ED intervals for this episode
   skipSegments.set([]);
   skippedOnce = new Set();

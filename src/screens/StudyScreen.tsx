@@ -1,6 +1,7 @@
 import { Image, List, Scroll, Text, View, signal, untracked, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
 import { api, message, type GrowthReport } from "../bridge/engine";
+import { computeAchievements } from "../stores/achievements";
 import { roleplayDialogue } from "../stores/ai";
 import { save, saved, say } from "../stores/app";
 import { openVideo } from "../stores/player";
@@ -330,6 +331,22 @@ export function StudyScreen() {
                       })}
                     </View>
                   </View>
+                  <View style={{ gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">
+                      {`🏅 观影与学习成就徽章墙（已解锁 ${computeAchievements(r).filter((b) => b.unlocked).length} / 12）`}
+                    </Text>
+                    <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+                      {computeAchievements(r).map((b) => (
+                        <View
+                          class={b.unlocked ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"}
+                          style={{ width: "31%", padding: 10, gap: 2, opacity: b.unlocked ? 1 : 0.48 }}
+                        >
+                          <Text class="text-[14px] font-semibold text-foreground">{`${b.icon} ${b.title}`}</Text>
+                          <Text class="text-[11px] text-muted-foreground">{b.desc}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
                   <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
                     <Text class="text-[13px] font-semibold text-foreground">离线零费用 AI 环境状态</Text>
                     <Text class="text-[12px] text-muted-foreground">
@@ -467,6 +484,22 @@ export function StudyScreen() {
                           />
                         );
                       })}
+                    </View>
+                  </View>
+                  <View style={{ gap: 8 }}>
+                    <Text class="text-[13px] font-semibold text-foreground">
+                      {`🏅 观影与学习成就徽章墙（已解锁 ${computeAchievements(r).filter((b) => b.unlocked).length} / 12）`}
+                    </Text>
+                    <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+                      {computeAchievements(r).map((b) => (
+                        <View
+                          class={b.unlocked ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"}
+                          style={{ width: "31%", padding: 10, gap: 2, opacity: b.unlocked ? 1 : 0.48 }}
+                        >
+                          <Text class="text-[14px] font-semibold text-foreground">{`${b.icon} ${b.title}`}</Text>
+                          <Text class="text-[11px] text-muted-foreground">{b.desc}</Text>
+                        </View>
+                      ))}
                     </View>
                   </View>
                   <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>

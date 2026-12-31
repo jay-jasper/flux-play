@@ -1411,6 +1411,11 @@ impl FluxEngine {
         })
         .await
     }
+
+    /// Scans a local folder for comic/manga images sorted naturally by filename.
+    pub fn list_comic_images(&self, dir: String) -> String {
+        answer(tools::list_comic_images(&dir))
+    }
 }
 
 #[cfg(test)]

@@ -566,4 +566,5 @@ export const api = {
     wait<UpdateInfo>(native().checkUpdate(repo, currentVersion)),
   stitchSubtitleStrip: (url: string, timestamps: number[], name: string) =>
     wait<string>(native().stitchSubtitleStrip(url, JSON.stringify(timestamps), name)),
+  listComicImages: (dir: string) => open<string[]>(native().listComicImages(dir)),
 };

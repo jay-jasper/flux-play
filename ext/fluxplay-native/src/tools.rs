@@ -993,6 +993,63 @@ pub async fn stitch_subtitle_strip(
     Ok(out_path.to_string_lossy().to_string())
 }
 
+/// Scans a local folder for comic/manga image files sorted naturally by filename.
+pub fn list_comic_images(dir: &str) -> FluxResult<Vec<String>> {
+    let path = Path::new(dir.trim());
+    if !path.is_dir() {
+        return Err(FluxError::InvalidArgument("请选择包含漫画图片的文件夹".into()));
+    }
+    let mut imgs = Vec::new();
+    let rd = std::fs::read_dir(path)
+        .map_err(|e| FluxError::Network(format!("无法读取漫画目录：{e}")))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif") {
+            imgs.push(p.to_string_lossy().to_string());
+        }
+    }
+    imgs.sort_by(|a, b| nat_key(a).cmp(&nat_key(b)));
+    Ok(imgs)
+}
+
+fn nat_key(s: &str) -> Vec<(bool, u64, String)> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            let mut num = 0u64;
+            while let Some(&d) = chars.peek() {
+                if let Some(v) = d.to_digit(10) {
+                    num = num.saturating_mul(10).saturating_add(v as u64);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            out.push((true, num, String::new()));
+        } else {
+            let mut txt = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch.is_ascii_digit() {
+                    break;
+                }
+                txt.push(ch.to_ascii_lowercase());
+                chars.next();
+            }
+            out.push((false, 0, txt));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

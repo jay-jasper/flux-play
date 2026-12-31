@@ -1,5 +1,7 @@
-import { List, Scroll, Text, View } from "nsh";
+import { List, Scroll, Text, View, cleanup, signal, untracked } from "nsh";
 import { Button } from "nsh/base";
+import { api } from "../bridge/engine";
+import { say } from "../stores/app";
 import { isFavorite, toggleFavorite } from "../stores/library";
 import { signIn, signedIn } from "../stores/accounts";
 import * as reader from "../stores/reader";
@@ -44,6 +46,47 @@ function Chapters() {
   );
 }
 
+const dramaOn = signal(false);
+const speakingIdx = signal(-1);
+let dramaTimer: ReturnType<typeof setTimeout> | undefined;
+
+function stopDrama() {
+  dramaOn.set(false);
+  speakingIdx.set(-1);
+  if (dramaTimer) {
+    clearTimeout(dramaTimer);
+    dramaTimer = undefined;
+  }
+}
+
+function speakNextParagraph(idx: number) {
+  if (!untracked(dramaOn)) return;
+  const c = untracked(reader.content);
+  if (!c || idx >= c.paragraphs.length) {
+    reader.stepChapter(1);
+    dramaTimer = setTimeout(() => speakNextParagraph(0), 2200);
+    return;
+  }
+  const line = c.paragraphs[idx]!.trim();
+  if (!line) return speakNextParagraph(idx + 1);
+  speakingIdx.set(idx);
+  const isDialogue = /^[“「『"]/.test(line) || line.includes("说道") || line.includes("问道");
+  api.nativeTtsSpeak(line, isDialogue ? "zh" : "");
+  const estMs = Math.max(1800, Math.min(12000, line.length * 220));
+  dramaTimer = setTimeout(() => speakNextParagraph(idx + 1), estMs);
+}
+
+function toggleDrama() {
+  if (untracked(dramaOn)) {
+    stopDrama();
+    say("已停止有声广播剧朗读");
+  } else {
+    dramaOn.set(true);
+    say("🎭 已开启有声广播剧模式（自动区分旁白与对话朗读并翻页）");
+    speakNextParagraph(Math.max(0, untracked(speakingIdx)));
+  }
+}
+
 function Page() {
   const c = () => reader.content()!;
   return (
@@ -55,9 +98,9 @@ function Page() {
         >
           {c().title}
         </Text>
-        {c().paragraphs.map((line) => (
+        {c().paragraphs.map((line, i) => (
           <Text
-            class="text-foreground"
+            class={speakingIdx() === i ? "text-primary font-medium" : "text-foreground"}
             style={{ fontSize: reader.fontSize(), lineHeight: Math.round(reader.fontSize() * 1.85), fontFamily: reader.readerFont(), userSelect: "text" }}
           >
             {`　　${line}`}
@@ -82,11 +125,12 @@ function Page() {
 
 /** Covers the window while a novel is open. */
 export function Reader() {
+  cleanup(stopDrama);
   const saved = () => isFavorite("fanqie", reader.book()?.id ?? "");
   return (
     <View style={{ ...aurora(), position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
       <View desktop={{ windowDrag: true }} class="flex-row items-center gap-1" style={{ height: 72, paddingLeft: LIGHTS, paddingRight: EDGE }}>
-        <IconButton icon="back" label="返回书架" onPress={reader.closeBook} />
+        <IconButton icon="back" label="返回书架" onPress={() => { stopDrama(); reader.closeBook(); }} />
         <IconButton
           icon="list"
           label={reader.chaptersOpen() ? "收起目录" : "展开目录"}
@@ -99,6 +143,7 @@ export function Reader() {
         >
           {reader.book()?.title ?? ""}
         </Text>
+        <TextButton kind={dramaOn() ? "primary" : undefined} label={dramaOn() ? "⏹ 停止广播剧" : "🎭 有声广播剧"} onPress={toggleDrama} />
         <TextButton label="A−" onPress={() => reader.resizeText(-1)} />
         <Text class="text-[13px] text-muted-foreground text-center" style={{ width: 28 }}>
           {String(reader.fontSize())}
