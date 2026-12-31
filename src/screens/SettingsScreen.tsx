@@ -958,6 +958,22 @@ function About() {
           />
         </Row>
       </Group>
+      <Group title="安全声明、免责声明与开源协议">
+        <View style={{ paddingTop: 6, paddingBottom: 16, gap: 10 }}>
+          <Text class="text-[12px] font-semibold text-foreground">🔒 隐私与本地优先安全声明</Text>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            FluxPlay 无任何后台遥测或广告追踪。账号 Cookie、AI Key、同步 Token、观看历史与生词卡仅保存在本机。摄像头手势与多人防偷窥 100% 离线端侧运行，绝不录制、缓存或上传任何画面。开启局域网或公网隧道时，请务必设置强 PIN 码保护。
+          </Text>
+          <Text class="text-[12px] font-semibold text-foreground">⚖️ 内容免责声明</Text>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            本软件为中立的本地媒体播放与外语学习工具，本身不提供、不存储任何受版权保护的影视或磁力内容。所有第三方规则、脚本与网盘源均由用户自行配置，请严格遵守当地版权法律法规并支持正版。
+          </Text>
+          <Text class="text-[12px] font-semibold text-foreground">📄 开源许可证与第三方致谢</Text>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            本项目基于 MIT License 开源。核心依赖及协议：nsh / Tokio / Axum / Serde / QuickJS / Capacitor (MIT/Apache-2.0)、librqbit / hls.js / MediaPipe (Apache-2.0)、bangumi-data (CC BY 4.0)；外部可选调用 FFmpeg (LGPL/GPL)、cloudflared、Tailscale。详情见仓库根目录 LICENSE、SECURITY.md、DISCLAIMER.md 与 THIRD_PARTY_NOTICES.md。
+          </Text>
+        </View>
+      </Group>
     </>
   );
 }

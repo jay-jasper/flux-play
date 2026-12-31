@@ -80,3 +80,10 @@ binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how
 ```sh
 curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
 ```
+
+## Security, Disclaimer & Open-Source License
+
+- **Security & Privacy Policy**: See [SECURITY.md](./SECURITY.md) — 100% local-first data storage, zero telemetry, 100% offline on-device camera Vision (zero recording/upload), QuickJS sandbox for third-party scripts, and PIN protection guidance for LAN/Tunnel access.
+- **Legal & Content Disclaimer**: See [DISCLAIMER.md](./DISCLAIMER.md) — FluxPlay is a neutral media player & language-learning tool and hosts/provides no copyrighted media content.
+- **License**: Released under the [MIT License](./LICENSE).
+- **Third-Party Open-Source Notices**: See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for attributions (`nsh`, `tokio`, `librqbit`, `rquickjs`, `hls.js`, `MediaPipe`, `FFmpeg`, `bangumi-data`, `Capacitor`, etc.).
