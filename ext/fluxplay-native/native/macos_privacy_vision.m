@@ -11,29 +11,10 @@
 typedef void (*FluxVisionCallback)(const char *kind, const char *name, int count);
 
 static FluxVisionCallback g_system_cb = NULL;
-static NSStatusItem *g_status_item = nil;
 static id g_blur_observer = nil;
 static BOOL g_audio_listener_installed = NO;
 
-@interface FluxStatusTarget : NSObject
-- (void)onStatusClick:(id)sender;
-@end
-
-@implementation FluxStatusTarget
-- (void)onStatusClick:(id)sender {
-    [NSApp activateIgnoringOtherApps:YES];
-    for (NSWindow *win in [NSApp windows]) {
-        [win makeKeyAndOrderFront:nil];
-    }
-    if (g_system_cb) {
-        g_system_cb("status_bar", "click", 1);
-    }
-}
-@end
-
-static FluxStatusTarget *g_status_target = nil;
-
-// ---------------- Window, Dock & Menu Bar Privacy ----------------
+// ---------------- Window, Dock & Mission Control Privacy ----------------
 
 void flux_macos_set_screen_capture_hidden(bool hidden) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -74,22 +55,20 @@ void flux_macos_set_click_through(bool enabled) {
 
 void flux_macos_set_dock_hidden(bool hidden) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindowCollectionBehavior stealthFlags =
+            NSWindowCollectionBehaviorTransient |
+            NSWindowCollectionBehaviorIgnoresCycle |
+            NSWindowCollectionBehaviorStationary;
+        for (NSWindow *win in [NSApp windows]) {
+            if (hidden) {
+                win.collectionBehavior |= stealthFlags;
+            } else {
+                win.collectionBehavior &= ~stealthFlags;
+            }
+        }
         if (hidden) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-            if (!g_status_item) {
-                g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-                g_status_target = [[FluxStatusTarget alloc] init];
-                g_status_item.button.title = @"·";
-                g_status_item.button.toolTip = @"Workspace";
-                g_status_item.button.target = g_status_target;
-                g_status_item.button.action = @selector(onStatusClick:);
-            }
         } else {
-            if (g_status_item) {
-                [[NSStatusBar systemStatusBar] removeStatusItem:g_status_item];
-                g_status_item = nil;
-                g_status_target = nil;
-            }
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
             [NSApp activateIgnoringOtherApps:YES];
         }
@@ -105,6 +84,7 @@ void flux_macos_install_system_guards(FluxVisionCallback callback) {
                             object:nil
                              queue:[NSOperationQueue mainQueue]
                         usingBlock:^(NSNotification *note) {
+                            (void)note;
                             if (g_system_cb) g_system_cb("window", "blur", 1);
                         }];
         }
@@ -121,6 +101,8 @@ void flux_macos_install_system_guards(FluxVisionCallback callback) {
             &addr,
             dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
             ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+                (void)inNumberAddresses;
+                (void)inAddresses;
                 if (g_system_cb) g_system_cb("audio_route", "changed", 1);
             }
         );

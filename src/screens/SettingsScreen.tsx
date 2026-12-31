@@ -204,8 +204,8 @@ function General() {
             <TextButton label="立即伪装" onPress={office.toggleDisguise} />
           </View>
         </Row>
-        <Row title="隐藏 Dock 栏 / 任务栏图标" hint="从 macOS Dock（Cmd+Tab）或 Windows 任务栏（Alt+Tab）完全隐身，仅在顶部菜单栏留极简圆点唤回">
-          <Toggle label="隐藏 Dock 栏与任务栏" on={office.dockHidden()} onChange={office.setDockHidden} />
+        <Row title="隐藏 Dock 栏与调度中心" hint="从 macOS Dock / 调度中心（四指上划）/ Cmd+Tab 或 Windows 任务栏与 Win+Tab 隐身，菜单栏不变">
+          <Toggle label="隐藏 Dock 栏与调度中心" on={office.dockHidden()} onChange={office.setDockHidden} />
         </Row>
         <Row title="窗口鼠标穿透（Cmd+Shift+T）" hint="半透明浮窗下可直接操作底层 IDE/文档，按 Cmd+Shift+T 或点菜单栏圆点恢复点击">
           <Toggle label="窗口鼠标穿透" on={office.clickThrough()} onChange={office.setClickThrough} />

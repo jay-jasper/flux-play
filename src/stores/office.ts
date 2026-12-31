@@ -113,7 +113,7 @@ export function setDockHidden(on: boolean) {
   try {
     api.setDockHidden(on);
   } catch {}
-  say(on ? "已隐藏 Dock / 任务栏图标（点击顶部极简状态栏圆点可唤回）" : "已恢复 Dock / 任务栏图标");
+  say(on ? "已从 Dock / 调度中心 / Cmd+Tab 隐身（菜单栏保持不变）" : "已恢复 Dock 与调度中心显示");
 }
 
 export function setClickThrough(on: boolean) {
