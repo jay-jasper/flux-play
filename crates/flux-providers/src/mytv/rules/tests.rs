@@ -638,3 +638,25 @@ export default class extends Extension {{
     assert_eq!(stream.urls, [format!("{at}/sora/5-1.m3u8")]);
     assert_eq!(stream.headers["X-Sora"], "ok");
 }
+
+#[tokio::test]
+async fn rule_debugger_extracts_css_xpath_json_and_regex() {
+    let at = site(custom_pages).await;
+    let rules = rules();
+
+    let css_hits = rules.debug_extract(&format!("{at}/search"), "css:.t@text").await.unwrap();
+    assert_eq!(css_hits, ["孤独摇滚"]);
+
+    let xp_hits = rules.debug_extract(&format!("{at}/search"), "xpath://article//a/@href").await.unwrap();
+    assert_eq!(xp_hits, ["/show/101"]);
+
+    let json_hits = rules.debug_extract(&format!("{at}/api/s?q=1"), "json:$.data.items[*].name").await.unwrap();
+    assert_eq!(json_hits, ["药屋少女的呢喃"]);
+
+    let rx_hits = rules
+        .debug_extract(&format!("{at}/watch/101-1"), r#"regex:"stream":"(?<v>https?://[^"]+\.m3u8)""#)
+        .await
+        .unwrap();
+    assert_eq!(rx_hits.len(), 1);
+    assert!(rx_hits[0].ends_with("/media/101-1.m3u8"));
+}

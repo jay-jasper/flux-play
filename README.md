@@ -1,9 +1,16 @@
-# fluxplay
+# FluxPlay
 
-A TSX app extended with Rust. `App.tsx` is the app (split it into modules under `src/` as it grows), and its Rust lives
-in `ext/`: `ext/fluxplay-native` is an [nshm](https://nsh.dev/docs/nshm) of the app's own, listed in `nsh.json` `"dependencies"` by
-path, whose `#[native_module("fluxplay-native")]` exports a component (`Badge`), a module (`Format`) and a class
-(`Counter`) that `App.tsx` imports from `fluxplay-native`.
+A cross-platform native desktop media, anime, and AI language-learning player built with `nsh` (TSX) + Rust (`ext/fluxplay-native` + `crates/*`).
+
+## Key Capabilities
+
+- **Multi-Protocol Anime & Video Sources**: Bangumi schedule + Bilibili / YouTube / Renren / Hongguo / Douyin / TikTok / Local / Jellyfin, plus a unified third-party source engine supporting **Kazumi**, **Animeko (HTML/JSON)**, **Stremio (HTTP + BT)**, **MacCMS v10 (JSON/XML)**, **RSS / Torznab Magnet**, **Miru / Sora JS Extensions (built-in QuickJS sandbox)**, **FluxPlay Custom Rules (CSS/XPath/JSONPath/Regex)**, **Alist Cloud Drive**, **Real-Debrid / TorBox**, and a **hidden WebView stream sniffer**.
+- **Built-in BitTorrent & Streaming Engine**: Pure-Rust `librqbit` sequential BT streaming with automatic **FFmpeg live MKV-to-HLS remuxing** and local HTTP Range proxy (`StreamProxy`).
+- **LAN Web Theater & Casting**: Built-in LAN HTTP server (`Settings → Network → 局域网 Web 访问`) with PWA manifest, TV D-Pad navigation, phone **Handoff** playback continuation, **DLNA SSDP** one-click TV casting, and mobile flashcard review.
+- **Office Privacy & Offline Camera Gestures**: macOS (`NSWindowSharingNone`, Dock & Mission Control stealth, CoreAudio headphone-disconnect guard, lock-screen stealth, global hotkeys) + Windows (`WDA_EXCLUDEFROMCAPTURE`, `WS_EX_TRANSPARENT`, `WS_EX_TOOLWINDOW`), 4 instant disguise skins (`Cmd+Shift+W`), click-through (`Cmd+Shift+T`), subtitle-only mode, and offline **Apple Vision / MediaPipe** hand gestures & multi-face peek guard.
+- **AI Foreign Language Learning Closed Loop**: Context-aware subtitle breakdown (DeepSeek / Gemini / OpenAI / Ollama), Whisper ASR raw-video transcription, blind listening / A-B loop / auto-pause / dictation / shadowing mic recorder, full-episode bilingual `.srt` export, multimedia flashcards (screenshot + FFmpeg audio clip), built-in SM-2 Study Center, **AnkiConnect** media sync, and **WebDAV / GitHub Gist** cloud sync.
+
+## Architecture & Development
 
 ```text
 App.tsx              the entry

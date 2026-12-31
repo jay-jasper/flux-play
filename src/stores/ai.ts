@@ -170,6 +170,14 @@ export async function askLineQuestion(line: string, translation: string, questio
   ]);
 }
 
+/** Evaluates a learner's shadowing/dictation attempt against the target line with concise coaching tips. */
+export async function evaluateShadowing(target: string, attempt: string): Promise<string> {
+  return chat([
+    { role: "system", content: "你是外语口语与听写教练。对比目标台词与学习者输出，给出 0~100 评分、漏词/错词指出及 1 条语调/连读改进建议，控制在 100 字内。" },
+    { role: "user", content: `目标台词：${target}\n学习者输出：${attempt}` },
+  ]);
+}
+
 /** Batch-translates up to 40 subtitle cues into Chinese for bilingual viewing. */
 export async function translateSubtitleBatch(lines: string[]): Promise<string[]> {
   if (lines.length === 0) return [];

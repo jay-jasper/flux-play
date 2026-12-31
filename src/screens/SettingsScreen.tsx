@@ -17,6 +17,7 @@ import { loadRules, removeAllRules, rules } from "../stores/rules";
 import * as office from "../stores/office";
 import * as ai from "../stores/ai";
 import * as study from "../stores/study";
+import * as cloudSync from "../stores/sync";
 import { resetSettings, restoreSettings } from "../stores/settings";
 import { beam, glass, lit, unlit } from "../ui/glass";
 import type { IconName } from "../ui/icons";
@@ -710,6 +711,44 @@ function Storage() {
         <Row title="收藏" hint={`${favorites().length} 个`}>
           <TextButton label="查看" onPress={() => go("favorites")} />
         </Row>
+      </Group>
+      <Group title="多端云同步（WebDAV / GitHub Gist）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            把片源规则、AI 生词本、学习打卡与追番进度加密同步到个人 WebDAV（坚果云 / Alist / NAS）或私有 GitHub Gist。
+          </Text>
+          <View class="flex-row" style={{ gap: 6 }}>
+            <TextButton kind={cloudSync.syncKind() === "webdav" ? "primary" : undefined} label="WebDAV" onPress={() => cloudSync.syncKind.set("webdav")} />
+            <TextButton kind={cloudSync.syncKind() === "gist" ? "primary" : undefined} label="GitHub Gist" onPress={() => cloudSync.syncKind.set("gist")} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input
+              class={FIELD}
+              accessibilityLabel="同步地址"
+              placeholder={cloudSync.syncKind() === "webdav" ? "WebDAV 目录地址（如 https://dav.jianguoyun.com/dav/FluxPlay）" : "私有 Gist ID（或完整 Gist 链接）"}
+              value={cloudSync.syncUrl()}
+              onChange={(e) => cloudSync.syncUrl.set(e.value)}
+            />
+          </View>
+          <View class="flex-row items-center gap-2">
+            {cloudSync.syncKind() === "webdav" ? (
+              <Input class={FIELD} accessibilityLabel="WebDAV 用户名" placeholder="用户名" value={cloudSync.syncUser()} onChange={(e) => cloudSync.syncUser.set(e.value)} />
+            ) : null}
+            <Input
+              class={FIELD}
+              accessibilityLabel="密码或 Token"
+              placeholder={cloudSync.syncKind() === "webdav" ? "应用密码" : "GitHub Personal Access Token (gist 权限)"}
+              value={cloudSync.syncSecret()}
+              onChange={(e) => cloudSync.syncSecret.set(e.value)}
+            />
+            <TextButton label="保存" onPress={() => cloudSync.saveSyncConfig(cloudSync.syncKind(), cloudSync.syncUrl(), cloudSync.syncUser(), cloudSync.syncSecret())} />
+          </View>
+          <View class="flex-row items-center" style={{ gap: 8 }}>
+            <TextButton kind="primary" label={cloudSync.syncBusy() ? "同步中…" : "上传到云端"} disabled={cloudSync.syncBusy()} onPress={() => void cloudSync.pushCloudSync()} />
+            <TextButton label="从云端合并恢复" disabled={cloudSync.syncBusy()} onPress={() => void cloudSync.pullCloudSync()} />
+            {cloudSync.lastSyncAt() ? <Text class="text-[11px] text-muted-foreground">{`上次同步：${cloudSync.lastSyncAt()}`}</Text> : null}
+          </View>
+        </View>
       </Group>
       <Group title="备份">
         <Row first title="导出和导入" hint="包含历史、收藏、设置和片源地址（地址里的密码也在内），不含账号登录。导入会补上缺少的记录，并换成备份里的设置">

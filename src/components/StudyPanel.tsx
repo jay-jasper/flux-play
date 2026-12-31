@@ -1,10 +1,11 @@
 import { Image, List, Scroll, Text, View, effect, signal, untracked } from "nsh";
 import { Button, Input } from "nsh/base";
 import { api, message, type Cue } from "../bridge/engine";
-import { askLineQuestion, explainSubtitle, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation } from "../stores/ai";
+import { askLineQuestion, evaluateShadowing, explainSubtitle, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation } from "../stores/ai";
 import { say } from "../stores/app";
 import * as player from "../stores/player";
 import * as study from "../stores/study";
+import { ShadowRecorder } from "./ShadowRecorder";
 import { FIELD, Spinner, Tabs, TextButton } from "../ui/kit";
 import { clock } from "../utils/format";
 
@@ -23,7 +24,7 @@ export function StudyPanel() {
   const transcribing = signal(false);
   const flipped = signal(false);
   const dictInput = signal("");
-  const dictChecked = signal<{ ok: boolean; score: number; expected: string } | null>(null);
+  const dictChecked = signal<{ ok: boolean; score: number; expected: string; coach?: string } | null>(null);
 
   const currentIdx = () => {
     const at = (player.position() - player.subtitleShift()) * 1000;
@@ -166,6 +167,9 @@ export function StudyPanel() {
     for (const ch of a) if (b.includes(ch)) hits++;
     const score = Math.min(100, Math.round((hits / Math.max(b.length, a.length, 1)) * 100));
     dictChecked.set({ ok: a === b || score >= 85, score, expected: cue.text });
+    void evaluateShadowing(cue.text, untracked(dictInput))
+      .then((coach) => dictChecked.update((d) => (d ? { ...d, coach } : d)))
+      .catch(() => undefined);
   }
 
   const due = () => study.dueCards();
@@ -201,6 +205,7 @@ export function StudyPanel() {
                 <TextButton label="下一句" onPress={() => (jumpCue(1), dictInput.set(""), dictChecked.set(null))} />
                 <TextButton kind="primary" label="影子跟读 0.8×" onPress={startShadowing} />
               </View>
+              <ShadowRecorder />
               <Input
                 class={FIELD}
                 accessibilityLabel="听写默写输入框"
@@ -222,6 +227,9 @@ export function StudyPanel() {
                     <Text class="text-[13px] text-foreground">{`原句：${dictChecked()!.expected}`}</Text>
                     {study.bilingual()[dictChecked()!.expected] ? (
                       <Text class="text-[12px] text-muted-foreground">{`译文：${study.bilingual()[dictChecked()!.expected]}`}</Text>
+                    ) : null}
+                    {dictChecked()!.coach ? (
+                      <Text class="text-[12px] text-foreground" style={{ lineHeight: 18 }}>{`AI 点评：${dictChecked()!.coach}`}</Text>
                     ) : null}
                   </View>
                 ) : null

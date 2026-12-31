@@ -3,7 +3,7 @@ import { api, message, type DanmakuItem, type Episode, type MediaDetail, type Me
 import { alsoNamed, matches, partOf, seasonOf } from "../utils/match";
 import { PLATFORM_NAMES, go, save, saved, say } from "./app";
 import { searchPlaces } from "./sites";
-import { favorites } from "./library";
+import { download, favorites } from "./library";
 import { episodeId, item, openVideo, position, setCompanion } from "./player";
 
 /** The anime whose page is open; empty for the list. */
@@ -181,16 +181,51 @@ export const nextPart = computed(() => {
 export const aired = signal<Record<string, number>>({});
 
 /** Looks for new episodes of what the user follows. */
-export async function askNews() {
-  const ids = untracked(favorites).filter((f) => f.platform === "bangumi" && !(f.item_id in untracked(aired))).map((f) => f.item_id);
+export async function askNews(notify = false) {
+  const followed = untracked(favorites).filter((f) => f.platform === "bangumi");
+  const ids = followed.filter((f) => notify || !(f.item_id in untracked(aired))).map((f) => f.item_id);
   const next = async (): Promise<void> => {
     const id = ids.shift();
     if (!id) return;
+    const prev = untracked(aired)[id] ?? 0;
     const all = await api.episodes("bangumi", id).catch(() => null);
-    if (all) aired.update((a) => ({ ...a, [id]: airedOf(all) }));
+    if (all) {
+      const latest = airedOf(all);
+      aired.update((a) => ({ ...a, [id]: latest }));
+      if (notify && prev > 0 && latest > prev) {
+        const title = followed.find((f) => f.item_id === id)?.title ?? "追番";
+        say(`新番更新：《${title}》已更新到第 ${latest} 话`);
+      }
+    }
     return next();
   };
   await Promise.all([next(), next(), next()]);
+}
+
+let newsWatcher: ReturnType<typeof setInterval> | undefined;
+/** Periodically checks followed anime every 30 minutes for newly aired episodes. */
+export function startAnimeNewsWatcher() {
+  if (newsWatcher) return;
+  newsWatcher = setInterval(() => void askNews(true), 30 * 60_000);
+}
+
+/** Queues all aired unwatched episodes from the best direct playable source for offline viewing. */
+export async function cacheWholeSeason() {
+  const src = untracked(best);
+  const title = untracked(about)?.item.title ?? "";
+  if (!src || src.page) return say("当前没有可直接离线缓存的直链片源");
+  const all = untracked(parts).filter((e) => !dated(e).later);
+  const watched = untracked(seen)[untracked(animeId)]?.n ?? 0;
+  const targets = all.filter((e) => e.index >= Math.max(1, watched));
+  if (targets.length === 0) return say("没有需要缓存的新集数");
+  let queued = 0;
+  for (const ep of targets.slice(0, 24)) {
+    const part = partOf(src.parts, ep.index, firstOf());
+    if (!part) continue;
+    await download(src.platform, src.item.id, part.id, `${title} 第${ep.index}话`);
+    queued++;
+  }
+  say(queued > 0 ? `已将 ${queued} 话加入离线下载队列` : "当前片源暂未匹配到可缓存剧集");
 }
 
 // Its page — 5-minute in-memory cache so navigating back & forth is instant.

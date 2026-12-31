@@ -1,7 +1,7 @@
 import { Scroll, Text, View, effect, openUrl, signal, untracked, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { api, type MediaItem, type Place } from "../bridge/engine";
-import { about, aired, animeId, askNews, best, checkAgain, choose, chooseSite, closeAnime, dated, failed, fans, links, looking, nextPart, openAnime, parts, playPart, ranked, reloadAnime, seen, sources, usedSite, type Source } from "../stores/anime";
+import { about, aired, animeId, askNews, best, cacheWholeSeason, checkAgain, choose, chooseSite, closeAnime, dated, failed, fans, links, looking, nextPart, openAnime, parts, playPart, ranked, reloadAnime, seen, sources, usedSite, type Source } from "../stores/anime";
 import { go } from "../stores/app";
 import { lists } from "../stores/feeds";
 import { anyPicked, askFilters, chosenIn, groupsIn } from "../stores/filters";
@@ -179,7 +179,12 @@ function Parts() {
   const at = () => seen()[animeId()];
   return (
     <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 12 }}>
-      <Heading text={`剧集 ${parts().length}`} note={best() ? `点一话，在${best()!.name}播放` : usedSite() ? `点一话，打开${usedSite()!.name}的页面` : undefined} />
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        <View class="flex-1">
+          <Heading text={`剧集 ${parts().length}`} note={best() ? `点一话，在${best()!.name}播放` : usedSite() ? `点一话，打开${usedSite()!.name}的页面` : undefined} />
+        </View>
+        {best() && !best()!.page ? <TextButton icon="download" label="缓存整季" onPress={() => void cacheWholeSeason()} /> : null}
+      </View>
       <View class="flex-row flex-wrap" style={{ gap: 8 }}>
         {() =>
           parts().map((e) => {
