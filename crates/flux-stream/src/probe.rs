@@ -67,6 +67,23 @@ pub async fn clip_audio(url: &str, start_secs: f64, duration_secs: f64, to: &std
     if to.is_file() { Ok(()) } else { Err(FluxError::ParseError("没有裁切到音频片段".to_string())) }
 }
 
+/// Extracts a compact 16kHz mono speech track (`mp3`) from `url` for Whisper ASR subtitle generation.
+pub async fn extract_speech_audio(url: &str, to: &std::path::Path) -> FluxResult<()> {
+    let from = match url::Url::parse(url) {
+        Ok(u) if u.scheme() == "file" => u.to_file_path().map_err(|()| FluxError::InvalidArgument("文件地址不对".to_string()))?.to_string_lossy().into_owned(),
+        Ok(u) if matches!(u.scheme(), "http" | "https") => url.to_string(),
+        _ => return Err(FluxError::InvalidArgument("这个视频暂不支持提取语音".to_string())),
+    };
+    let file = to.to_string_lossy().into_owned();
+    run_tool(
+        "ffmpeg",
+        &["-v", "error", "-y", "-i", &from, "-vn", "-ar", "16000", "-ac", "1", "-b:a", "48k", &file],
+        Duration::from_secs(120),
+    )
+    .await?;
+    if to.is_file() { Ok(()) } else { Err(FluxError::ParseError("未能提取出语音轨道".to_string())) }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stream {
     pub index: usize,

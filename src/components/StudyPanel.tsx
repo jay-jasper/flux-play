@@ -1,16 +1,16 @@
 import { Image, List, Scroll, Text, View, effect, signal, untracked } from "nsh";
 import { Button, Input } from "nsh/base";
-import { message, type Cue } from "../bridge/engine";
-import { askLineQuestion, explainSubtitle, translateSubtitleBatch, type LineExplanation } from "../stores/ai";
+import { api, message, type Cue } from "../bridge/engine";
+import { askLineQuestion, explainSubtitle, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation } from "../stores/ai";
 import { say } from "../stores/app";
 import * as player from "../stores/player";
 import * as study from "../stores/study";
 import { FIELD, Spinner, Tabs, TextButton } from "../ui/kit";
 import { clock } from "../utils/format";
 
-type Tab = "lines" | "review";
+type Tab = "lines" | "dictation" | "review";
 
-/** Right-side AI language learning panel: interactive subtitle breakdown, listening drills, and built-in SM-2 flashcard review. */
+/** Right-side AI language learning panel: interactive subtitle breakdown, listening/dictation/shadowing drills, Whisper ASR, and SM-2 review. */
 export function StudyPanel() {
   const tab = signal<Tab>("lines");
   const selected = signal<Cue | null>(null);
@@ -19,8 +19,11 @@ export function StudyPanel() {
   const err = signal("");
   const followQ = signal("");
   const followA = signal("");
-  const translating = signal(false);
+  const translating = signal("");
+  const transcribing = signal(false);
   const flipped = signal(false);
+  const dictInput = signal("");
+  const dictChecked = signal<{ ok: boolean; score: number; expected: string } | null>(null);
 
   const currentIdx = () => {
     const at = (player.position() - player.subtitleShift()) * 1000;
@@ -90,22 +93,79 @@ export function StudyPanel() {
 
   async function buildBilingual() {
     const all = untracked(player.cues);
-    if (all.length === 0) return say("当前视频没有字幕轨，请先在底部加载字幕");
-    translating.set(true);
+    if (all.length === 0) return say("当前视频没有字幕轨，请先在底部加载字幕或使用 AI 听译");
+    const map: Record<string, string> = { ...untracked(study.bilingual) };
+    const todo = all.filter((c) => !map[c.text]);
+    if (todo.length === 0) return say("全集双语字幕已生成完毕");
+    let done = 0;
     try {
-      const slice = all.slice(0, 40);
-      const translated = await translateSubtitleBatch(slice.map((c) => c.text));
-      const map: Record<string, string> = { ...untracked(study.bilingual) };
-      slice.forEach((c, i) => {
-        if (translated[i]) map[c.text] = translated[i]!;
-      });
-      study.bilingual.set(map);
-      say(`已生成 ${translated.length} 句双语字幕`);
+      for (let i = 0; i < todo.length; i += 30) {
+        translating.set(`${done}/${todo.length}`);
+        const batch = todo.slice(i, i + 30);
+        const translated = await translateSubtitleBatch(batch.map((c) => c.text));
+        batch.forEach((c, idx) => {
+          if (translated[idx]) map[c.text] = translated[idx]!;
+        });
+        study.bilingual.set({ ...map });
+        done += batch.length;
+      }
+      say(`全集双语字幕已完成（共 ${all.length} 句）`);
     } catch (e) {
       say(message(e));
     } finally {
-      translating.set(false);
+      translating.set("");
     }
+  }
+
+  async function runWhisperAsr() {
+    const url = untracked(player.playable)?.url;
+    if (!url || untracked(player.playable)?.page) return say("当前视频不支持语音提取");
+    transcribing.set(true);
+    try {
+      say("正在用 FFmpeg 抽取语音轨并提交 Whisper 识别…");
+      const generated = await api.transcribeAudio(
+        url,
+        untracked(whisperUrl),
+        untracked(whisperKey),
+        untracked(whisperModel),
+        untracked(whisperLang),
+      );
+      player.cues.set(generated);
+      say(`AI 听译完成：生成 ${generated.length} 句时间轴字幕`);
+    } catch (e) {
+      say(message(e));
+    } finally {
+      transcribing.set(false);
+    }
+  }
+
+  function startShadowing() {
+    const all = untracked(player.cues);
+    const idx = currentIdx();
+    const cue = untracked(selected) ?? (idx >= 0 ? all[idx] : all[0]);
+    if (!cue) return say("请先加载字幕");
+    selected.set(cue);
+    study.loopCue.set(false);
+    study.autoPause.set(true);
+    player.setRate(0.8);
+    player.seek(cue.start_ms / 1000 + player.subtitleShift());
+    if (untracked(player.paused)) player.togglePlay();
+    say("影子跟读模式：0.8× 播完当前句自动暂停，请大声跟读");
+  }
+
+  function checkDictation() {
+    const all = untracked(player.cues);
+    const idx = currentIdx();
+    const cue = untracked(selected) ?? (idx >= 0 ? all[idx] : all[0]);
+    if (!cue) return;
+    const norm = (s: string) => s.toLowerCase().replace(/[\s.,!?;:'"「」『』、。！？，]/g, "");
+    const a = norm(untracked(dictInput));
+    const b = norm(cue.text);
+    if (!b) return;
+    let hits = 0;
+    for (const ch of a) if (b.includes(ch)) hits++;
+    const score = Math.min(100, Math.round((hits / Math.max(b.length, a.length, 1)) * 100));
+    dictChecked.set({ ok: a === b || score >= 85, score, expected: cue.text });
   }
 
   const due = () => study.dueCards();
@@ -115,18 +175,60 @@ export function StudyPanel() {
     <View class="flex-1" style={{ minHeight: 0, paddingHorizontal: 14, paddingBottom: 14, gap: 10 }}>
       <Tabs
         items={[
-          { value: "lines", title: "AI 字幕精讲" },
-          { value: "review", title: due().length > 0 ? `复习 (${due().length})` : `生词本 (${study.cards().length})` },
+          { value: "lines", title: "AI 精讲" },
+          { value: "dictation", title: "听写/跟读" },
+          { value: "review", title: due().length > 0 ? `复习 (${due().length})` : `生词 (${study.cards().length})` },
         ]}
         value={tab()}
         onChange={(v) => {
           tab.set(v as Tab);
           flipped.set(false);
+          dictChecked.set(null);
         }}
       />
 
       {() =>
-        tab() === "review" ? (
+        tab() === "dictation" ? (
+          <Scroll class="flex-1" contentStyle={{ gap: 12, paddingBottom: 16 }}>
+            <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 10 }}>
+              <Text class="text-[14px] font-semibold text-foreground">影子跟读 & 盲听听写</Text>
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+                开启盲听并反复听当前句，在下方默写原语台词立即批改，或点击「影子跟读」0.8× 句尾自停跟读。
+              </Text>
+              <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+                <TextButton label="上一句" onPress={() => (jumpCue(-1), dictInput.set(""), dictChecked.set(null))} />
+                <TextButton label="重听本句" onPress={() => { const c = selected() ?? player.cues()[currentIdx()]; if (c) { player.seek(c.start_ms / 1000 + player.subtitleShift()); if (untracked(player.paused)) player.togglePlay(); } }} />
+                <TextButton label="下一句" onPress={() => (jumpCue(1), dictInput.set(""), dictChecked.set(null))} />
+                <TextButton kind="primary" label="影子跟读 0.8×" onPress={startShadowing} />
+              </View>
+              <Input
+                class={FIELD}
+                accessibilityLabel="听写默写输入框"
+                placeholder="盲听后输入你听到的原语台词，回车校对…"
+                value={dictInput()}
+                onChange={(e) => dictInput.set(e.value)}
+                onSubmit={checkDictation}
+              />
+              <View class="flex-row" style={{ gap: 8 }}>
+                <TextButton kind="primary" label="提交校对" onPress={checkDictation} />
+                <TextButton label="清空" onPress={() => (dictInput.set(""), dictChecked.set(null))} />
+              </View>
+              {() =>
+                dictChecked() ? (
+                  <View class="border-t border-border" style={{ paddingTop: 10, gap: 6 }}>
+                    <Text class={`text-[14px] font-semibold ${dictChecked()!.ok ? "text-primary" : "text-destructive"}`}>
+                      {dictChecked()!.ok ? `匹配度 ${dictChecked()!.score}% · 很棒！` : `匹配度 ${dictChecked()!.score}% · 再听一遍`}
+                    </Text>
+                    <Text class="text-[13px] text-foreground">{`原句：${dictChecked()!.expected}`}</Text>
+                    {study.bilingual()[dictChecked()!.expected] ? (
+                      <Text class="text-[12px] text-muted-foreground">{`译文：${study.bilingual()[dictChecked()!.expected]}`}</Text>
+                    ) : null}
+                  </View>
+                ) : null
+              }
+            </View>
+          </Scroll>
+        ) : tab() === "review" ? (
           <Scroll class="flex-1" contentStyle={{ gap: 12, paddingBottom: 16 }}>
             <View class="flex-row items-center justify-between">
               <Text class="text-[12px] text-muted-foreground">{`待复习 ${due().length} · 总生词 ${study.cards().length}`}</Text>
@@ -179,7 +281,10 @@ export function StudyPanel() {
               <TextButton kind={study.autoPause() ? "primary" : undefined} label="句尾自停" onPress={() => study.autoPause.update((v) => !v)} />
               <TextButton kind={study.blindMode() ? "primary" : undefined} label="盲听" onPress={() => study.blindMode.update((v) => !v)} />
               {study.blindMode() ? <TextButton label={study.peeking() ? "隐藏" : "偷看"} onPress={() => study.peeking.update((v) => !v)} /> : null}
-              <TextButton label={translating() ? "翻译中…" : "AI 双语"} disabled={translating()} onPress={() => void buildBilingual()} />
+              <TextButton label={translating() ? `翻译 ${translating()}` : "全集双语"} disabled={translating() !== ""} onPress={() => void buildBilingual()} />
+              {player.cues().length > 0 ? (
+                <TextButton label="导出 SRT" onPress={() => void study.exportBilingualSrt(untracked(player.cues), untracked(player.item)?.title ?? "")} />
+              ) : null}
             </View>
 
             {() =>
@@ -211,6 +316,9 @@ export function StudyPanel() {
                               mediaUrl: untracked(player.playable)?.url ?? "",
                               startSec: (c?.start_ms ?? untracked(player.position) * 1000) / 1000,
                               endSec: (c?.end_ms ?? (untracked(player.position) + 3) * 1000) / 1000,
+                              platform: untracked(player.item)?.platform,
+                              itemId: untracked(player.item)?.id,
+                              episodeId: untracked(player.episodeId),
                             });
                           }}
                         />
@@ -242,9 +350,17 @@ export function StudyPanel() {
 
             {() =>
               player.cues().length === 0 ? (
-                <Text class="text-[12px] text-muted-foreground" style={{ paddingTop: 12, lineHeight: 18 }}>
-                  当前视频还没有字幕。点击底部「字幕」选择字幕轨或载入本地 .srt/.ass 文件，即可逐句 AI 精讲与一键制卡。
-                </Text>
+                <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 10 }}>
+                  <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+                    当前视频还没有字幕。你可以加载本地 .srt/.ass 字幕，或直接用 Whisper AI 听译生肉生成时间轴字幕：
+                  </Text>
+                  <TextButton
+                    kind="primary"
+                    label={transcribing() ? "正在提取语音并识别…" : "AI 听译生肉字幕（Whisper）"}
+                    disabled={transcribing()}
+                    onPress={() => void runWhisperAsr()}
+                  />
+                </View>
               ) : (
                 <List class="flex-1" each={player.cues()} keyExtractor={(c) => `${c.start_ms}:${c.text.slice(0, 12)}`} estimatedItemSize={54} contentStyle={{ gap: 4 }}>
                   {(c, idx) => {

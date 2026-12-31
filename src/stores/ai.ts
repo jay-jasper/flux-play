@@ -19,10 +19,56 @@ export const aiBaseUrl = signal("");
 export const aiApiKey = signal("");
 export const aiModel = signal("");
 
+export const WHISPER_PRESETS: AiPreset[] = [
+  { id: "groq", name: "Groq Whisper (极速)", baseUrl: "https://api.groq.com/openai/v1/audio/transcriptions", model: "whisper-large-v3-turbo" },
+  { id: "openai-w", name: "OpenAI Whisper", baseUrl: "https://api.openai.com/v1/audio/transcriptions", model: "whisper-1" },
+  { id: "local-w", name: "本地 whisper.cpp", baseUrl: "http://127.0.0.1:8080/inference", model: "ggml-medium" },
+];
+export const whisperUrl = signal("");
+export const whisperKey = signal("");
+export const whisperModel = signal("");
+export const whisperLang = signal("");
+
+const EXPLAIN_CACHE_KEY = "ai_explain_cache_v1";
+let explainCache: Record<string, LineExplanation> | null = null;
+function readExplainCache(): Record<string, LineExplanation> {
+  if (explainCache) return explainCache;
+  try {
+    explainCache = JSON.parse(saved(EXPLAIN_CACHE_KEY) || "{}") as Record<string, LineExplanation>;
+  } catch {
+    explainCache = {};
+  }
+  return explainCache;
+}
+
 export function restoreAi() {
   aiBaseUrl.set(saved("ai_base_url") || AI_PRESETS[0]!.baseUrl);
   aiApiKey.set(saved("ai_api_key") || "");
   aiModel.set(saved("ai_model") || AI_PRESETS[0]!.model);
+  whisperUrl.set(saved("whisper_url") || WHISPER_PRESETS[0]!.baseUrl);
+  whisperKey.set(saved("whisper_key") || "");
+  whisperModel.set(saved("whisper_model") || WHISPER_PRESETS[0]!.model);
+  whisperLang.set(saved("whisper_lang") || "");
+}
+
+export function saveWhisperConfig(url: string, key: string, model: string, lang: string) {
+  whisperUrl.set(url.trim());
+  whisperKey.set(key.trim());
+  whisperModel.set(model.trim());
+  whisperLang.set(lang.trim());
+  save("whisper_url", url.trim());
+  save("whisper_key", key.trim());
+  save("whisper_model", model.trim());
+  save("whisper_lang", lang.trim());
+  say("Whisper 语音识别配置已保存");
+}
+
+export function applyWhisperPreset(preset: AiPreset) {
+  whisperUrl.set(preset.baseUrl);
+  whisperModel.set(preset.model);
+  save("whisper_url", preset.baseUrl);
+  save("whisper_model", preset.model);
+  say(`已套用 ${preset.name} 预设`);
 }
 
 export function saveAiConfig(baseUrl: string, apiKey: string, model: string) {
@@ -86,15 +132,19 @@ async function chat(messages: { role: "system" | "user" | "assistant"; content: 
   return data.choices?.[0]?.message?.content?.trim() ?? "";
 }
 
-/** Context-aware breakdown of a single subtitle line (furigana/IPA, translation, key vocabulary, grammar). */
+/** Context-aware breakdown of a single subtitle line (with 500-entry local cache for instant zero-token reopen). */
 export async function explainSubtitle(input: { title: string; prev: string; line: string; next: string }): Promise<LineExplanation> {
+  const cacheKey = input.line.trim();
+  const cached = readExplainCache()[cacheKey];
+  if (cached) return cached;
+
   const system = `你是精通日语、英语、韩语的动漫与影视语言教练。请严格输出纯 JSON，不要输出多余 Markdown 围栏，格式为：
 {"reading":"整句假名注音或重点音标","translation":"贴合当前剧情的自然中文意译","words":[{"word":"原词","reading":"读音/假名","pos":"词性","meaning":"本句含义","level":"N5~N1或A1~C2"}],"grammar":"1~2条核心语法/口语表达拆解","note":"结合剧情语境/角色口癖的补充说明（可为空）"}`;
   const user = `作品：${input.title || "未知"}\n上一句：${input.prev || "无"}\n当前台词：${input.line}\n下一句：${input.next || "无"}`;
   const raw = await chat([{ role: "system", content: system }, { role: "user", content: user }], true);
   const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
   const parsed = JSON.parse(cleaned) as Partial<LineExplanation>;
-  return {
+  const result: LineExplanation = {
     sentence: input.line,
     reading: parsed.reading ?? "",
     translation: parsed.translation ?? "",
@@ -102,6 +152,14 @@ export async function explainSubtitle(input: { title: string; prev: string; line
     grammar: parsed.grammar ?? "",
     note: parsed.note ?? "",
   };
+  const cache = readExplainCache();
+  cache[cacheKey] = result;
+  const entries = Object.entries(cache);
+  if (entries.length > 500) {
+    explainCache = Object.fromEntries(entries.slice(-450));
+  }
+  save(EXPLAIN_CACHE_KEY, JSON.stringify(explainCache));
+  return result;
 }
 
 /** Interactive follow-up question about the currently paused subtitle line. */

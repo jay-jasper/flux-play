@@ -284,6 +284,27 @@ function General() {
             <Input class={FIELD} accessibilityLabel="Anki 牌组名" placeholder="牌组名（默认 FluxPlay）" value={study.ankiDeck()} onChange={(e) => study.ankiDeck.set(e.value)} />
             <TextButton label="保存 Anki" onPress={() => study.saveAnkiConfig(study.ankiUrl(), study.ankiDeck())} />
           </View>
+          <View class="border-t border-border" style={{ paddingTop: 10, gap: 8 }}>
+            <Text class="text-[12px] text-muted-foreground">生肉无字幕语音识别（Whisper ASR，支持 Groq / OpenAI / 本地 whisper.cpp）</Text>
+            <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+              {ai.WHISPER_PRESETS.map((p) => (
+                <TextButton
+                  kind={ai.whisperUrl() === p.baseUrl ? "primary" : undefined}
+                  label={p.name}
+                  onPress={() => ai.applyWhisperPreset(p)}
+                />
+              ))}
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Input class={FIELD} accessibilityLabel="Whisper 接口地址" placeholder="Whisper Endpoint URL" value={ai.whisperUrl()} onChange={(e) => ai.whisperUrl.set(e.value)} />
+              <Input class={FIELD} accessibilityLabel="Whisper 模型" placeholder="模型名（如 whisper-large-v3-turbo）" value={ai.whisperModel()} onChange={(e) => ai.whisperModel.set(e.value)} />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Input class={FIELD} accessibilityLabel="Whisper Key" placeholder="Whisper API Key（本地留空）" value={ai.whisperKey()} onChange={(e) => ai.whisperKey.set(e.value)} />
+              <Input class={FIELD} accessibilityLabel="识别语言" placeholder="语言代码（ja/en/ko，留空自动）" value={ai.whisperLang()} onChange={(e) => ai.whisperLang.set(e.value)} />
+              <TextButton label="保存 Whisper" onPress={() => ai.saveWhisperConfig(ai.whisperUrl(), ai.whisperKey(), ai.whisperModel(), ai.whisperLang())} />
+            </View>
+          </View>
         </View>
       </Group>
       <Group title="启动与阅读">

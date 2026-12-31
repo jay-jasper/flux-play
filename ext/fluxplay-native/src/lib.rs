@@ -983,6 +983,93 @@ impl FluxEngine {
         .await
     }
 
+    /// Reads a local media file as base64 (for AnkiConnect `storeMediaFile` uploads).
+    pub fn read_file_base64(&self, path: String) -> String {
+        answer(
+            std::fs::read(&path)
+                .map(|b| base64::engine::general_purpose::STANDARD.encode(b))
+                .map_err(|e| FluxError::Internal(e.to_string())),
+        )
+    }
+
+    /// Extracts speech audio via FFmpeg and transcribes it using an OpenAI/Groq/whisper.cpp compatible ASR endpoint.
+    pub async fn transcribe_audio(
+        this: Instance<Self>,
+        url: String,
+        endpoint: String,
+        api_key: String,
+        model: String,
+        lang: String,
+    ) -> String {
+        Self::run(this, |_core| async move {
+            let endpoint = endpoint.trim().to_string();
+            if !endpoint.starts_with("http") {
+                return Err(FluxError::InvalidArgument("请先配置 Whisper 语音识别接口地址".to_string()));
+            }
+            let tmp = std::env::temp_dir().join(format!("flux_asr_{}.mp3", now_secs()));
+            flux_stream::probe::extract_speech_audio(&url, &tmp).await?;
+            let bytes = std::fs::read(&tmp).map_err(|e| FluxError::Internal(e.to_string()))?;
+            let _ = std::fs::remove_file(&tmp);
+
+            let boundary = format!("----FluxBoundary{}", now_secs());
+            let mut body: Vec<u8> = Vec::with_capacity(bytes.len() + 1024);
+            let push_field = |buf: &mut Vec<u8>, name: &str, val: &str| {
+                buf.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").as_bytes());
+            };
+            if !model.trim().is_empty() {
+                push_field(&mut body, "model", model.trim());
+            }
+            push_field(&mut body, "response_format", "verbose_json");
+            if !lang.trim().is_empty() {
+                push_field(&mut body, "language", lang.trim());
+            }
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n").as_bytes());
+            body.extend_from_slice(&bytes);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+            let parsed_url = url::Url::parse(&endpoint).map_err(|_| FluxError::InvalidArgument("Whisper 地址无效".to_string()))?;
+            let host = parsed_url.host_str().unwrap_or_default();
+            let port = parsed_url.port_or_known_default().unwrap_or(443);
+            let mut cmd = tokio::process::Command::new("curl");
+            cmd.args(["-sS", "--max-time", "120", "-X", "POST", &endpoint, "-H", &format!("Content-Type: multipart/form-data; boundary={boundary}")]);
+            if !api_key.trim().is_empty() {
+                cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+            }
+            let tmp_body = std::env::temp_dir().join(format!("flux_asr_req_{}_{host}_{port}.bin", now_secs()));
+            std::fs::write(&tmp_body, &body).map_err(|e| FluxError::Internal(e.to_string()))?;
+            cmd.args(["--data-binary", &format!("@{}", tmp_body.display())]);
+            let out = cmd.output().await.map_err(|e| FluxError::Network(e.to_string()))?;
+            let _ = std::fs::remove_file(&tmp_body);
+            if !out.status.success() {
+                return Err(FluxError::Network(format!("Whisper 请求失败：{}", String::from_utf8_lossy(&out.stderr))));
+            }
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .map_err(|_| FluxError::ParseError("Whisper 返回的不是有效 JSON".to_string()))?;
+            if let Some(err) = json.pointer("/error/message").and_then(|v| v.as_str()) {
+                return Err(FluxError::Network(format!("Whisper 报错：{err}")));
+            }
+            let segs = json.get("segments").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let cues: Vec<serde_json::Value> = segs
+                .into_iter()
+                .filter_map(|s| {
+                    let start = (s.get("start")?.as_f64()? * 1000.0).round() as u64;
+                    let end = (s.get("end")?.as_f64()? * 1000.0).round() as u64;
+                    let text = s.get("text")?.as_str()?.trim().to_string();
+                    if text.is_empty() { return None; }
+                    Some(serde_json::json!({ "start_ms": start, "end_ms": end.max(start + 500), "text": text }))
+                })
+                .collect();
+            if cues.is_empty() {
+                if let Some(text) = json.get("text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    return Ok(vec![serde_json::json!({ "start_ms": 0, "end_ms": 15000, "text": text.trim() })]);
+                }
+                return Err(FluxError::NotFound("没有识别出语音内容".to_string()));
+            }
+            Ok(cues)
+        })
+        .await
+    }
+
     /// Saves a picture that a page drew, `data` a base64 `data:` URL, beside those of `save_frame`: its file.
     pub fn save_picture(&self, data: String, name: String) -> String {
         answer(self.core.keep_picture(&data, &name))

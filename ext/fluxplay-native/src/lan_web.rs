@@ -219,6 +219,24 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
         };
         return proxy_stream(&mut socket, core.streams.addr(), method, &upstream_target, &headers).await;
     }
+    if let Some(file_name) = path.strip_prefix("/api/study/media/") {
+        if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
+            return write_response(&mut socket, "400 Bad Request", "text/plain", b"Bad path", None).await;
+        }
+        let decoded = url::form_urlencoded::parse(format!("f={file_name}").as_bytes())
+            .next()
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_else(|| file_name.to_string());
+        let base = core.downloads.download_dir();
+        let candidates = [base.join("学习卡片").join(&decoded), base.join("截图").join(&decoded)];
+        for p in candidates {
+            if let Ok(bytes) = tokio::fs::read(&p).await {
+                let mime = if decoded.ends_with(".mp3") { "audio/mpeg" } else { "image/png" };
+                return write_response(&mut socket, "200 OK", mime, &bytes, None).await;
+            }
+        }
+        return write_response(&mut socket, "404 Not Found", "text/plain", b"Media not found", None).await;
+    }
 
     let json_body = match path {
         "/api/ping" => answer(Ok(json!({ "name": "FluxPlay", "has_pin": !pin.is_empty() }))),
@@ -310,6 +328,44 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             answer(crate::dlna::cast(&ctrl, &full_media, &title).await)
         }
         "/api/rules" => answer(Ok(core.providers.mytv().rules().list())),
+        "/api/study/cards" => {
+            let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
+            let list: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!([]));
+            answer(Ok(list))
+        }
+        "/api/study/review" if method == "POST" => {
+            let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+            let id = parsed.get("id").and_then(Value::as_str).unwrap_or_default();
+            let q = parsed.get("quality").and_then(Value::as_u64).unwrap_or(4);
+            let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
+            let mut list: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            for card in &mut list {
+                if card.get("id").and_then(Value::as_str) == Some(id) {
+                    if q < 3 {
+                        card["reps"] = json!(0);
+                        card["intervalDays"] = json!(0);
+                        card["dueAt"] = json!(now_ms + 10 * 60_000);
+                    } else {
+                        let reps = card.get("reps").and_then(Value::as_u64).unwrap_or(0) + 1;
+                        let ease = card.get("ease").and_then(Value::as_f64).unwrap_or(2.5);
+                        let prev_int = card.get("intervalDays").and_then(Value::as_f64).unwrap_or(1.0);
+                        let interval = if reps == 1 { if q == 5 { 4 } else { 1 } } else if reps == 2 { 6 } else { (prev_int * ease).round() as u64 };
+                        let dq = 5.0 - q as f64;
+                        let next_ease = (ease + (0.1 - dq * (0.08 + dq * 0.02))).max(1.3);
+                        card["reps"] = json!(reps);
+                        card["intervalDays"] = json!(interval);
+                        card["ease"] = json!(next_ease);
+                        card["dueAt"] = json!(now_ms + interval * 86_400_000);
+                    }
+                    break;
+                }
+            }
+            let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
+            answer(Ok(true))
+        }
         "/api/favorites" => answer(Ok(core.auth.list_favorites(None))),
         "/api/history" => answer(Ok(core.auth.list_history(None, 50))),
         _ => {

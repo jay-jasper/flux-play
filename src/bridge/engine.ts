@@ -416,6 +416,9 @@ export const api = {
   saveFrame: (url: string, seconds: number, name: string) => wait<string>(native().saveFrame(url, seconds, name)),
   clipAudio: (url: string, startSecs: number, durationSecs: number, name: string) =>
     wait<string>(native().clipAudio(url, startSecs, durationSecs, name)),
+  readFileBase64: (path: string) => open<string>(native().readFileBase64(path)),
+  transcribeAudio: (url: string, endpoint: string, apiKey: string, model: string, lang: string) =>
+    wait<Cue[]>(native().transcribeAudio(url, endpoint, apiKey, model, lang)),
   /** Saves what a page drew, a `data:` URL, as `saveFrame` does. */
   savePicture: (data: string, name: string) => open<string>(native().savePicture(data, name)),
   paths: () => open<{ data_path: string; download_dir: string }>(native().paths()),

@@ -23,6 +23,7 @@ import { NovelScreen } from "./src/screens/NovelScreen";
 import { Reader } from "./src/screens/Reader";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { SourcesScreen, openRules } from "./src/screens/SourcesScreen";
+import { StudyScreen } from "./src/screens/StudyScreen";
 import { VideoScreen } from "./src/screens/VideoScreen";
 import { MIN_SIZE, onGo, restoreApp, screen, shortcutsOpen, type Screen } from "./src/stores/app";
 import { asking, onAccount, restoreAccounts } from "./src/stores/accounts";
@@ -81,6 +82,8 @@ function contentOf(at: Screen) {
       return <LiveScreen />;
     case "sources":
       return <SourcesScreen />;
+    case "study":
+      return <StudyScreen />;
     case "novel":
       return <NovelScreen />;
     case "audio":

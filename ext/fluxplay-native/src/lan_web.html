@@ -46,6 +46,7 @@
   <header>
     <div class="brand" onclick="showHome()">FluxPlay Web</div>
     <button onclick="openHandoff()" title="继续播放桌面端正在看的视频">接力续播</button>
+    <button onclick="openReview()" title="用手机刷桌面端看番攒的多媒体生词闪卡">生词复习</button>
     <form class="search" onsubmit="event.preventDefault(); doSearch();">
       <input id="q" placeholder="搜索番剧、第三方规则源、B站或本地视频..." />
       <select id="plat">
@@ -93,7 +94,58 @@
       const j = await r.json();
       if (j.ok) {
         document.getElementById("pinModal").style.display = "none";
-        async function openHandoff() {
+        async function openReview() {
+      stopPlayer();
+      const app = document.getElementById("app");
+      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回</button><h3>手机多媒体闪卡复习</h3></div><div id="revBox" class="panel"><p class="muted">加载生词本...</p></div>`;
+      try {
+        const cards = await api("/api/study/cards");
+        const now = Date.now();
+        const due = (cards || []).filter(c => !c.dueAt || c.dueAt <= now);
+        renderReviewCard(due, 0, cards.length);
+      } catch (e) {
+        document.getElementById("revBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      }
+    }
+
+    function renderReviewCard(due, idx, total) {
+      const box = document.getElementById("revBox");
+      const c = due[idx];
+      if (!c) {
+        box.innerHTML = `<h4>今日复习完成 🎉</h4><p class="muted" style="margin-top:8px;">总生词 ${total} 张。在桌面端看番点「AI 学」可继续一键挖卡。</p>`;
+        return;
+      }
+      const imgFile = c.screenshotPath ? c.screenshotPath.split(/[\\/]/).pop() : "";
+      const audFile = c.audioPath ? c.audioPath.split(/[\\/]/).pop() : "";
+      box.innerHTML = `
+        <div class="muted" style="margin-bottom:8px;">待复习 ${due.length - idx} / 总计 ${total} · ${esc(c.animeTitle || "")}</div>
+        ${imgFile ? `<img src="/api/study/media/${encodeURIComponent(imgFile)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:12px;margin-bottom:10px;" />` : ""}
+        ${audFile ? `<audio controls autoplay src="/api/study/media/${encodeURIComponent(audFile)}" style="width:100%;margin-bottom:10px;"></audio>` : ""}
+        <h2 style="margin-bottom:6px;">${esc(c.word)}</h2>
+        <p style="font-size:15px;line-height:1.5;margin-bottom:12px;">${esc(c.sentence)}</p>
+        <div id="revAns" style="display:none;border-top:1px solid var(--border);padding-top:12px;margin-top:8px;">
+          ${c.reading ? `<p style="color:var(--accent);font-weight:600;margin-bottom:4px;">${esc(c.reading)}</p>` : ""}
+          <p style="font-size:16px;font-weight:600;margin-bottom:6px;">${esc(c.meaning)}</p>
+          <p class="muted" style="margin-bottom:6px;">${esc(c.translation || "")}</p>
+          ${c.grammar ? `<p class="muted" style="margin-bottom:12px;">语法：${esc(c.grammar)}</p>` : ""}
+          <div class="row">
+            <button onclick="gradeCard('${c.id}', 0)">重来</button>
+            <button onclick="gradeCard('${c.id}', 3)">困难</button>
+            <button class="primary" onclick="gradeCard('${c.id}', 4)">良好</button>
+            <button onclick="gradeCard('${c.id}', 5)">简单</button>
+          </div>
+        </div>
+        <button id="flipBtn" class="primary" onclick="document.getElementById('revAns').style.display='block';this.style.display='none';">显示答案</button>`;
+      window.__revState = { due, idx, total };
+    }
+
+    async function gradeCard(id, quality) {
+      await fetch("/api/study/review", { method:"POST", body:JSON.stringify({ id, quality }) });
+      const s = window.__revState;
+      renderReviewCard(s.due, s.idx + 1, s.total);
+    }
+
+    async function openHandoff() {
       try {
         const h = await api("/api/handoff");
         if (!h || !h.item_id) return alert("桌面端当前没有正在播放的视频");
@@ -280,6 +332,57 @@
 
     function esc(s) {
       return String(s || "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function openReview() {
+      stopPlayer();
+      const app = document.getElementById("app");
+      app.innerHTML = `<div class="row" style="margin-bottom:12px;"><button onclick="showHome()">← 返回</button><h3>手机多媒体闪卡复习</h3></div><div id="revBox" class="panel"><p class="muted">加载生词本...</p></div>`;
+      try {
+        const cards = await api("/api/study/cards");
+        const now = Date.now();
+        const due = (cards || []).filter(c => !c.dueAt || c.dueAt <= now);
+        renderReviewCard(due, 0, cards.length);
+      } catch (e) {
+        document.getElementById("revBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+      }
+    }
+
+    function renderReviewCard(due, idx, total) {
+      const box = document.getElementById("revBox");
+      const c = due[idx];
+      if (!c) {
+        box.innerHTML = `<h4>今日复习完成 🎉</h4><p class="muted" style="margin-top:8px;">总生词 ${total} 张。在桌面端看番点「AI 学」可继续一键挖卡。</p>`;
+        return;
+      }
+      const imgFile = c.screenshotPath ? c.screenshotPath.split(/[\\/]/).pop() : "";
+      const audFile = c.audioPath ? c.audioPath.split(/[\\/]/).pop() : "";
+      box.innerHTML = `
+        <div class="muted" style="margin-bottom:8px;">待复习 ${due.length - idx} / 总计 ${total} · ${esc(c.animeTitle || "")}</div>
+        ${imgFile ? `<img src="/api/study/media/${encodeURIComponent(imgFile)}" style="width:100%;max-height:240px;object-fit:cover;border-radius:12px;margin-bottom:10px;" />` : ""}
+        ${audFile ? `<audio controls autoplay src="/api/study/media/${encodeURIComponent(audFile)}" style="width:100%;margin-bottom:10px;"></audio>` : ""}
+        <h2 style="margin-bottom:6px;">${esc(c.word)}</h2>
+        <p style="font-size:15px;line-height:1.5;margin-bottom:12px;">${esc(c.sentence)}</p>
+        <div id="revAns" style="display:none;border-top:1px solid var(--border);padding-top:12px;margin-top:8px;">
+          ${c.reading ? `<p style="color:var(--accent);font-weight:600;margin-bottom:4px;">${esc(c.reading)}</p>` : ""}
+          <p style="font-size:16px;font-weight:600;margin-bottom:6px;">${esc(c.meaning)}</p>
+          <p class="muted" style="margin-bottom:6px;">${esc(c.translation || "")}</p>
+          ${c.grammar ? `<p class="muted" style="margin-bottom:12px;">语法：${esc(c.grammar)}</p>` : ""}
+          <div class="row">
+            <button onclick="gradeCard('${c.id}', 0)">重来</button>
+            <button onclick="gradeCard('${c.id}', 3)">困难</button>
+            <button class="primary" onclick="gradeCard('${c.id}', 4)">良好</button>
+            <button onclick="gradeCard('${c.id}', 5)">简单</button>
+          </div>
+        </div>
+        <button id="flipBtn" class="primary" onclick="document.getElementById('revAns').style.display='block';this.style.display='none';">显示答案</button>`;
+      window.__revState = { due, idx, total };
+    }
+
+    async function gradeCard(id, quality) {
+      await fetch("/api/study/review", { method:"POST", body:JSON.stringify({ id, quality }) });
+      const s = window.__revState;
+      renderReviewCard(s.due, s.idx + 1, s.total);
     }
 
     async function openHandoff() {
