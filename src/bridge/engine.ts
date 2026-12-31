@@ -236,7 +236,7 @@ export interface DlnaDevice {
   control_url: string;
 }
 export interface VisionEvent {
-  kind: "gesture" | "peek";
+  kind: "gesture" | "peek" | "window" | "audio_route" | "status_bar";
   name: string;
   count: number;
 }
@@ -430,6 +430,10 @@ export const api = {
   setScreenCaptureHidden: (hidden: boolean) => open<boolean>(native().setScreenCaptureHidden(hidden)),
   setWindowAlpha: (alpha: number) => open<boolean>(native().setWindowAlpha(alpha)),
   setWindowTitle: (title: string) => open<boolean>(native().setWindowTitle(title)),
+  setClickThrough: (enabled: boolean) => open<boolean>(native().setClickThrough(enabled)),
+  setDockHidden: (hidden: boolean) => open<boolean>(native().setDockHidden(hidden)),
+  installSystemGuards: () => open<boolean>(native().installSystemGuards()),
+  meetingAppRunning: () => open<boolean>(native().meetingAppRunning()),
   visionStart: (gestures: boolean, faceGuard: boolean) => open<boolean>(native().visionStart(gestures, faceGuard)),
   visionStop: () => open<boolean>(native().visionStop()),
   visionPoll: () => open<VisionPoll>(native().visionPoll()),

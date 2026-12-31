@@ -4,12 +4,36 @@
 
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreAudio/CoreAudio.h>
 #import <CoreMedia/CoreMedia.h>
 #import <Vision/Vision.h>
 
 typedef void (*FluxVisionCallback)(const char *kind, const char *name, int count);
 
-// ---------------- Window Privacy ----------------
+static FluxVisionCallback g_system_cb = NULL;
+static NSStatusItem *g_status_item = nil;
+static id g_blur_observer = nil;
+static BOOL g_audio_listener_installed = NO;
+
+@interface FluxStatusTarget : NSObject
+- (void)onStatusClick:(id)sender;
+@end
+
+@implementation FluxStatusTarget
+- (void)onStatusClick:(id)sender {
+    [NSApp activateIgnoringOtherApps:YES];
+    for (NSWindow *win in [NSApp windows]) {
+        [win makeKeyAndOrderFront:nil];
+    }
+    if (g_system_cb) {
+        g_system_cb("status_bar", "click", 1);
+    }
+}
+@end
+
+static FluxStatusTarget *g_status_target = nil;
+
+// ---------------- Window, Dock & Menu Bar Privacy ----------------
 
 void flux_macos_set_screen_capture_hidden(bool hidden) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -21,7 +45,7 @@ void flux_macos_set_screen_capture_hidden(bool hidden) {
 }
 
 void flux_macos_set_window_alpha(double alpha) {
-    double clamped = alpha < 0.25 ? 0.25 : (alpha > 1.0 ? 1.0 : alpha);
+    double clamped = alpha < 0.20 ? 0.20 : (alpha > 1.0 ? 1.0 : alpha);
     dispatch_async(dispatch_get_main_queue(), ^{
         for (NSWindow *win in [NSApp windows]) {
             [win setAlphaValue:(CGFloat)clamped];
@@ -38,6 +62,85 @@ void flux_macos_set_window_title(const char *title_utf8) {
             [win setTitle:title];
         }
     });
+}
+
+void flux_macos_set_click_through(bool enabled) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSWindow *win in [NSApp windows]) {
+            [win setIgnoresMouseEvents:enabled];
+        }
+    });
+}
+
+void flux_macos_set_dock_hidden(bool hidden) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (hidden) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            if (!g_status_item) {
+                g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+                g_status_target = [[FluxStatusTarget alloc] init];
+                g_status_item.button.title = @"·";
+                g_status_item.button.toolTip = @"Workspace";
+                g_status_item.button.target = g_status_target;
+                g_status_item.button.action = @selector(onStatusClick:);
+            }
+        } else {
+            if (g_status_item) {
+                [[NSStatusBar systemStatusBar] removeStatusItem:g_status_item];
+                g_status_item = nil;
+                g_status_target = nil;
+            }
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    });
+}
+
+void flux_macos_install_system_guards(FluxVisionCallback callback) {
+    g_system_cb = callback;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_blur_observer) {
+            g_blur_observer = [[NSNotificationCenter defaultCenter]
+                addObserverForName:NSApplicationDidResignActiveNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *note) {
+                            if (g_system_cb) g_system_cb("window", "blur", 1);
+                        }];
+        }
+    });
+    if (!g_audio_listener_installed) {
+        g_audio_listener_installed = YES;
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        AudioObjectAddPropertyListenerBlock(
+            kAudioObjectSystemObject,
+            &addr,
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+            ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+                if (g_system_cb) g_system_cb("audio_route", "changed", 1);
+            }
+        );
+    }
+}
+
+bool flux_macos_meeting_app_running(void) {
+    NSArray<NSRunningApplication *> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
+    NSArray<NSString *> *targets = @[
+        @"us.zoom.xos", @"com.tencent.meeting", @"com.electron.lark", @"com.bytedance.feishu",
+        @"com.microsoft.teams", @"com.microsoft.teams2", @"com.obsproject.obs-studio", @"com.cisco.webexmeetingsapp"
+    ];
+    for (NSRunningApplication *app in apps) {
+        NSString *bid = app.bundleIdentifier.lowercaseString;
+        if (!bid) continue;
+        for (NSString *t in targets) {
+            if ([bid containsString:t]) return true;
+        }
+    }
+    return false;
 }
 
 // ---------------- Camera Vision Engine ----------------

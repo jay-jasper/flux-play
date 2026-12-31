@@ -189,14 +189,41 @@ function General() {
         <PrefRow title="收到边缘" hint="平时只留一条短线，鼠标移到那一侧边缘时滑出；关掉后一直显示图标" of={prefs.railHides} />
       </Group>
       <Group title="办公隐私与摄像头手势">
-        <Row first title="办公隐私模式（Cmd+Shift+O）" hint="一键隐藏于会议共享屏幕、伪装窗口标题为 Workspace 并降低透明度">
+        <Row first title="办公隐私模式（Cmd+Shift+O）" hint="一键隐藏于会议共享屏幕、无痕不写历史、伪装标题并将音量限制在 25% 以内">
           <Toggle label="办公隐私模式" on={office.officeMode()} onChange={() => office.toggleOfficeMode()} />
         </Row>
-        <Row title="一键伪装工作界面（Cmd+Shift+W）" hint="瞬间静音暂停并切换为逼真的工作笔记界面，再按一次秒恢复">
-          <TextButton label="立即伪装" onPress={office.toggleDisguise} />
+        <Row title="一键伪装工作界面（Cmd+Shift+W）" hint="瞬间静音暂停并切换为逼真的工作界面，支持 4 套岗位伪装皮肤">
+          <View class="flex-row" style={{ gap: 6 }}>
+            {([["notes", "笔记"], ["terminal", "终端"], ["spreadsheet", "报表"], ["json", "JSON"]] as const).map(([id, label]) => (
+              <TextButton
+                kind={office.disguiseSkin() === id ? "primary" : undefined}
+                label={label}
+                onPress={() => office.setDisguiseSkin(id)}
+              />
+            ))}
+            <TextButton label="立即伪装" onPress={office.toggleDisguise} />
+          </View>
+        </Row>
+        <Row title="隐藏 Dock 栏 / 任务栏图标" hint="从 macOS Dock（Cmd+Tab）或 Windows 任务栏（Alt+Tab）完全隐身，仅在顶部菜单栏留极简圆点唤回">
+          <Toggle label="隐藏 Dock 栏与任务栏" on={office.dockHidden()} onChange={office.setDockHidden} />
+        </Row>
+        <Row title="窗口鼠标穿透（Cmd+Shift+T）" hint="半透明浮窗下可直接操作底层 IDE/文档，按 Cmd+Shift+T 或点菜单栏圆点恢复点击">
+          <Toggle label="窗口鼠标穿透" on={office.clickThrough()} onChange={office.setClickThrough} />
         </Row>
         <Row title="防共享屏幕隐形" hint="腾讯会议 / 飞书 / Zoom 共享整个屏幕或系统录屏时窗口完全不可见（macOS / Windows）">
           <Toggle label="防共享屏幕隐形" on={office.screenShareHidden()} onChange={office.setScreenShareHidden} />
+        </Row>
+        <Row title="会议软件自动隐形" hint="检测到 Zoom / 腾讯会议 / 飞书 / Teams / OBS 运行时自动开启防共享屏幕隐形">
+          <Toggle label="会议软件自动隐形" on={office.meetingAutoHide()} onChange={office.setMeetingAutoHide} />
+        </Row>
+        <Row title="耳机断开自动静音暂停" hint="蓝牙耳机断连或拔出有线耳机切回外放的瞬间立刻静音暂停，防止办公室社死">
+          <Toggle label="耳机断开防外放" on={office.audioDisconnectGuard()} onChange={office.setAudioDisconnectGuard} />
+        </Row>
+        <Row title="窗口失焦自动伪装" hint="切换到其他工作软件瞬间自动暂停并切入伪装工作界面">
+          <Toggle label="窗口失焦自动伪装" on={office.blurAutoStealth()} onChange={office.setBlurAutoStealth} />
+        </Row>
+        <Row title="无痕办公（不留痕迹）" hint="开启期间不写入观看历史与搜索记录">
+          <Toggle label="无痕办公" on={office.incognito()} onChange={office.setIncognito} />
         </Row>
         <Row title="鼠标移出自动半透明" hint="鼠标离开窗口自动降至 25% 透明度，移回窗口瞬间清晰">
           <Toggle label="鼠标移出自动半透明" on={office.hoverPeek()} onChange={office.setHoverPeek} />

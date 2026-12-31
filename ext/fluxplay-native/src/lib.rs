@@ -1074,6 +1074,29 @@ impl FluxEngine {
         answer(Ok(true))
     }
 
+    /// Enables or disables mouse click-through on the window (macOS / Windows).
+    pub fn set_click_through(&self, enabled: bool) -> String {
+        privacy::set_click_through(enabled);
+        answer(Ok(true))
+    }
+
+    /// Hides the app from Dock / Taskbar and Cmd+Tab / Alt+Tab, placing a subtle menu bar dot on macOS.
+    pub fn set_dock_hidden(&self, hidden: bool) -> String {
+        privacy::set_dock_hidden(hidden);
+        answer(Ok(true))
+    }
+
+    /// Installs OS-level window blur & audio output device disconnect listeners.
+    pub fn install_system_guards(&self) -> String {
+        privacy::install_system_guards();
+        answer(Ok(true))
+    }
+
+    /// Returns whether a known meeting/screen-sharing app (Zoom, Tencent Meeting, Lark, Teams, OBS) is running.
+    pub fn meeting_app_running(&self) -> String {
+        answer(Ok(privacy::meeting_app_running()))
+    }
+
     /// Starts offline Apple Vision camera hand-gesture recognition and/or multi-face peek guard.
     pub fn vision_start(&self, gestures: bool, face_guard: bool) -> String {
         answer(Ok(privacy::vision_start(gestures, face_guard)))

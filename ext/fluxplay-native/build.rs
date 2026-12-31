@@ -6,7 +6,7 @@ fn main() {
             .file("native/macos_privacy_vision.m")
             .flag("-fobjc-arc")
             .compile("flux_macos_privacy_vision");
-        for fw in ["AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "Vision"] {
+        for fw in ["AppKit", "AVFoundation", "CoreAudio", "CoreMedia", "CoreVideo", "Vision"] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }
     }

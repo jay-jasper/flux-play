@@ -37,6 +37,10 @@ mod platform {
         fn flux_macos_set_screen_capture_hidden(hidden: bool);
         fn flux_macos_set_window_alpha(alpha: f64);
         fn flux_macos_set_window_title(title: *const c_char);
+        fn flux_macos_set_click_through(enabled: bool);
+        fn flux_macos_set_dock_hidden(hidden: bool);
+        fn flux_macos_install_system_guards(cb: VisionCb);
+        fn flux_macos_meeting_app_running() -> bool;
         fn flux_macos_vision_start(gestures: bool, face_guard: bool, cb: VisionCb) -> bool;
         fn flux_macos_vision_stop();
         fn flux_macos_vision_running() -> bool;
@@ -71,6 +75,22 @@ mod platform {
         }
     }
 
+    pub fn set_click_through(enabled: bool) {
+        unsafe { flux_macos_set_click_through(enabled) };
+    }
+
+    pub fn set_dock_hidden(hidden: bool) {
+        unsafe { flux_macos_set_dock_hidden(hidden) };
+    }
+
+    pub fn install_system_guards() {
+        unsafe { flux_macos_install_system_guards(on_event) };
+    }
+
+    pub fn meeting_app_running() -> bool {
+        unsafe { flux_macos_meeting_app_running() }
+    }
+
     pub fn vision_start(gestures: bool, face_guard: bool) -> bool {
         unsafe { flux_macos_vision_start(gestures, face_guard, on_event) }
     }
@@ -96,6 +116,9 @@ mod platform {
 
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_LAYERED: LONG_PTR = 0x00080000;
+    const WS_EX_TRANSPARENT: LONG_PTR = 0x00000020;
+    const WS_EX_TOOLWINDOW: LONG_PTR = 0x00000080;
+    const WS_EX_APPWINDOW: LONG_PTR = 0x00040000;
     const LWA_ALPHA: DWORD = 0x00000002;
     const WDA_NONE: DWORD = 0x00000000;
     const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x00000011;
@@ -154,6 +177,33 @@ mod platform {
         });
     }
 
+    pub fn set_click_through(enabled: bool) {
+        for_each_own_window(|hwnd| unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if enabled {
+                style | WS_EX_LAYERED | WS_EX_TRANSPARENT
+            } else {
+                style & !WS_EX_TRANSPARENT
+            };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        });
+    }
+
+    pub fn set_dock_hidden(hidden: bool) {
+        for_each_own_window(|hwnd| unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if hidden {
+                (style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+            } else {
+                (style & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+            };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        });
+    }
+
+    pub fn install_system_guards() {}
+    pub fn meeting_app_running() -> bool { false }
+
     // Windows uses the cross-platform WebView MediaPipe fallback in the frontend.
     pub fn vision_start(_gestures: bool, _face_guard: bool) -> bool { false }
     pub fn vision_stop() {}
@@ -165,6 +215,10 @@ mod platform {
     pub fn set_screen_capture_hidden(_hidden: bool) {}
     pub fn set_window_alpha(_alpha: f64) {}
     pub fn set_window_title(_title: &str) {}
+    pub fn set_click_through(_enabled: bool) {}
+    pub fn set_dock_hidden(_hidden: bool) {}
+    pub fn install_system_guards() {}
+    pub fn meeting_app_running() -> bool { false }
     // Linux uses the cross-platform WebView MediaPipe fallback in the frontend.
     pub fn vision_start(_gestures: bool, _face_guard: bool) -> bool { false }
     pub fn vision_stop() {}
@@ -172,6 +226,7 @@ mod platform {
 }
 
 pub use platform::{
+    install_system_guards, meeting_app_running, set_click_through, set_dock_hidden,
     set_screen_capture_hidden, set_window_alpha, set_window_title,
     vision_running, vision_start, vision_stop,
 };

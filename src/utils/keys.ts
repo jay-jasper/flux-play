@@ -4,7 +4,7 @@ import { closePlayer, isFullScreen, toggleFullScreen } from "../components/Video
 import { asking } from "../stores/accounts";
 import { closeAnime, closeSite, site } from "../stores/anime";
 import { go, hideNow, screen, shortcutsOpen, type Screen } from "../stores/app";
-import { toggleDisguise, toggleOfficeMode } from "../stores/office";
+import { toggleClickThrough, toggleDisguise, toggleOfficeMode } from "../stores/office";
 import { homeWords } from "../stores/home";
 import * as audio from "../stores/audio";
 import * as live from "../stores/live";
@@ -76,6 +76,7 @@ export function bindKeys() {
       "mod+shift+h": hideNow,
       "mod+shift+w": toggleDisguise,
       "mod+shift+o": toggleOfficeMode,
+      "mod+shift+t": toggleClickThrough,
       escape: back,
     },
     { when: "always" },

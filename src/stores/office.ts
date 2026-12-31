@@ -5,19 +5,35 @@ import * as audio from "./audio";
 import * as live from "./live";
 import * as player from "./player";
 
-/** Master office/stealth mode: camouflages window title, applies opacity & screen-share hide. */
+export type DisguiseSkin = "notes" | "terminal" | "spreadsheet" | "json";
+
+/** Master office/stealth mode: camouflages window title, applies opacity, volume cap, incognito & screen-share hide. */
 export const officeMode = signal(false);
-/** Full-window realistic work notes disguise overlay (`Cmd+Shift+W` / fist gesture / behind-peek). */
+/** Full-window realistic work disguise overlay (`Cmd+Shift+W` / fist gesture / blur / behind-peek). */
 export const disguised = signal(false);
-/** Hides FluxPlay from Zoom / Teams / Lark / Tencent Meeting screen sharing (`NSWindowSharingNone`). */
+/** Active disguise skin (`notes` | `terminal` | `spreadsheet` | `json`). */
+export const disguiseSkin = signal<DisguiseSkin>("notes");
+/** Hides FluxPlay from Zoom / Teams / Lark / Tencent Meeting screen sharing. */
 export const screenShareHidden = signal(false);
+/** Hides FluxPlay from macOS Dock / Windows Taskbar and Cmd+Tab / Alt+Tab, placing a subtle menu bar dot on macOS. */
+export const dockHidden = signal(false);
+/** Enables window mouse click-through (`Cmd+Shift+T` to toggle). */
+export const clickThrough = signal(false);
 /** Window opacity in office mode (`0.3` .. `1.0`). */
 export const windowOpacity = signal(1.0);
 /** Drops opacity when the mouse leaves the window and restores on hover. */
 export const hoverPeek = signal(false);
-/** Offline Apple Vision hand-gesture controls. */
+/** Automatically pauses & disguises when window loses focus (Blur Auto-Stealth). */
+export const blurAutoStealth = signal(false);
+/** Automatically pauses & mutes when headphones disconnect / audio output device changes. */
+export const audioDisconnectGuard = signal(true);
+/** Automatically enables screen-share hiding when a meeting app (Zoom/Lark/Tencent Meeting/Teams/OBS) is detected. */
+export const meetingAutoHide = signal(true);
+/** Incognito office session: skips writing watch history & search history. */
+export const incognito = signal(false);
+/** Offline Apple Vision (macOS) / MediaPipe (Win/Linux) hand-gesture controls. */
 export const cameraGestures = signal(false);
-/** Offline Apple Vision multi-face behind-you peek guard. */
+/** Offline multi-face behind-you peek guard. */
 export const faceGuard = signal(false);
 /** Live indicator whether hardware camera Vision session is currently running. */
 export const cameraRunning = signal(false);
@@ -25,22 +41,61 @@ export const cameraRunning = signal(false);
 export const webVisionActive = signal(false);
 /** Tracks whether pointer is currently inside the main window for Hover Peek. */
 export const pointerInside = signal(true);
-/** Last recognized gesture/peek banner for quick feedback. */
+/** Last recognized gesture/peek/system event note. */
 export const lastVisionNote = signal("");
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let meetingTimer: ReturnType<typeof setInterval> | undefined;
 let wasPlayingBeforeDisguise = false;
+
+export const isIncognito = () => untracked(incognito) || untracked(officeMode);
 
 export function restoreOffice() {
   screenShareHidden.set(saved("office_hide_capture") === "on");
+  dockHidden.set(saved("office_hide_dock") === "on");
   hoverPeek.set(saved("office_hover_peek") === "on");
+  blurAutoStealth.set(saved("office_blur_stealth") === "on");
+  audioDisconnectGuard.set(saved("office_audio_guard") !== "off");
+  meetingAutoHide.set(saved("office_meeting_hide") !== "off");
+  incognito.set(saved("office_incognito") === "on");
+  const skin = saved("office_skin") as DisguiseSkin;
+  if (["notes", "terminal", "spreadsheet", "json"].includes(skin)) disguiseSkin.set(skin);
   const op = Number(saved("office_opacity") || "1");
   windowOpacity.set(Number.isFinite(op) && op >= 0.3 && op <= 1 ? op : 1);
-  if (untracked(screenShareHidden)) {
-    try {
-      api.setScreenCaptureHidden(true);
-    } catch {}
+
+  try {
+    api.installSystemGuards();
+    if (untracked(screenShareHidden)) api.setScreenCaptureHidden(true);
+    if (untracked(dockHidden)) api.setDockHidden(true);
+  } catch {}
+
+  // Always poll lightweight OS events (audio disconnect, window blur, status bar click) every 250ms.
+  ensurePoller();
+  ensureMeetingWatcher();
+}
+
+function ensurePoller() {
+  if (!pollTimer) {
+    pollTimer = setInterval(pollVision, 200);
   }
+}
+
+function ensureMeetingWatcher() {
+  if (meetingTimer) return;
+  meetingTimer = setInterval(() => {
+    if (!untracked(meetingAutoHide) || untracked(screenShareHidden)) return;
+    try {
+      if (api.meetingAppRunning()) {
+        setScreenShareHidden(true);
+        lastVisionNote.set("检测到会议软件运行，已自动防共享屏幕隐形");
+      }
+    } catch {}
+  }, 5000);
+}
+
+export function setDisguiseSkin(skin: DisguiseSkin) {
+  disguiseSkin.set(skin);
+  save("office_skin", skin);
 }
 
 export function setScreenShareHidden(on: boolean) {
@@ -50,6 +105,27 @@ export function setScreenShareHidden(on: boolean) {
     api.setScreenCaptureHidden(on);
   } catch {}
   say(on ? "已开启防共享屏幕隐形（会议投屏不可见）" : "已关闭防共享屏幕隐形");
+}
+
+export function setDockHidden(on: boolean) {
+  dockHidden.set(on);
+  save("office_hide_dock", on ? "on" : "");
+  try {
+    api.setDockHidden(on);
+  } catch {}
+  say(on ? "已隐藏 Dock / 任务栏图标（点击顶部极简状态栏圆点可唤回）" : "已恢复 Dock / 任务栏图标");
+}
+
+export function setClickThrough(on: boolean) {
+  clickThrough.set(on);
+  try {
+    api.setClickThrough(on);
+  } catch {}
+  say(on ? "已开启鼠标穿透（按 Cmd+Shift+T 退出穿透）" : "已关闭鼠标穿透");
+}
+
+export function toggleClickThrough() {
+  setClickThrough(!untracked(clickThrough));
 }
 
 export function setWindowOpacity(alpha: number) {
@@ -71,6 +147,27 @@ export function setHoverPeek(on: boolean) {
   }
 }
 
+export function setBlurAutoStealth(on: boolean) {
+  blurAutoStealth.set(on);
+  save("office_blur_stealth", on ? "on" : "");
+}
+
+export function setAudioDisconnectGuard(on: boolean) {
+  audioDisconnectGuard.set(on);
+  save("office_audio_guard", on ? "on" : "off");
+}
+
+export function setMeetingAutoHide(on: boolean) {
+  meetingAutoHide.set(on);
+  save("office_meeting_hide", on ? "on" : "off");
+}
+
+export function setIncognito(on: boolean) {
+  incognito.set(on);
+  save("office_incognito", on ? "on" : "");
+  say(on ? "无痕办公已开启（不记录历史和搜索）" : "已关闭无痕办公");
+}
+
 /** Called when mouse enters or leaves the main window when Hover Peek is enabled. */
 export function onWindowHover(inside: boolean) {
   pointerInside.set(inside);
@@ -89,21 +186,29 @@ export function toggleOfficeMode() {
       api.setScreenCaptureHidden(true);
       screenShareHidden.set(true);
       if (untracked(windowOpacity) > 0.85) setWindowOpacity(0.75);
-      say("办公隐私模式已开启（防共享屏幕 + 伪装标题）");
+      // Cap volume to 25% in office mode to prevent accidental loud playback.
+      if (untracked(player.volume) > 0.25) player.setVolume(0.25);
+      say("办公隐私模式已开启（防共享屏幕 + 无痕 + 低音量上限）");
     } else {
+      if (untracked(clickThrough)) setClickThrough(false);
       setWindowOpacity(1.0);
       say("已退出办公隐私模式");
     }
   } catch {}
 }
 
-/** Instantly silences & pauses media and covers the window with a realistic work-notes screen. */
-export function enterDisguise(reason?: string) {
-  if (untracked(disguised)) return;
+function silenceAll() {
   wasPlayingBeforeDisguise = untracked(player.item) !== null && !untracked(player.paused);
   if (untracked(player.item) !== null && !untracked(player.paused)) player.togglePlay();
   if (untracked(live.stageOpen)) live.toggleLive();
   if (untracked(audio.playing)) audio.toggleAudio();
+}
+
+/** Instantly silences & pauses media and covers the window with a realistic work disguise screen. */
+export function enterDisguise(reason?: string) {
+  if (untracked(disguised)) return;
+  silenceAll();
+  if (untracked(clickThrough)) setClickThrough(false);
   disguised.set(true);
   try {
     api.setWindowTitle("Workspace — Architecture Notes");
@@ -136,10 +241,6 @@ function syncVision() {
   const g = untracked(cameraGestures);
   const f = untracked(faceGuard);
   if (!g && !f) {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = undefined;
-    }
     webVisionActive.set(false);
     try {
       api.visionStop();
@@ -152,9 +253,7 @@ function syncVision() {
     if (ok) {
       webVisionActive.set(false);
       cameraRunning.set(true);
-      if (!pollTimer) {
-        pollTimer = setInterval(pollVision, 160);
-      }
+      ensurePoller();
       return;
     }
   } catch {}
@@ -175,7 +274,28 @@ export function setFaceGuard(on: boolean) {
   if (on) say("背后防窥守护已开启（检测到 ≥2 张人脸自动切伪装）");
 }
 
-export function handleVisionEvent(ev: { kind: "gesture" | "peek"; name: string; count: number }) {
+export function handleVisionEvent(ev: { kind: string; name: string; count: number }) {
+  if (ev.kind === "audio_route") {
+    if (untracked(audioDisconnectGuard)) {
+      const active = untracked(player.item) !== null && !untracked(player.paused);
+      if (active || untracked(live.stageOpen) || untracked(audio.playing)) {
+        silenceAll();
+        if (!untracked(player.muted)) player.toggleMute();
+        say("音频输出设备已切换（防外放），已自动静音暂停");
+      }
+    }
+    return;
+  }
+  if (ev.kind === "window" && ev.name === "blur") {
+    if (untracked(blurAutoStealth) && !untracked(disguised)) {
+      enterDisguise("窗口失焦自动伪装");
+    }
+    return;
+  }
+  if (ev.kind === "status_bar") {
+    if (untracked(clickThrough)) setClickThrough(false);
+    return;
+  }
   if (ev.kind === "peek") {
     enterDisguise(`检测到背后出现 ${ev.count} 张人脸，已自动切入伪装`);
     return;
@@ -217,7 +337,9 @@ export function handleVisionEvent(ev: { kind: "gesture" | "peek"; name: string; 
 function pollVision() {
   try {
     const res = api.visionPoll();
-    cameraRunning.set(res.running);
+    if (untracked(cameraGestures) || untracked(faceGuard)) {
+      cameraRunning.set(res.running || untracked(webVisionActive));
+    }
     for (const ev of res.events) handleVisionEvent(ev);
   } catch {
     // Ignore transient poll errors
