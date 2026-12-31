@@ -971,6 +971,18 @@ impl FluxEngine {
         .await
     }
 
+    /// Clips an audio snippet from `url` (`[start_secs, start_secs + duration_secs]`) as `.mp3` for study flashcards.
+    pub async fn clip_audio(this: Instance<Self>, url: String, start_secs: f64, duration_secs: f64, name: String) -> String {
+        Self::run(this, |core| async move {
+            let dir = core.downloads.download_dir().join("学习卡片");
+            std::fs::create_dir_all(&dir).map_err(|e| FluxError::Internal(e.to_string()))?;
+            let clean: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).take(80).collect();
+            let file = dir.join(format!("{}.mp3", clean.trim().trim_start_matches('.')));
+            flux_stream::probe::clip_audio(&url, start_secs, duration_secs, &file).await.map(|()| file)
+        })
+        .await
+    }
+
     /// Saves a picture that a page drew, `data` a base64 `data:` URL, beside those of `save_frame`: its file.
     pub fn save_picture(&self, data: String, name: String) -> String {
         answer(self.core.keep_picture(&data, &name))

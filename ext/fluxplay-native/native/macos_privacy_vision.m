@@ -12,6 +12,8 @@ typedef void (*FluxVisionCallback)(const char *kind, const char *name, int count
 
 static FluxVisionCallback g_system_cb = NULL;
 static id g_blur_observer = nil;
+static id g_lock_observer = nil;
+static id g_hotkey_monitor = nil;
 static BOOL g_audio_listener_installed = NO;
 
 // ---------------- Window, Dock & Mission Control Privacy ----------------
@@ -87,6 +89,31 @@ void flux_macos_install_system_guards(FluxVisionCallback callback) {
                             (void)note;
                             if (g_system_cb) g_system_cb("window", "blur", 1);
                         }];
+        }
+        if (!g_lock_observer) {
+            g_lock_observer = [[NSDistributedNotificationCenter defaultCenter]
+                addObserverForName:@"com.apple.screenIsLocked"
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *note) {
+                            (void)note;
+                            if (g_system_cb) g_system_cb("window", "screen_lock", 1);
+                        }];
+        }
+        if (!g_hotkey_monitor) {
+            g_hotkey_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^(NSEvent *event) {
+                NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+                BOOL cmdShift = (flags & NSEventModifierFlagCommand) && (flags & NSEventModifierFlagShift);
+                if (!cmdShift) return;
+                NSString *chars = event.charactersIgnoringModifiers.lowercaseString;
+                if ([chars isEqualToString:@"w"]) {
+                    if (g_system_cb) g_system_cb("hotkey", "disguise", 1);
+                } else if ([chars isEqualToString:@"t"]) {
+                    if (g_system_cb) g_system_cb("hotkey", "click_through", 1);
+                } else if ([chars isEqualToString:@"o"]) {
+                    if (g_system_cb) g_system_cb("hotkey", "office", 1);
+                }
+            }];
         }
     });
     if (!g_audio_listener_installed) {

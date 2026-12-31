@@ -37,7 +37,7 @@ export const FITS: { value: Fit; title: string }[] = [
   { value: "cover", title: "填满裁切" },
   { value: "fill", title: "拉伸" },
 ];
-export type Side = "episodes" | "comments" | "related" | "about" | "danmaku" | "more";
+export type Side = "episodes" | "comments" | "related" | "about" | "danmaku" | "more" | "study";
 
 /** A YouTube Short, as its search marks it. */
 const isShort = (i: MediaItem | null | undefined) => i?.platform === "youtube" && i.tags.includes("Shorts");

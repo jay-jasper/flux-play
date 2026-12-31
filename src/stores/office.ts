@@ -31,6 +31,8 @@ export const audioDisconnectGuard = signal(true);
 export const meetingAutoHide = signal(true);
 /** Incognito office session: skips writing watch history & search history. */
 export const incognito = signal(false);
+/** Subtitle-only stealth listening mode: hides video picture and keeps only minimal bottom subtitle strip. */
+export const subtitleOnly = signal(false);
 /** Offline Apple Vision (macOS) / MediaPipe (Win/Linux) hand-gesture controls. */
 export const cameraGestures = signal(false);
 /** Offline multi-face behind-you peek guard. */
@@ -168,6 +170,11 @@ export function setIncognito(on: boolean) {
   say(on ? "无痕办公已开启（不记录历史和搜索）" : "已关闭无痕办公");
 }
 
+export function setSubtitleOnly(on: boolean) {
+  subtitleOnly.set(on);
+  say(on ? "纯听剧字幕条模式已开启（隐藏视频画面，仅留极简字幕）" : "已恢复视频画面");
+}
+
 /** Called when mouse enters or leaves the main window when Hover Peek is enabled. */
 export function onWindowHover(inside: boolean) {
   pointerInside.set(inside);
@@ -286,6 +293,20 @@ export function handleVisionEvent(ev: { kind: string; name: string; count: numbe
     }
     return;
   }
+  if (ev.kind === "window" && ev.name === "screen_lock") {
+    if (untracked(cameraGestures) || untracked(faceGuard)) {
+      setCameraGestures(false);
+      setFaceGuard(false);
+    }
+    enterDisguise("系统锁屏，已自动清场并切入伪装");
+    return;
+  }
+  if (ev.kind === "hotkey") {
+    if (ev.name === "disguise") toggleDisguise();
+    else if (ev.name === "click_through") toggleClickThrough();
+    else if (ev.name === "office") toggleOfficeMode();
+    return;
+  }
   if (ev.kind === "window" && ev.name === "blur") {
     if (untracked(blurAutoStealth) && !untracked(disguised)) {
       enterDisguise("窗口失焦自动伪装");
@@ -308,23 +329,28 @@ export function handleVisionEvent(ev: { kind: string; name: string; count: numbe
   switch (ev.name) {
     case "palm":
       lastVisionNote.set("✋ 手掌：播放/暂停");
+      say("✋ 播放 / 暂停");
       if (hasVideo) player.togglePlay();
       else if (untracked(audio.track)) audio.toggleAudio();
       break;
     case "swipe_up":
       lastVisionNote.set("👆 上挥：下一集");
+      say("👆 下一集");
       if (hasVideo) player.step(1);
       break;
     case "swipe_down":
       lastVisionNote.set("👇 下挥：上一集");
+      say("👇 上一集");
       if (hasVideo) player.step(-1);
       break;
     case "peace":
       lastVisionNote.set("✌️ 比耶：静音切换");
+      say("✌️ 静音切换");
       if (hasVideo) player.toggleMute();
       break;
     case "thumb_up":
       lastVisionNote.set("👍 点赞：收藏当前");
+      say("👍 已收藏");
       if (hasVideo) player.favoriteCurrent();
       break;
     case "fist":

@@ -2,6 +2,7 @@ import { Text, View, mount, untracked } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { AudioBar } from "./src/components/AudioBar";
 import { DisguiseOverlay } from "./src/components/DisguiseOverlay";
+import { SniffHost } from "./src/components/SniffHost";
 import { WebVisionHost } from "./src/components/WebVisionHost";
 import { LiveStage } from "./src/components/LiveStage";
 import { Shortcuts } from "./src/components/Shortcuts";
@@ -35,6 +36,8 @@ import * as player from "./src/stores/player";
 import { item, pip, playing, tall } from "./src/stores/player";
 import { book, reopenChapter } from "./src/stores/reader";
 import { disguised, onWindowHover, restoreOffice } from "./src/stores/office";
+import { restoreAi } from "./src/stores/ai";
+import { restoreStudy } from "./src/stores/study";
 import { takeRules } from "./src/stores/rules";
 import { restoreSettings } from "./src/stores/settings";
 import { aurora, glass } from "./src/ui/glass";
@@ -48,6 +51,8 @@ applyTheme();
 restoreApp();
 restoreSettings();
 restoreOffice();
+restoreAi();
+restoreStudy();
 restoreAccounts();
 loadHistory();
 loadFavorites();
@@ -155,6 +160,7 @@ function App() {
       {asking() ? <SignInSheet /> : null}
       {dragging() ? <DropHere /> : null}
       {disguised() ? <DisguiseOverlay /> : null}
+      <SniffHost />
       <WebVisionHost />
       <TrafficLights />
       <Toasts />

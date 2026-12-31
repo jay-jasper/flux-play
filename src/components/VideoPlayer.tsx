@@ -20,10 +20,13 @@ import { PLATFORM_NAMES, mainWindow, say } from "../stores/app";
 import { showAuthor } from "../stores/browse";
 import { chooseSubtitle } from "../stores/local";
 import { changeSource, sourceHere, sourcesHere } from "../stores/anime";
+import * as office from "../stores/office";
 import * as player from "../stores/player";
 import * as prefs from "../stores/prefs";
 import { loopOne } from "../stores/prefs";
+import * as study from "../stores/study";
 import * as tools from "../stores/tools";
+import { StudyPanel } from "./StudyPanel";
 import { api, message, type Comment, type MediaItem, type Subtitle } from "../bridge/engine";
 import { FITS, RATES, item, side, type Side } from "../stores/player";
 import { glass } from "../ui/glass";
@@ -96,9 +99,19 @@ export function Surface(p?: { touch?: () => JSX.Element }) {
           <Image src={cover(item()!.cover_url, 1280)} style={{ width: "100%", height: "100%", objectFit: "contain", opacity: player.flows() ? 1 : 0.55 }} />
         ) : null}
       </View>
-      {player.ended() || player.wholePage() ? null : <Danmaku />}
-      {player.line() && !player.wholePage() ? (
-        <View style={{ position: "absolute", left: 24, right: 24, bottom: player.pip() ? 12 : player.tall() ? 150 : player.chrome() ? Math.max(124, prefs.subtitleLift()) : prefs.subtitleLift(), alignItems: "center", pointerEvents: "none" }}>
+      {office.subtitleOnly() ? (
+        <View style={{ ...FILL, backgroundColor: "#0b0f17", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
+          <Text class="text-[12px] text-muted-foreground">纯听剧字幕模式 · 画面已隐藏</Text>
+        </View>
+      ) : null}
+      {player.ended() || player.wholePage() || office.subtitleOnly() ? null : <Danmaku />}
+      {player.line() && !player.wholePage() && (!study.blindMode() || study.peeking()) ? (
+        <View style={{ position: "absolute", left: 24, right: 24, bottom: player.pip() ? 12 : player.tall() ? 150 : player.chrome() ? Math.max(124, prefs.subtitleLift()) : prefs.subtitleLift(), alignItems: "center", gap: 4, pointerEvents: "none" }}>
+          {study.matchedSavedWords(player.line()).length > 0 ? (
+            <Text style={{ color: "#38bdf8", fontSize: 12, fontWeight: 600, backgroundColor: "rgba(3,6,12,0.72)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2 }}>
+              {`★ 已收藏生词：${study.matchedSavedWords(player.line()).join(" · ")}`}
+            </Text>
+          ) : null}
           <Text
             style={{
               color: prefs.subtitleColor(),
@@ -114,7 +127,7 @@ export function Surface(p?: { touch?: () => JSX.Element }) {
               textShadow: prefs.subtitleGround() < 0.3 ? prefs.edgeOf("outline") : undefined,
             }}
           >
-            {player.line()}
+            {study.bilingual()[player.line()] ? `${player.line()}\n${study.bilingual()[player.line()]}` : player.line()}
           </Text>
         </View>
       ) : null}
@@ -263,7 +276,13 @@ const PARTS: Record<prefs.BarPart, (p: BarProps) => JSX.Element> = {
     </View>
   ),
   subtitle: (p) => (
-    <View>
+    <View class="flex-row items-center" style={{ gap: 4 }}>
+      <TextButton
+        kind={side() === "study" ? "primary" : undefined}
+        label="AI 外语学习与字幕精讲"
+        shown={study.dueCards().length > 0 ? `AI学(${study.dueCards().length})` : "AI学"}
+        onPress={() => side.update((s) => (s === "study" ? null : "study"))}
+      />
       {player.subtitles().length > 0 || player.isLocal() ? (
         <Picker
           label="字幕"
@@ -421,7 +440,7 @@ function sides(): Choice<Side>[] {
 }
 
 /** What the picture is set with, apart from what is said of it. */
-const tooling = () => side() === "danmaku" || side() === "more";
+const tooling = () => side() === "danmaku" || side() === "more" || side() === "study";
 const toolSides = (): Choice<Side>[] => [...(player.hasDanmaku() ? [{ value: "danmaku" as const, title: "弹幕" }] : []), { value: "more", title: "播放设置" }];
 
 function shownSide(): Side {
@@ -644,7 +663,7 @@ function SidePanel() {
           <Tabs items={sides()} value={shownSide()} onChange={(s) => side.set(s)} />
         </View>
       )}
-      {side() === "danmaku" ? <DanmakuPanel /> : side() === "more" ? <Tuning /> : shownSide() === "episodes" ? <Episodes /> : shownSide() === "comments" ? <Comments /> : shownSide() === "related" ? <Related /> : <About />}
+      {side() === "study" ? <StudyPanel /> : side() === "danmaku" ? <DanmakuPanel /> : side() === "more" ? <Tuning /> : shownSide() === "episodes" ? <Episodes /> : shownSide() === "comments" ? <Comments /> : shownSide() === "related" ? <Related /> : <About />}
     </View>
   );
 }

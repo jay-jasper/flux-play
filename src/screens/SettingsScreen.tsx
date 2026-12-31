@@ -15,6 +15,8 @@ import { fontSize, resizeText } from "../stores/reader";
 import { forgetAllSearches } from "../stores/searches";
 import { loadRules, removeAllRules, rules } from "../stores/rules";
 import * as office from "../stores/office";
+import * as ai from "../stores/ai";
+import * as study from "../stores/study";
 import { resetSettings, restoreSettings } from "../stores/settings";
 import { beam, glass, lit, unlit } from "../ui/glass";
 import type { IconName } from "../ui/icons";
@@ -225,6 +227,9 @@ function General() {
         <Row title="无痕办公（不留痕迹）" hint="开启期间不写入观看历史与搜索记录">
           <Toggle label="无痕办公" on={office.incognito()} onChange={office.setIncognito} />
         </Row>
+        <Row title="纯听剧 / 极简字幕条模式" hint="隐藏视频画面为低调深色背景，仅保留底部一行清晰字幕与进度条，适合边写代码边听剧">
+          <Toggle label="纯听剧字幕条" on={office.subtitleOnly()} onChange={office.setSubtitleOnly} />
+        </Row>
         <Row title="鼠标移出自动半透明" hint="鼠标离开窗口自动降至 25% 透明度，移回窗口瞬间清晰">
           <Toggle label="鼠标移出自动半透明" on={office.hoverPeek()} onChange={office.setHoverPeek} />
         </Row>
@@ -251,6 +256,35 @@ function General() {
         >
           <Toggle label="背后防窥守护" on={office.faceGuard()} onChange={office.setFaceGuard} />
         </Row>
+      </Group>
+      <Group title="AI 外语学习与 Anki（兼容 OpenAI / DeepSeek / Gemini / Ollama）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+            在播放器点击「AI 学习」即可逐句拆解假名/音标/语法、盲听复读、一键截取原片画面与原声制作 SM-2 闪卡。
+          </Text>
+          <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+            {ai.AI_PRESETS.map((p) => (
+              <TextButton
+                kind={ai.aiBaseUrl() === p.baseUrl ? "primary" : undefined}
+                label={p.name}
+                onPress={() => ai.applyAiPreset(p)}
+              />
+            ))}
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="AI Base URL" placeholder="Base URL（如 https://api.deepseek.com/v1）" value={ai.aiBaseUrl()} onChange={(e) => ai.aiBaseUrl.set(e.value)} />
+            <Input class={FIELD} accessibilityLabel="AI 模型名" placeholder="模型名（如 deepseek-chat）" value={ai.aiModel()} onChange={(e) => ai.aiModel.set(e.value)} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="AI API Key" placeholder="API Key（本地 Ollama 可留空）" value={ai.aiApiKey()} onChange={(e) => ai.aiApiKey.set(e.value)} />
+            <TextButton kind="primary" label="保存 AI 配置" onPress={() => ai.saveAiConfig(ai.aiBaseUrl(), ai.aiApiKey(), ai.aiModel())} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input class={FIELD} accessibilityLabel="AnkiConnect 地址" placeholder="AnkiConnect 地址（默认 http://127.0.0.1:8765）" value={study.ankiUrl()} onChange={(e) => study.ankiUrl.set(e.value)} />
+            <Input class={FIELD} accessibilityLabel="Anki 牌组名" placeholder="牌组名（默认 FluxPlay）" value={study.ankiDeck()} onChange={(e) => study.ankiDeck.set(e.value)} />
+            <TextButton label="保存 Anki" onPress={() => study.saveAnkiConfig(study.ankiUrl(), study.ankiDeck())} />
+          </View>
+        </View>
       </Group>
       <Group title="启动与阅读">
         <Row first title="打开应用时显示">
