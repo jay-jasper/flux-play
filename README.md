@@ -81,9 +81,19 @@ binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how
 curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
 ```
 
-## Security, Disclaimer & Open-Source License
+## 安全声明、免责声明与开源协议（Security, Disclaimer & License）
 
-- **Security & Privacy Policy**: See [SECURITY.md](./SECURITY.md) — 100% local-first data storage, zero telemetry, 100% offline on-device camera Vision (zero recording/upload), QuickJS sandbox for third-party scripts, and PIN protection guidance for LAN/Tunnel access.
-- **Legal & Content Disclaimer**: See [DISCLAIMER.md](./DISCLAIMER.md) — FluxPlay is a neutral media player & language-learning tool and hosts/provides no copyrighted media content.
-- **License**: Released under the [MIT License](./LICENSE).
-- **Third-Party Open-Source Notices**: See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for attributions (`nsh`, `tokio`, `librqbit`, `rquickjs`, `hls.js`, `MediaPipe`, `FFmpeg`, `bangumi-data`, `Capacitor`, etc.).
+### 🔒 安全与隐私声明（Security & Privacy）
+- **本地优先、零遥测**：FluxPlay 不包含任何第三方统计 SDK、广告追踪或后台行为上报。您的平台 Cookie、AI API Key、WebDAV / GitHub Gist / AniList / Simkl Token、观看历史与生词卡片**仅保存在本地设备**，不会上传至任何开发者服务器。
+- **摄像头 100% 离线端侧运行**：手势控制与多人防偷窥（macOS Apple Vision / Windows & Linux MediaPipe）完全在本地内存推理，**绝不录制、不截图、不缓存、不上传任何视频帧或人脸数据**；关闭开关后立即释放硬件占用。
+- **局域网与公网隧道安全**：开启「局域网随身影院」或「Cloudflare / Tailscale 公网穿透」前，**强烈建议设置强 PIN 码**以防未授权访问；使用完毕请及时关闭公网隧道。
+- **第三方脚本沙箱隔离**：Miru / Sora 等第三方 JS 扩展运行在受限 QuickJS 沙箱中，无法直接读写文件系统或执行系统命令。完整政策与漏洞私密上报方式见 [SECURITY.md](./SECURITY.md)。
+
+### ⚖️ 法律与内容免责声明（Disclaimer）
+- **纯技术工具定位**：FluxPlay 是一款开源、中立的跨平台本地媒体播放与 AI 外语学习工具，**本身不托管、不存储、不提供、亦不分发任何受版权保护的影视、动漫、字幕或磁力种子内容**。
+- **用户合规责任**：软件内支持的第三方片源规则、RSS、BT、WebDAV / Alist 网盘及自定义脚本均由用户自行配置与导入，请严格遵守所在国家与地区的著作权法并支持正版平台。
+- **AI 内容提示**：AI 台词精讲、翻译、视频总结与口语陪练均由用户自行配置的第三方或本地模型生成，仅供学习参考。完整声明见 [DISCLAIMER.md](./DISCLAIMER.md)。
+
+### 📄 开源协议与第三方致谢（License & Third-Party Notices）
+- **本项目许可证**：基于 **[MIT License](./LICENSE)** 开源，按“现状（AS-IS）”提供。
+- **主要开源依赖与数据协议**：`nsh` / `Tokio` / `Axum` / `Serde` / `rquickjs (QuickJS)` / `Capacitor` (MIT / Apache-2.0)、`librqbit` / `hls.js` / `MediaPipe` (Apache-2.0)、`bangumi-data` (CC BY 4.0)；外部可选调用 `FFmpeg` (LGPL/GPL)、`cloudflared` (Apache-2.0)、`Tailscale` (BSD-3-Clause)。完整清单见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
