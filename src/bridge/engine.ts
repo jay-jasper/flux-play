@@ -605,10 +605,20 @@ export const api = {
   stitchSubtitleStrip: (url: string, timestamps: number[], name: string) =>
     wait<string>(native().stitchSubtitleStrip(url, JSON.stringify(timestamps), name)),
   listComicImages: (dir: string) => open<string[]>(native().listComicImages(dir)),
-  searchWallpapers: (query: string, categories: string, sorting: string, color: string, page: number) =>
-    wait<WallpaperItem[]>(native().searchWallpapers(query, categories, sorting, color, page)),
-  setDesktopWallpaper: (urlOrPath: string, name: string) =>
-    wait<string>(native().setDesktopWallpaper(urlOrPath, name)),
+  searchWallpapers: (
+    source: string,
+    query: string,
+    categories: string,
+    sorting: string,
+    color: string,
+    atleast: string,
+    ratios: string,
+    page: number,
+  ) => wait<WallpaperItem[]>(native().searchWallpapers(source, query, categories, sorting, color, atleast, ratios, page)),
+  listDesktopMonitors: () => open<{ index: number; name: string }[]>(native().listDesktopMonitors()),
+  downloadWallpaper: (url: string, name: string) => wait<string>(native().downloadWallpaper(url, name)),
+  setDesktopWallpaper: (urlOrPath: string, name: string, monitorIndex = -1) =>
+    wait<string>(native().setDesktopWallpaper(urlOrPath, name, monitorIndex)),
   searchRadioStations: (query: string, tag: string) =>
     wait<RadioStation[]>(native().searchRadioStations(query, tag)),
   fetchHotBoard: (source: string) => wait<HotTopic[]>(native().fetchHotBoard(source)),

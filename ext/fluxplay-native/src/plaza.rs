@@ -46,15 +46,94 @@ pub struct HotTopic {
     pub sub: String,
 }
 
-/// Searches Wallhaven v1 public API (SFW purity `100` by default).
+/// Searches wallpapers across Wallhaven (4K/8K with resolution & ratio filters),
+/// Bing Daily 4K UHD (direct access), and Konachan Safe (anime illustrations).
 pub async fn search_wallpapers(
     router: &NetworkRouter,
+    source: &str,
     query: &str,
     categories: &str,
     sorting: &str,
     color: &str,
+    atleast: &str,
+    ratios: &str,
     page: u32,
 ) -> FluxResult<Vec<WallpaperItem>> {
+    let mut headers = HashMap::new();
+    headers.insert("User-Agent".into(), "FluxPlay/0.2".into());
+    let opts = RequestOptions {
+        headers,
+        timeout: Duration::from_secs(12),
+        max_retries: 0,
+    };
+
+    if source == "bing" {
+        let idx = page.saturating_sub(1) * 8;
+        let url = format!("https://www.bing.com/HPImageArchive.aspx?format=js&idx={idx}&n=8&mkt=zh-CN");
+        let text = router.get_text(RoutePolicy::Direct, &url, &opts).await?;
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| FluxError::ParseError(format!("Bing 壁纸解析失败：{e}")))?;
+        let mut out = Vec::new();
+        if let Some(arr) = v.get("images").and_then(Value::as_array) {
+            for it in arr {
+                let base = it.get("urlbase").and_then(Value::as_str).unwrap_or_default();
+                if base.is_empty() {
+                    continue;
+                }
+                let full = format!("https://www.bing.com{base}_UHD.jpg");
+                let thumb = format!("https://www.bing.com{base}_1920x1080.jpg");
+                let title = it.get("title").and_then(Value::as_str).unwrap_or("Bing 4K");
+                let date = it.get("startdate").and_then(Value::as_str).unwrap_or_default();
+                out.push(WallpaperItem {
+                    id: format!("bing-{date}"),
+                    url: full,
+                    thumb,
+                    resolution: "3840x2160 (UHD)".into(),
+                    category: title.to_string(),
+                    views: 0,
+                    colors: vec![],
+                });
+            }
+        }
+        return Ok(out);
+    }
+
+    if source == "konachan" {
+        let mut tags = vec!["rating:safe".to_string()];
+        if !query.trim().is_empty() {
+            tags.push(query.trim().replace(' ', "_"));
+        }
+        let encoded_tags: String = url::form_urlencoded::byte_serialize(tags.join(" ").as_bytes()).collect();
+        let url = format!("https://konachan.net/post.json?limit=24&page={}&tags={encoded_tags}", page.max(1));
+        let text = router.get_text(RoutePolicy::Proxy, &url, &opts).await?;
+        let arr: Vec<Value> = serde_json::from_str(&text)
+            .map_err(|e| FluxError::ParseError(format!("Konachan 解析失败：{e}")))?;
+        let mut out = Vec::new();
+        for it in arr {
+            let full = it.get("file_url").and_then(Value::as_str).unwrap_or_default();
+            let thumb = it
+                .get("sample_url")
+                .or_else(|| it.get("preview_url"))
+                .and_then(Value::as_str)
+                .unwrap_or(full);
+            let w = it.get("width").and_then(Value::as_u64).unwrap_or(0);
+            let h = it.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let id = it.get("id").and_then(Value::as_u64).unwrap_or(0);
+            if !full.is_empty() {
+                out.push(WallpaperItem {
+                    id: format!("kona-{id}"),
+                    url: full.to_string(),
+                    thumb: thumb.to_string(),
+                    resolution: if w > 0 && h > 0 { format!("{w}x{h}") } else { "HD".into() },
+                    category: "anime".into(),
+                    views: it.get("score").and_then(Value::as_u64).unwrap_or(0),
+                    colors: vec![],
+                });
+            }
+        }
+        return Ok(out);
+    }
+
     let cats = match categories {
         "anime" => "010",
         "general" => "100",
@@ -77,13 +156,12 @@ pub async fn search_wallpapers(
         let c = color.trim().trim_start_matches('#');
         url.push_str(&format!("&colors={c}"));
     }
-    let mut headers = HashMap::new();
-    headers.insert("User-Agent".into(), "FluxPlay/0.2".into());
-    let opts = RequestOptions {
-        headers,
-        timeout: Duration::from_secs(12),
-        max_retries: 0,
-    };
+    if !atleast.trim().is_empty() {
+        url.push_str(&format!("&atleast={}", atleast.trim()));
+    }
+    if !ratios.trim().is_empty() {
+        url.push_str(&format!("&ratios={}", ratios.trim()));
+    }
     let text = router.get_text(RoutePolicy::Proxy, &url, &opts).await?;
     let v: Value = serde_json::from_str(&text)
         .map_err(|e| FluxError::ParseError(format!("Wallhaven 解析失败：{e}")))?;
@@ -121,52 +199,95 @@ pub async fn search_wallpapers(
     Ok(out)
 }
 
-/// Downloads a wallpaper (if remote URL) into `downloads/壁纸/` and applies it to all desktops.
+/// Lists connected desktop monitors (`-1` means all monitors).
+pub fn list_desktop_monitors() -> Vec<Value> {
+    let mut out = vec![json!({ "index": -1, "name": "所有显示器" })];
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(res) = std::process::Command::new("osascript")
+            .args(["-e", r#"tell application "System Events" to count of desktops"#])
+            .output()
+        {
+            let count = String::from_utf8_lossy(&res.stdout)
+                .trim()
+                .parse::<i32>()
+                .unwrap_or(1)
+                .clamp(1, 8);
+            for i in 0..count {
+                out.push(json!({ "index": i, "name": if i == 0 { "主显示器 (屏 1)".to_string() } else { format!("副显示器 (屏 {})", i + 1) } }));
+            }
+            return out;
+        }
+    }
+    out.push(json!({ "index": 0, "name": "主显示器 (屏 1)" }));
+    out
+}
+
+/// Downloads a wallpaper into `downloads/壁纸/` without applying it as desktop background.
+pub async fn download_wallpaper_only(
+    router: &NetworkRouter,
+    download_dir: &Path,
+    url: &str,
+    name: &str,
+) -> FluxResult<String> {
+    let dir = download_dir.join("壁纸");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| FluxError::Network(format!("创建壁纸目录失败：{e}")))?;
+    let ext = if url.ends_with(".png") { "png" } else { "jpg" };
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(40)
+        .collect();
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let file = dir.join(format!("{}_{stamp}.{ext}", if safe.is_empty() { "waifu" } else { &safe }));
+    let mut headers = HashMap::new();
+    headers.insert("User-Agent".into(), "FluxPlay/0.2".into());
+    let policy = if url.contains("bing.com") { RoutePolicy::Direct } else { RoutePolicy::Proxy };
+    let resp = router
+        .get_bytes_range(policy, url, 0, None, &headers, Duration::from_secs(25))
+        .await?;
+    tokio::fs::write(&file, &resp.body)
+        .await
+        .map_err(|e| FluxError::Network(format!("保存壁纸失败：{e}")))?;
+    Ok(file.to_string_lossy().to_string())
+}
+
+/// Downloads a wallpaper (if remote URL) into `downloads/壁纸/` and applies it to the chosen monitor (`-1` = all).
 pub async fn set_desktop_wallpaper(
     router: &NetworkRouter,
     download_dir: &Path,
     url_or_path: &str,
     name: &str,
+    monitor_index: i32,
 ) -> FluxResult<String> {
     let target_path = if url_or_path.starts_with("http://") || url_or_path.starts_with("https://") {
-        let dir = download_dir.join("壁纸");
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .map_err(|e| FluxError::Network(format!("创建壁纸目录失败：{e}")))?;
-        let ext = if url_or_path.ends_with(".png") { "png" } else { "jpg" };
-        let safe: String = name
-            .chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .take(40)
-            .collect();
-        let stamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let file = dir.join(format!("{}_{stamp}.{ext}", if safe.is_empty() { "waifu" } else { &safe }));
-        let mut headers = HashMap::new();
-        headers.insert("User-Agent".into(), "FluxPlay/0.2".into());
-        let resp = router
-            .get_bytes_range(RoutePolicy::Proxy, url_or_path, 0, None, &headers, Duration::from_secs(25))
-            .await?;
-        tokio::fs::write(&file, &resp.body)
-            .await
-            .map_err(|e| FluxError::Network(format!("保存壁纸失败：{e}")))?;
-        file.to_string_lossy().to_string()
+        download_wallpaper_only(router, download_dir, url_or_path, name).await?
     } else {
         url_or_path.trim().to_string()
     };
 
-    apply_os_wallpaper(&target_path)?;
+    apply_os_wallpaper(&target_path, monitor_index)?;
     Ok(target_path)
 }
 
-fn apply_os_wallpaper(path: &str) -> FluxResult<()> {
+fn apply_os_wallpaper(path: &str, monitor_index: i32) -> FluxResult<()> {
     #[cfg(target_os = "macos")]
     {
         let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!(
-            r#"tell application "System Events" to tell every desktop to set picture to "{escaped}""#
-        );
+        let script = if monitor_index >= 0 {
+            format!(
+                r#"tell application "System Events" to set picture of desktop {} to "{escaped}""#,
+                monitor_index + 1
+            )
+        } else {
+            format!(
+                r#"tell application "System Events" to tell every desktop to set picture to "{escaped}""#
+            )
+        };
         let st = std::process::Command::new("osascript")
             .args(["-e", &script])
             .status()
@@ -178,6 +299,7 @@ fn apply_os_wallpaper(path: &str) -> FluxResult<()> {
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = monitor_index;
         use std::os::windows::process::CommandExt;
         let escaped = path.replace('\'', "''");
         let ps = format!(
@@ -191,6 +313,7 @@ fn apply_os_wallpaper(path: &str) -> FluxResult<()> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = monitor_index;
         let uri = format!("file://{path}");
         let _ = std::process::Command::new("gsettings")
             .args(["set", "org.gnome.desktop.background", "picture-uri", &uri])

@@ -1420,26 +1420,48 @@ impl FluxEngine {
 
     // ---- Non-Video Entertainment Plaza (WaifuX Wallpapers, Global Radio, Hot Boards, Local Ebook) ----
 
-    /// Searches Wallhaven 4K/8K wallpapers by query, category, sorting, color, and page.
+    /// Searches wallpapers across Wallhaven (4K/8K), Bing Daily 4K UHD, and Konachan Safe.
     pub async fn search_wallpapers(
         this: Instance<Self>,
+        source: String,
         query: String,
         categories: String,
         sorting: String,
         color: String,
+        atleast: String,
+        ratios: String,
         page: u32,
     ) -> String {
         Self::run(this, |core| async move {
-            plaza::search_wallpapers(&core.router, &query, &categories, &sorting, &color, page).await
+            plaza::search_wallpapers(&core.router, &source, &query, &categories, &sorting, &color, &atleast, &ratios, page).await
         })
         .await
     }
 
-    /// Downloads (if remote) and sets the OS desktop wallpaper across monitors.
-    pub async fn set_desktop_wallpaper(this: Instance<Self>, url_or_path: String, name: String) -> String {
+    /// Lists connected desktop monitors for per-screen wallpaper assignment.
+    pub fn list_desktop_monitors(&self) -> String {
+        answer(Ok(plaza::list_desktop_monitors()))
+    }
+
+    /// Downloads a wallpaper into `downloads/壁纸/` without applying it immediately.
+    pub async fn download_wallpaper(this: Instance<Self>, url: String, name: String) -> String {
         Self::run(this, |core| async move {
             let dir = core.downloads.download_dir();
-            plaza::set_desktop_wallpaper(&core.router, &dir, &url_or_path, &name).await
+            plaza::download_wallpaper_only(&core.router, &dir, &url, &name).await
+        })
+        .await
+    }
+
+    /// Downloads (if remote) and sets the OS desktop wallpaper on the chosen monitor (`-1` = all).
+    pub async fn set_desktop_wallpaper(
+        this: Instance<Self>,
+        url_or_path: String,
+        name: String,
+        monitor_index: i32,
+    ) -> String {
+        Self::run(this, |core| async move {
+            let dir = core.downloads.download_dir();
+            plaza::set_desktop_wallpaper(&core.router, &dir, &url_or_path, &name, monitor_index).await
         })
         .await
     }
