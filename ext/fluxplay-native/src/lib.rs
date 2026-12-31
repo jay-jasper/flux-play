@@ -1341,10 +1341,12 @@ impl FluxEngine {
 
     // ---- Public Tunnel, Offline TTS/AI, Rule Patrol, Growth Report & Obsidian ----
 
+    /// Reports status of the public HTTPS tunnel (`cloudflared` or `tailscale`).
     pub fn tunnel_status(&self) -> String {
         answer(Ok(self.core.tunnel.status()))
     }
 
+    /// Starts a public HTTPS tunnel (`"cloudflared"` or `"tailscale"`) forwarding to the LAN Web server.
     pub async fn tunnel_start(this: Instance<Self>, provider: String) -> String {
         Self::run(this, |core| async move {
             let lan = core.lan_web.status();
@@ -1354,18 +1356,22 @@ impl FluxEngine {
         .await
     }
 
+    /// Stops any active public tunnel process.
     pub fn tunnel_stop(&self) -> String {
         answer(Ok(self.core.tunnel.stop()))
     }
 
+    /// Speaks text offline via the OS native TTS engine (macOS `say`, Windows SAPI, Linux `espeak-ng`).
     pub fn native_tts_speak(&self, text: String, lang: String) -> String {
         answer(tools::native_tts_speak(&text, &lang))
     }
 
+    /// Detects locally installed offline AI tools (`whisper-cpp`, `ollama`, native TTS).
     pub fn detect_local_ai(&self) -> String {
         answer(Ok(tools::detect_local_ai()))
     }
 
+    /// Patrols all enabled third-party rules for latency/availability and optionally disables dead ones.
     pub async fn patrol_rules(this: Instance<Self>, disable_dead: bool) -> String {
         Self::run(this, |core| async move {
             Ok(tools::patrol_rules(&core, disable_dead).await)
@@ -1373,12 +1379,22 @@ impl FluxEngine {
         .await
     }
 
+    /// Computes a personal viewing & foreign-language learning growth report with a 28-day heatmap.
     pub fn growth_report(&self) -> String {
         answer(Ok(tools::growth_report(&self.core)))
     }
 
+    /// Exports a YAML-frontmatter Markdown note into `<vault_dir>/FluxPlay/<title>.md`.
     pub fn export_obsidian_note(&self, vault_dir: String, title: String, markdown: String) -> String {
         answer(tools::export_obsidian_note(&vault_dir, &title, &markdown))
+    }
+
+    /// Checks GitHub Releases for a newer version of FluxPlay.
+    pub async fn check_update(this: Instance<Self>, repo: String, current_version: String) -> String {
+        Self::run(this, |core| async move {
+            tools::check_github_update(&core.router, &repo, &current_version).await
+        })
+        .await
     }
 }
 

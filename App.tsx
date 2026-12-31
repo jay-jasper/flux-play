@@ -1,6 +1,7 @@
 import { Text, View, mount, untracked } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { AudioBar } from "./src/components/AudioBar";
+import { CommandPalette, paletteOpen } from "./src/components/CommandPalette";
 import { DisguiseOverlay } from "./src/components/DisguiseOverlay";
 import { SniffHost } from "./src/components/SniffHost";
 import { WebVisionHost } from "./src/components/WebVisionHost";
@@ -41,6 +42,7 @@ import { restoreAi } from "./src/stores/ai";
 import { restoreStudy } from "./src/stores/study";
 import { restoreSync } from "./src/stores/sync";
 import { restoreTracker } from "./src/stores/tracker";
+import { restorePlaylists } from "./src/stores/playlists";
 import { takeRules } from "./src/stores/rules";
 import { restoreSettings } from "./src/stores/settings";
 import { aurora, glass } from "./src/ui/glass";
@@ -58,6 +60,7 @@ restoreAi();
 restoreStudy();
 restoreSync();
 restoreTracker();
+restorePlaylists();
 startAnimeNewsWatcher();
 restoreAccounts();
 loadHistory();
@@ -165,6 +168,7 @@ function App() {
       {!playing() ? null : tall() ? <ShortPlayer /> : <VideoPlayer />}
       {site() ? <SiteStage /> : null}
       {shortcutsOpen() ? <Shortcuts /> : null}
+      {paletteOpen() ? <CommandPalette /> : null}
       {asking() ? <SignInSheet /> : null}
       {dragging() ? <DropHere /> : null}
       {disguised() ? <DisguiseOverlay /> : null}

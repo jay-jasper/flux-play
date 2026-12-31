@@ -1031,3 +1031,52 @@ async fn roleplay_with_ai(core: &Core, words: &[String], history: &[Value]) -> F
     };
     call_ai_json(core, &sys, msgs).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn party_room_and_remote_commands_roundtrip() {
+        let mgr = LanWebManager::new();
+        assert!(mgr.get_now_playing().is_none());
+        mgr.set_now_playing(json!({ "title": "葬送的芙莉莲", "position": 42.5 }));
+        assert_eq!(mgr.get_now_playing().unwrap()["title"], "葬送的芙莉莲");
+
+        mgr.push_remote_command(json!({ "action": "toggle_play" }));
+        mgr.push_remote_command(json!({ "action": "seek_delta", "value": 10 }));
+        let cmds = mgr.drain_remote_commands();
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0]["action"], "toggle_play");
+        assert!(mgr.drain_remote_commands().is_empty());
+
+        let room = mgr.upsert_party(PartyRoom {
+            room_id: "R1024".into(),
+            host: "房主".into(),
+            platform: "bangumi".into(),
+            item_id: "123".into(),
+            episode_id: "1".into(),
+            title: "测试番剧".into(),
+            seconds: 120.0,
+            paused: false,
+            updated_at: 1,
+            messages: vec![],
+        });
+        assert_eq!(room.room_id, "R1024");
+        let after = mgr.push_party_chat("R1024", "小明".into(), "前方高能！".into()).unwrap();
+        assert_eq!(after.messages.len(), 1);
+        assert_eq!(after.messages[0].text, "前方高能！");
+    }
+
+    #[test]
+    fn pin_authorization_checks_query_and_cookie() {
+        let mut h = HashMap::new();
+        let mut q = HashMap::new();
+        assert!(!is_authorized(&h, &q, "2468"));
+        q.insert("pin".into(), "2468".into());
+        assert!(is_authorized(&h, &q, "2468"));
+        q.clear();
+        h.insert("cookie".into(), "foo=1; flux_pin=2468; bar=2".into());
+        assert!(is_authorized(&h, &q, "2468"));
+    }
+}

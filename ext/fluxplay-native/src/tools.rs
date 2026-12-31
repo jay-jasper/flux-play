@@ -895,6 +895,42 @@ pub fn export_obsidian_note(vault_dir: &str, title: &str, markdown: &str) -> Flu
     Ok(path.to_string_lossy().to_string())
 }
 
+/// Checks GitHub Releases API for the latest tag and release notes.
+pub async fn check_github_update(
+    router: &NetworkRouter,
+    repo: &str,
+    current_version: &str,
+) -> FluxResult<Value> {
+    let clean_repo = repo.trim().trim_matches('/');
+    if clean_repo.is_empty() || !clean_repo.contains('/') {
+        return Err(FluxError::InvalidArgument("仓库格式应为 owner/repo".into()));
+    }
+    let url = format!("https://api.github.com/repos/{clean_repo}/releases/latest");
+    let mut headers = HashMap::new();
+    headers.insert("User-Agent".into(), "FluxPlay-Updater".into());
+    headers.insert("Accept".into(), "application/vnd.github+json".into());
+    let opts = RequestOptions {
+        headers,
+        timeout: Duration::from_secs(10),
+        max_retries: 0,
+    };
+    let text = router.get_text(RoutePolicy::Proxy, &url, &opts).await?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| FluxError::ParseError(format!("解析 GitHub Release 失败：{e}")))?;
+    let tag = v.get("tag_name").and_then(Value::as_str).unwrap_or_default();
+    let latest = tag.trim_start_matches('v');
+    let cur = current_version.trim().trim_start_matches('v');
+    let has_update = !latest.is_empty() && latest != cur;
+    Ok(json!({
+        "has_update": has_update,
+        "current": cur,
+        "latest": latest,
+        "name": v.get("name").and_then(Value::as_str).unwrap_or(tag),
+        "url": v.get("html_url").and_then(Value::as_str).unwrap_or_default(),
+        "notes": v.get("body").and_then(Value::as_str).unwrap_or_default().chars().take(600).collect::<String>(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

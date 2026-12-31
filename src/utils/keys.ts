@@ -1,5 +1,6 @@
 import { keymap, untracked } from "nsh";
 import { closeLive } from "../components/LiveStage";
+import { paletteOpen, togglePalette } from "../components/CommandPalette";
 import { closePlayer, isFullScreen, toggleFullScreen } from "../components/VideoPlayer";
 import { asking } from "../stores/accounts";
 import { closeAnime, closeSite, site } from "../stores/anime";
@@ -52,6 +53,7 @@ function upDown(by: 1 | -1) {
 
 /** Closes what is on top: the sign-in, the list of keys, full screen, then the player or novel. */
 export function back() {
+  if (untracked(paletteOpen)) return paletteOpen.set(false);
   if (untracked(asking)) return asking.set("");
   if (untracked(shortcutsOpen)) return shortcutsOpen.set(false);
   if (untracked(site)) return closeSite();
@@ -73,6 +75,7 @@ export function bindKeys() {
       ...Object.fromEntries(MAIN_SCREENS.map((s, i) => [`mod+${i + 1}`, () => go(s)])),
       "mod+0": () => go("home"),
       "mod+/": () => shortcutsOpen.update((o) => !o),
+      "mod+k": togglePalette,
       "mod+shift+h": hideNow,
       "mod+shift+w": toggleDisguise,
       "mod+shift+o": toggleOfficeMode,

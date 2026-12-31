@@ -1,125 +1,96 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { Scroll, Text, View, signal, untracked } from "nsh";
 import { Button, Input } from "nsh/base";
-import {
-  commandPaletteOpen,
-  NAV_GROUPS,
-  selectMode,
-  shortcutsOpen,
-  toggleStealthMode,
-  toggleTheaterMode,
-  toggleTheme,
-} from "../stores/appStore";
-import { glass } from "../styles/glass";
+import { api, message } from "../bridge/engine";
+import { go, say, type Screen } from "../stores/app";
+import { toggleDisguise, toggleOfficeMode } from "../stores/office";
+import { item, openVideo } from "../stores/player";
+import { addToPlaylist, createPlaylist, playPlaylist, playlists } from "../stores/playlists";
+import * as study from "../stores/study";
+import { glass } from "../ui/glass";
+import { FIELD, TextButton } from "../ui/kit";
 
-interface PaletteAction {
+export const paletteOpen = signal(false);
+
+interface ActionItem {
   id: string;
   title: string;
-  hint: string;
+  sub: string;
   run: () => void;
 }
 
+export function togglePalette() {
+  paletteOpen.update((v) => !v);
+}
+
+/** Global Cmd+K / Ctrl+K Spotlight Command Palette. */
 export function CommandPalette() {
-  if (!commandPaletteOpen()) {
-    return <View />;
-  }
+  const q = signal("");
+  const plName = signal("");
 
-  const query = signal<string>("");
-
-  const allActions: PaletteAction[] = [
-    ...NAV_GROUPS.flatMap((g) =>
-      g.modes.map((m) => ({
-        id: `mode:${m.key}`,
-        title: `切换到 ${m.label}`,
-        hint: `${g.label} · ${g.shortcut}`,
+  const baseActions = (): ActionItem[] => [
+    { id: "go-home", title: "前往首页", sub: "聚合推荐与搜索", run: () => go("home") },
+    { id: "go-anime", title: "前往番剧放送表", sub: "Bangumi 每日新番与一键追番", run: () => go("anime") },
+    { id: "go-study", title: "打开 AI 外语学习中心", sub: `待复习 ${study.dueCards().length} 张 · 口语陪练 · 成长热力图`, run: () => go("study") },
+    { id: "go-sources", title: "打开片源管理 & 规则调试器", sub: "Rule Playground · 死源自动巡检", run: () => go("sources") },
+    { id: "go-local", title: "打开本地视频海报墙", sub: "智能刮削海报 · MKV 边放边转", run: () => go("local") },
+    { id: "go-fav", title: "打开收藏夹 & 自定义片单", sub: `${playlists().length} 个自定义片单`, run: () => go("favorites") },
+    { id: "go-settings", title: "打开设置", sub: "局域网 PWA · 公网穿透 · 同步 · 体检", run: () => go("settings") },
+    { id: "boss-disguise", title: "一键老板键伪装 (Cmd+Shift+W)", sub: "立即切换为工作界面伪装", run: () => toggleDisguise() },
+    { id: "boss-office", title: "切换办公隐身模式 (Cmd+Shift+O)", sub: "Dock 隐身 + 防共享屏幕录屏", run: () => toggleOfficeMode() },
+    {
+      id: "lan-start",
+      title: "一键启动局域网随身影院 (手机 PWA)",
+      sub: "端口 18999 · 手机浏览器扫码即连",
+      run: () => {
+        void api
+          .lanWebStart(18999, "")
+          .then((st) => say(`随身影院已启动：${st.url}`))
+          .catch((e) => say(message(e)));
+      },
+    },
+    {
+      id: "tunnel-cf",
+      title: "开启 Cloudflare 公网 HTTPS 安全隧道",
+      sub: "出门在外也能连家里电脑看片/复习",
+      run: () => {
+        void api
+          .tunnelStart("cloudflared")
+          .then((st) => say(`公网隧道已开启：${st.url}`))
+          .catch((e) => say(message(e)));
+      },
+    },
+    ...playlists().map((pl) => ({
+      id: `pl-${pl.id}`,
+      title: `播放片单：${pl.name}`,
+      sub: `${pl.items.length} 个视频`,
+      run: () => playPlaylist(pl),
+    })),
+    ...study
+      .cards()
+      .slice(0, 8)
+      .map((c) => ({
+        id: `word-${c.id}`,
+        title: `生词朗读：${c.word}（${c.meaning}）`,
+        sub: c.sentence || c.animeTitle,
         run: () => {
-          selectMode(m.key);
-          commandPaletteOpen.set(false);
+          api.nativeTtsSpeak(c.sentence || c.word);
+          say(`正在朗读：${c.word}`);
         },
       })),
-    ),
-    {
-      id: "mode:library",
-      title: "打开历史与收藏中心",
-      hint: "本机持久化",
-      run: () => {
-        selectMode("library");
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "mode:downloads",
-      title: "打开下载管理中心",
-      hint: "无水印并发下载",
-      run: () => {
-        selectMode("downloads");
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "mode:plugins",
-      title: "打开插件市场 (HostGuard)",
-      hint: "懂片帝 / 小红书 / 知乎",
-      run: () => {
-        selectMode("plugins");
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "mode:settings",
-      title: "打开设置与系统诊断",
-      hint: "代理 / Cookie / 诊断",
-      run: () => {
-        selectMode("settings");
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "act:theme",
-      title: "切换双主题（纯黑黑洞 / 极净瓷白）",
-      hint: "外观",
-      run: () => {
-        toggleTheme();
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "act:theater",
-      title: "切换影院沉浸模式",
-      hint: "T",
-      run: () => {
-        toggleTheaterMode();
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "act:stealth",
-      title: "开启隐身模式（暂停并遮罩）",
-      hint: "老板键",
-      run: () => {
-        toggleStealthMode();
-        commandPaletteOpen.set(false);
-      },
-    },
-    {
-      id: "act:shortcuts",
-      title: "查看全部全局快捷键",
-      hint: "⌘/",
-      run: () => {
-        commandPaletteOpen.set(false);
-        shortcutsOpen.set(true);
-      },
-    },
   ];
 
-  const matched = () => {
-    const q = query().trim().toLowerCase();
-    if (!q) return allActions;
-    return allActions.filter(
-      (a) => a.title.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q),
-    );
+  const filtered = () => {
+    const s = q().trim().toLowerCase();
+    const all = baseActions();
+    if (!s) return all.slice(0, 12);
+    return all.filter((a) => a.title.toLowerCase().includes(s) || a.sub.toLowerCase().includes(s)).slice(0, 14);
   };
 
-  const g = glass();
+  function exec(a: ActionItem) {
+    paletteOpen.set(false);
+    q.set("");
+    a.run();
+  }
 
   return (
     <View
@@ -129,81 +100,67 @@ export function CommandPalette() {
         left: 0,
         right: 0,
         bottom: 0,
+        backgroundColor: "rgba(3, 6, 12, 0.62)",
         alignItems: "center",
-        justifyContent: "center",
-        padding: 20,
-        ...g.modalBackdrop,
+        paddingTop: 84,
+        zIndex: 95,
       }}
     >
-      <View
-        macos={{ backdrop: { material: "hudWindow", blending: "withinWindow", state: "active" } }}
-        style={{
-          width: 500,
-          maxWidth: "100%",
-          maxHeight: 460,
-          padding: 18,
-          borderRadius: 24,
-          gap: 12,
-          ...g.modalSheet,
-        }}
-      >
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-          <Text class="text-foreground" style={{ fontSize: 16, fontWeight: "700" }}>
-            快捷命令面板 (⌘K)
-          </Text>
-          <Button
-            onPress={() => commandPaletteOpen.set(false)}
-            style={{ paddingVertical: 5, paddingHorizontal: 11, borderRadius: 10, ...g.glassPill }}
-          >
-            <Text class="text-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-              关闭
-            </Text>
-          </Button>
+      <View style={{ ...glass("sheet"), width: 560, maxHeight: 520, borderRadius: 24, padding: 16, gap: 12 }}>
+        <View class="flex-row items-center" style={{ gap: 8 }}>
+          <Input
+            class={FIELD}
+            accessibilityLabel="命令面板搜索"
+            placeholder="输入命令、页面、片单或生词… (Esc 关闭)"
+            value={q()}
+            onChange={(e) => q.set(e.value)}
+            onSubmit={() => {
+              const first = filtered()[0];
+              if (first) exec(first);
+            }}
+          />
+          <TextButton label="关闭" onPress={() => paletteOpen.set(false)} />
         </View>
-
-        <Input
-          value={query()}
-          placeholder="输入平台名或命令（如 红果 / 直播 / 主题 / 历史）..."
-          autoFocus={true}
-          onChange={(e) => query.set(e.value)}
-          onSubmit={() => {
-            const first = matched()[0];
-            if (first) first.run();
-          }}
-          style={{
-            paddingVertical: 10,
-            paddingHorizontal: 14,
-            borderRadius: 13,
-            fontSize: 13,
-            ...g.glassPill,
-          }}
-          class="text-foreground"
-        />
-
-        <Scroll style={{ flex: 1 }}>
-          <View style={{ gap: 7 }}>
-            {matched().map((item) => (
-              <Button
-                onPress={item.run}
-                style={{
-                  paddingVertical: 9,
-                  paddingHorizontal: 12,
-                  borderRadius: 12,
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  ...g.glassPill,
+        {item() ? (
+          <View class="flex-row items-center bg-muted rounded-xl" style={{ padding: 8, gap: 8 }}>
+            <Text class="text-[12px] text-muted-foreground">将当前视频加入片单：</Text>
+            <Input
+              class={FIELD}
+              accessibilityLabel="新建片单名"
+              placeholder="新建片单名…"
+              value={plName()}
+              onChange={(e) => plName.set(e.value)}
+              onSubmit={() => {
+                if (untracked(plName).trim()) {
+                  createPlaylist(untracked(plName));
+                  const newest = untracked(playlists)[0];
+                  if (newest && untracked(item)) addToPlaylist(newest.id, untracked(item)!);
+                  plName.set("");
+                }
+              }}
+            />
+            {playlists().slice(0, 2).map((pl) => (
+              <TextButton
+                label={`+ ${pl.name}`}
+                onPress={() => {
+                  const cur = untracked(item);
+                  if (cur) addToPlaylist(pl.id, cur);
                 }}
-              >
-                <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "500" }}>
-                  {item.title}
-                </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                  {item.hint}
-                </Text>
-              </Button>
+              />
             ))}
           </View>
+        ) : null}
+        <Scroll class="flex-1" contentStyle={{ gap: 4 }}>
+          {filtered().map((a) => (
+            <Button
+              onPress={() => exec(a)}
+              class="rounded-xl hover:bg-accent"
+              style={{ paddingHorizontal: 12, paddingVertical: 10, alignItems: "flex-start", gap: 2 }}
+            >
+              <Text class="text-[14px] font-medium text-foreground">{a.title}</Text>
+              <Text class="text-[12px] text-muted-foreground line-clamp-1">{a.sub}</Text>
+            </Button>
+          ))}
         </Scroll>
       </View>
     </View>

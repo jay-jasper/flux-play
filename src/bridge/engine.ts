@@ -328,6 +328,14 @@ export interface GrowthReport {
   top_platforms: { name: string; count: number }[];
   heatmap_28d: number[];
 }
+export interface UpdateInfo {
+  has_update: boolean;
+  current: string;
+  latest: string;
+  name: string;
+  url: string;
+  notes: string;
+}
 export interface DavEntry {
   name: string;
   href: string;
@@ -554,4 +562,6 @@ export const api = {
   growthReport: () => open<GrowthReport>(native().growthReport()),
   exportObsidianNote: (vaultDir: string, title: string, markdown: string) =>
     open<string>(native().exportObsidianNote(vaultDir, title, markdown)),
+  checkUpdate: (repo: string, currentVersion: string) =>
+    wait<UpdateInfo>(native().checkUpdate(repo, currentVersion)),
 };

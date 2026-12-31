@@ -894,13 +894,52 @@ function Storage() {
 
 function About() {
   const where = told(() => api.paths(), NOWHERE);
+  const repo = signal(saved("update_repo") || "");
+  const checking = signal(false);
+  const info = signal<{ has_update: boolean; current: string; latest: string; name: string; url: string; notes: string } | null>(null);
+
+  async function checkNow() {
+    const r = repo().trim();
+    if (!r) return say("请先填写 GitHub 仓库（如 owner/fluxplay）");
+    save("update_repo", r);
+    checking.set(true);
+    try {
+      const res = await api.checkUpdate(r, appInfo().version ?? "0.2.0");
+      info.set(res);
+      say(res.has_update ? `发现新版本 v${res.latest}` : `当前已是最新版本 (v${res.current})`);
+    } catch (e) {
+      say(`检查更新失败：${message(e)}`);
+    } finally {
+      checking.set(false);
+    }
+  }
+
   return (
     <>
       <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 32, gap: 8 }}>
         <Image src={appIcon} style={{ width: 72, height: 72, marginBottom: 8 }} />
         <Text class="text-[20px] font-bold text-foreground">FluxPlay</Text>
-        <Text class="text-[13px] text-muted-foreground">{`版本 ${appInfo().version ?? "开发版"}`}</Text>
+        <Text class="text-[13px] text-muted-foreground">{`版本 ${appInfo().version ?? "0.2.0"}`}</Text>
       </View>
+      <Group title="软件更新（GitHub Releases）">
+        <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
+          <View class="flex-row items-center" style={{ gap: 8 }}>
+            <Input class={FIELD} accessibilityLabel="GitHub 仓库" placeholder="owner/fluxplay" value={repo()} onChange={(e) => repo.set(e.value)} onSubmit={() => void checkNow()} />
+            <TextButton kind="primary" label={checking() ? "检查中…" : "检查更新"} disabled={checking()} onPress={() => void checkNow()} />
+          </View>
+          {info() ? (
+            <View class="bg-muted rounded-xl" style={{ padding: 12, gap: 6 }}>
+              <View class="flex-row items-center justify-between">
+                <Text class="text-[13px] font-semibold text-foreground">
+                  {info()!.has_update ? `新版本可用：${info()!.name} (v${info()!.latest})` : `已是最新版本 (v${info()!.current})`}
+                </Text>
+                {info()!.url ? <TextButton label="前往下载" onPress={() => void openUrl(info()!.url)} /> : null}
+              </View>
+              {info()!.notes ? <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{info()!.notes}</Text> : null}
+            </View>
+          ) : null}
+        </View>
+      </Group>
       <Group>
         <Row first title="数据文件" hint={where.data_path}>
           <TextButton icon="folder" label="打开所在文件夹" onPress={() => openPath(where.data_path.replace(/[\\/][^\\/]*$/, "")).catch((e) => say(message(e)))} />
