@@ -545,3 +545,96 @@ async fn rss_magnet_probe_search_episodes_and_stremio_bt() {
     assert_eq!(src2.mime_type, "application/x-bittorrent");
     assert_eq!(src2.urls[0], "https://mikan.example/ep2.torrent");
 }
+
+fn js_pages(path: &str, got: &str) -> Option<String> {
+    let low = got.to_lowercase();
+    let host = low.lines().find_map(|l| l.strip_prefix("host: ")).unwrap_or_default().to_string();
+    let (route, _) = path.split_once('?').unwrap_or((path, ""));
+    Some(match route {
+        "/miru/search" => r#"<div class="item"><a href="/miru/detail/1"><span>电锯人</span></a></div>"#.into(),
+        "/miru/detail/1" => r#"{"eps":[{"name":"第1话","url":"/miru/watch/1"}]}"#.into(),
+        "/miru/watch/1" => format!(r#"{{"url":"http://{host}/miru/1.m3u8"}}"#),
+        "/miru/1.m3u8" if low.contains("referer: https://miru.example/") => "#EXTM3U\n".into(),
+        "/sora/manifest.json" => format!(r#"{{"sourceName":"Sora番剧","baseUrl":"http://{host}","scriptUrl":"http://{host}/sora/mod.js"}}"#),
+        "/sora/mod.js" => format!(r#"
+async function searchResults(keyword) {{
+  const res = await fetchv2("http://{host}/sora/search?q=" + encodeURIComponent(keyword));
+  const data = await res.json();
+  return JSON.stringify(data.list.map(x => ({{ title: x.n, href: x.u, image: "" }})));
+}}
+async function extractEpisodes(url) {{
+  const res = await fetchv2(url);
+  const data = await res.json();
+  return JSON.stringify(data.eps.map((e, i) => ({{ number: i + 1, href: e.u }})));
+}}
+async function extractStreamUrl(url) {{
+  const res = await fetchv2(url);
+  const data = await res.json();
+  return JSON.stringify({{ stream: data.m3u8, headers: {{ "X-Sora": "ok" }} }});
+}}
+"#),
+        "/sora/search" => format!(r#"{{"list":[{{"n":"间谍过家家","u":"http://{host}/sora/ep/5"}}]}}"#),
+        "/sora/ep/5" => format!(r#"{{"eps":[{{"u":"http://{host}/sora/play/5-1"}}]}}"#),
+        "/sora/play/5-1" => format!(r#"{{"m3u8":"http://{host}/sora/5-1.m3u8"}}"#),
+        "/sora/5-1.m3u8" if low.contains("x-sora: ok") => "#EXTM3U\n".into(),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn js_sandbox_runs_miru_and_sora_extensions_end_to_end() {
+    let at = site(js_pages).await;
+    let rules = rules();
+
+    // 1. Pasted Miru extension script using Extension.request + querySelectorAll + watch headers
+    let miru_script = format!(r#"
+// ==MiruExtension==
+// @name         Miru测试源
+// @version      v0.0.1
+// @type         bangumi
+// @webSite      {at}
+// ==/MiruExtension==
+
+export default class extends Extension {{
+  async search(kw, page) {{
+    const html = await this.request("/miru/search?q=" + encodeURIComponent(kw));
+    const items = this.querySelectorAll(html, ".item a");
+    return items.map(a => ({{ title: a.text, url: a.getAttributeText("href"), cover: "" }}));
+  }}
+  async detail(url) {{
+    const data = await this.request(url);
+    return {{ episodes: [{{ title: "主线", urls: data.eps }}] }};
+  }}
+  async watch(url) {{
+    const data = await this.request(url);
+    return {{ url: data.url, headers: {{ Referer: "https://miru.example/" }} }};
+  }}
+}}
+"#);
+    assert_eq!(bring(&rules, &miru_script).await, (1, 0));
+    assert_eq!(rules.list()[0].format, Format::Js);
+    assert_eq!(rules.list()[0].name, "Miru测试源");
+    let found = rules.search("电锯人").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "电锯人");
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 1);
+    let stream = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/miru/1.m3u8")]);
+    assert_eq!(stream.headers["Referer"], "https://miru.example/");
+    rules.remove("").unwrap();
+
+    // 2. Remote Sora manifest JSON with scriptUrl using fetchv2
+    let manifest_url = format!("{at}/sora/manifest.json");
+    assert_eq!(bring(&rules, &manifest_url).await, (1, 0));
+    assert_eq!(rules.list()[0].format, Format::Js);
+    assert_eq!(rules.list()[0].name, "Sora番剧");
+    let found = rules.search("间谍").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "间谍过家家");
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.len(), 1);
+    let stream = play(&rules, &found[0].id, &eps[0].id).await.unwrap();
+    assert_eq!(stream.urls, [format!("{at}/sora/5-1.m3u8")]);
+    assert_eq!(stream.headers["X-Sora"], "ok");
+}

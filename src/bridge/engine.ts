@@ -188,7 +188,7 @@ export interface TvSite {
 /** A site the user added as a rule. */
 export interface SourceRule {
   name: string;
-  format: "kazumi" | "animeko" | "animekojson" | "stremio" | "maccms" | "custom" | "rss";
+  format: "kazumi" | "animeko" | "animekojson" | "stremio" | "maccms" | "custom" | "rss" | "js";
   site: string;
   off: boolean;
 }

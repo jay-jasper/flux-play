@@ -5,16 +5,25 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aes = "0.8"
 async-trait.workspace = true
 base64 = "0.22"
 flux-auth = { path = "../flux-auth" }
 flux-core = { path = "../flux-core" }
 flux-net = { path = "../flux-net" }
+flux-stream = { path = "../flux-stream" }
+encoding_rs = "0.8"
+fancy-regex = "0.14"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+hmac = "0.12"
 md-5 = "0.10"
+quick-xml = "0.37"
+rquickjs = "0.15"
+scraper = { version = "0.29", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-url.workspace = true
-
-[dev-dependencies]
 tokio.workspace = true
+tokio-tungstenite = { version = "0.30", default-features = false }
+url.workspace = true

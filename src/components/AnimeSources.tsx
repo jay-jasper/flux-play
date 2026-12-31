@@ -84,7 +84,7 @@ export function RuleAdder(p: { onAdded?: () => void }) {
   return (
     <View style={{ gap: 12 }}>
       <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>
-        支持 Kazumi 规则、Animeko 订阅、Stremio 插件、苹果CMS 接口、RSS/磁力源和自定义规则，格式会自动识别。
+        支持 Kazumi、Animeko、Stremio、苹果CMS、RSS/磁力、Miru/Sora JS 扩展和自定义规则，格式会自动识别。
       </Text>
       <View style={{ gap: 6 }}>
         <Text class="text-[12px] text-muted-foreground">常用公开番剧源（内置 BT 边下边播，一键添加）</Text>

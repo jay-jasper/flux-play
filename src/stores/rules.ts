@@ -100,6 +100,7 @@ export const FORMATS: Record<SourceRule["format"], string> = {
   maccms: "苹果CMS",
   custom: "自定义规则",
   rss: "RSS / 磁力",
+  js: "JS 扩展",
 };
 
 /** Built-in one-click public anime RSS/magnet sources. */
@@ -159,8 +160,10 @@ export function looksLike(text: string): string {
   if (/^stremio:|\/manifest\.json([?#]|$)/i.test(t)) return FORMATS.stremio;
   if (/\/api\.php\/provide\/vod/i.test(t)) return FORMATS.maccms;
   if (/(\/rss|page=rss|rss\.xml|torznab)/i.test(t)) return FORMATS.rss;
+  if (/==MiruExtension==|function\s+searchResults|\.js([?#]|$)/i.test(t)) return FORMATS.js;
   if (/^[[{]/.test(t)) {
     if (/"fluxplay"\s*:\s*"rule"/.test(t)) return FORMATS.custom;
+    if (/"scriptUrl"|"format"\s*:\s*"js"/.test(t)) return FORMATS.js;
     if (/"format"\s*:\s*"rss"|"rssUrl"/.test(t)) return FORMATS.rss;
     if (/"(api_site|sites)"/.test(t)) return FORMATS.maccms;
     return /"(factoryId|mediaSources)"/.test(t) ? FORMATS.animeko : /"search(URL|ApiConfig)"/.test(t) ? FORMATS.kazumi : "";

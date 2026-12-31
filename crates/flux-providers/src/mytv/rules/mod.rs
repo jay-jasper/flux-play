@@ -3,6 +3,7 @@
 
 mod address;
 mod custom;
+mod js;
 mod maccms;
 mod read;
 mod rss;
@@ -57,6 +58,8 @@ pub enum Format {
     Custom,
     /// RSS 2.0 / Atom / Torznab anime magnet & torrent feed.
     Rss,
+    /// Built-in QuickJS sandbox extension (Miru / Sora).
+    Js,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +169,7 @@ impl Rule {
             Format::MacCms => self.get("/api"),
             Format::Custom => custom::site_url(self),
             Format::Rss => self.get("/url"),
+            Format::Js => first_text(&self.rule, &["/website", "/scriptUrl"]),
         };
         // `{keyword}` may stand anywhere in it.
         url::Url::parse(&url).map(|u| format!("{}/", u.origin().ascii_serialization())).unwrap_or_default()
@@ -300,11 +304,18 @@ impl Rules {
     }
 
     async fn read(&self, what: &str) -> FluxResult<(Vec<Rule>, usize)> {
+        if let Some(rule) = js::from_script(what, "", "", "") {
+            return Ok((vec![rule], 0));
+        }
         let mut all = vec![];
         let mut skipped = 0;
         let addresses = address::all_in(what);
         if addresses.is_empty() {
             for v in pasted(what)? {
+                if let Some(rule) = js::from_manifest(self, &v, "").await {
+                    all.push(rule);
+                    continue;
+                }
                 let (more, bad) = rules_in(&v, "");
                 all.extend(more);
                 skipped += bad;
@@ -416,6 +427,9 @@ impl Rules {
             if let Some(rule) = rss::probe(self, address).await {
                 return Ok((vec![rule], 0));
             }
+            if let Some(rule) = js::probe(self, address).await {
+                return Ok((vec![rule], 0));
+            }
             return Err(problem.unwrap_or_else(|| nothing("这个地址里不是片源规则")));
         };
         // Kazumi's repositories list their rules by name, each in a file of its own.
@@ -431,14 +445,25 @@ impl Rules {
             }
         }
         let from = if first.iter().any(|v| v.get("resources").is_some()) { index.as_str() } else { address };
-        let each: Vec<_> = first.iter().map(|v| rules_in(v, from)).collect();
-        let skipped = each.iter().map(|e| e.1).sum();
-        let found: Vec<Rule> = each.into_iter().flat_map(|e| e.0).collect();
+        let mut found: Vec<Rule> = vec![];
+        let mut skipped = 0;
+        for v in &first {
+            if let Some(rule) = js::from_manifest(self, v, from).await {
+                found.push(rule);
+                continue;
+            }
+            let (more, bad) = rules_in(v, from);
+            found.extend(more);
+            skipped += bad;
+        }
         if found.is_empty() {
             if let Some(rule) = maccms::probe(self, address).await {
                 return Ok((vec![rule], 0));
             }
             if let Some(rule) = rss::probe(self, address).await {
+                return Ok((vec![rule], 0));
+            }
+            if let Some(rule) = js::probe(self, address).await {
                 return Ok((vec![rule], 0));
             }
         }
@@ -592,6 +617,7 @@ impl Rules {
             Format::MacCms => maccms::search(self, rule, words).await?,
             Format::Custom => custom::search(self, rule, words).await?,
             Format::Rss => rss::search(self, rule, words).await?,
+            Format::Js => js::search(self, rule, words).await?,
         };
         let mut seen = std::collections::HashSet::new();
         Ok(found
@@ -651,6 +677,7 @@ impl Rules {
             Format::MacCms => maccms::episodes(self, &rule, &at).await?,
             Format::Custom => custom::episodes(self, &rule, &at).await?,
             Format::Rss => rss::episodes(self, &rule, &at).await?,
+            Format::Js => js::episodes(self, &rule, &at).await?,
         };
         let all = merged(lines);
         if all.is_empty() && rule.format != Format::Stremio { Err(nothing("这个片源没有给出剧集")) } else { Ok(all) }
@@ -673,6 +700,21 @@ impl Rules {
         for line in episode.lines().take(6) {
             if rss::is_torrent_url(line) {
                 return Ok(torrent_source(line.trim().to_string()));
+            }
+            if let Some(ep_url) = line.strip_prefix(js::JS_PLAY) {
+                match js::play_stream(self, &rule, ep_url).await {
+                    Ok((url, headers)) => {
+                        if rss::is_torrent_url(&url) {
+                            return Ok(torrent_source(url));
+                        }
+                        if self.answers(&url, &headers).await {
+                            return Ok(stream(url, headers));
+                        }
+                        failed = Some(FluxError::Network("这条线路放不了".to_string()));
+                    }
+                    Err(e) => failed = Some(e),
+                }
+                continue;
             }
             let found = match line.strip_prefix(PLAY) {
                 Some(told) => self.animeko_json_stream(&rule, &at, told).await.map(|(url, headers)| vec![(url, headers)]),
@@ -1044,6 +1086,9 @@ fn rules_in(v: &Value, from: &str) -> (Vec<Rule>, usize) {
         return found;
     }
     if let Some(found) = rss::from_value(v, from) {
+        return found;
+    }
+    if let Some(found) = js::from_value(v, from) {
         return found;
     }
     if let Some(found) = maccms::from_value(v, from) {
