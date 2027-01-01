@@ -1,6 +1,6 @@
 //! Advanced media utilities: AniSkip intro/outro detection, online subtitle search,
 //! URL TTFT probing, Rule Playground (CSS/Regex/JSON), FFmpeg GIF/MP4 clip export,
-//! LRU cache management, system diagnostics, generic JSON POST (AniList/MAL/Simkl),
+//! LRU cache management, system diagnostics, generic JSON POST (AniList, Simkl),
 //! and local library metadata scraping.
 
 use std::collections::HashMap;
@@ -85,6 +85,18 @@ pub struct ScrapedMeta {
     pub bangumi_id: String,
 }
 
+/// The anime of exactly this name among what a search found: the nearest one is often another, or
+/// another season, whose openings are elsewhere.
+fn same_named(found: &Value, title: &str) -> Option<u64> {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let wanted = plain(title);
+    found.get("data")?.as_array()?.iter().find_map(|a| {
+        let told = ["title", "title_english", "title_japanese"].iter().filter_map(|k| a.get(*k)?.as_str());
+        let more = a.get("title_synonyms").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        told.chain(more).any(|t| plain(t) == wanted).then(|| a.get("mal_id")?.as_u64()).flatten()
+    })
+}
+
 /// Resolves MAL ID via Jikan and fetches OP/ED skip intervals from AniSkip.
 pub async fn fetch_skip_times(router: &NetworkRouter, title: &str, episode: u32) -> FluxResult<Vec<SkipSegment>> {
     let clean = title.trim();
@@ -92,7 +104,7 @@ pub async fn fetch_skip_times(router: &NetworkRouter, title: &str, episode: u32)
         return Ok(vec![]);
     }
     let q: String = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect();
-    let jikan_url = format!("https://api.jikan.moe/v4/anime?q={q}&limit=1");
+    let jikan_url = format!("https://api.jikan.moe/v4/anime?q={q}&limit=8");
     let opts = RequestOptions {
         headers: HashMap::new(),
         timeout: Duration::from_secs(8),
@@ -101,7 +113,7 @@ pub async fn fetch_skip_times(router: &NetworkRouter, title: &str, episode: u32)
     let jikan_body = router.get_text(RoutePolicy::Proxy, &jikan_url, &opts).await?;
     let jikan_json: Value = serde_json::from_str(&jikan_body)
         .map_err(|e| FluxError::ParseError(format!("Jikan 解析失败：{e}")))?;
-    let Some(mal_id) = jikan_json.pointer("/data/0/mal_id").and_then(Value::as_u64) else {
+    let Some(mal_id) = same_named(&jikan_json, clean) else {
         return Ok(vec![]);
     };
     let skip_url = format!(
@@ -382,7 +394,47 @@ fn collect_json_path(val: &Value, segs: &[&str], out: &mut Vec<String>) {
     }
 }
 
-/// Exports a short GIF (palettegen/paletteuse 12fps 480p) or MP4 clip via ffmpeg.
+/// What ffmpeg opens for an address the player plays: the file itself for `file:`, whose address
+/// has its spaces and Chinese characters written out.
+fn input_of(url: &str) -> FluxResult<String> {
+    match url::Url::parse(url) {
+        Ok(u) if u.scheme() == "file" => {
+            let path = u.to_file_path().map_err(|()| FluxError::InvalidArgument("文件地址不对".into()))?;
+            Ok(path.to_string_lossy().into_owned())
+        }
+        Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(url.to_string()),
+        _ => Err(FluxError::InvalidArgument("这个视频不能导出".into())),
+    }
+}
+
+/// Runs ffmpeg to write `out`; what is left of a try that failed goes.
+async fn write_with_ffmpeg(args: &[String], out: &Path, limit: Duration) -> FluxResult<String> {
+    let file = out.to_string_lossy().into_owned();
+    let mut all: Vec<&str> = vec!["-v", "error", "-y"];
+    all.extend(args.iter().map(String::as_str));
+    all.push(&file);
+    let done = flux_stream::probe::run_tool("ffmpeg", &all, limit).await;
+    if done.is_ok() && std::fs::metadata(out).is_ok_and(|m| m.len() > 0) {
+        return Ok(file);
+    }
+    let _ = std::fs::remove_file(out);
+    done.and(Err(FluxError::ParseError("这里没有可以导出的画面".into())))
+}
+
+fn stamp() -> u128 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+fn file_name_of(title: &str) -> String {
+    let safe: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(48)
+        .collect();
+    if safe.is_empty() { "fluxplay".into() } else { safe }
+}
+
+/// Exports a short GIF (12 frames a second, 480 wide) or MP4 of what plays at `url`.
 pub async fn export_clip(
     download_dir: &Path,
     url: &str,
@@ -391,62 +443,23 @@ pub async fn export_clip(
     format: &str,
     name: &str,
 ) -> FluxResult<String> {
-    let dur = duration_sec.clamp(1.0, 30.0);
-    let start = start_sec.max(0.0);
+    let input = input_of(url)?;
     let is_gif = format.eq_ignore_ascii_case("gif");
-    let ext = if is_gif { "gif" } else { "mp4" };
     let dir = download_dir.join("剪辑");
     tokio::fs::create_dir_all(&dir)
         .await
-        .map_err(|e| FluxError::Network(format!("创建剪辑目录失败：{e}")))?;
-    let safe: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(48)
-        .collect();
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let file_name = if safe.is_empty() {
-        format!("clip_{stamp}.{ext}")
+        .map_err(|e| FluxError::Internal(format!("创建剪辑目录失败：{e}")))?;
+    let out = dir.join(format!("{}_{}.{}", file_name_of(name), stamp(), if is_gif { "gif" } else { "mp4" }));
+    let mut args: Vec<String> = ["-ss", &format!("{:.2}", start_sec.max(0.0)), "-t", &format!("{:.2}", duration_sec.clamp(1.0, 30.0)), "-i", &input]
+        .map(str::to_string)
+        .to_vec();
+    let how: &[&str] = if is_gif {
+        &["-vf", "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0"]
     } else {
-        format!("{safe}_{stamp}.{ext}")
+        &["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"]
     };
-    let out_path = dir.join(file_name);
-
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args([
-        "-y",
-        "-ss",
-        &format!("{start:.2}"),
-        "-t",
-        &format!("{dur:.2}"),
-        "-i",
-        url,
-    ]);
-    if is_gif {
-        cmd.args([
-            "-vf",
-            "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
-            "-loop",
-            "0",
-        ]);
-    } else {
-        cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart"]);
-    }
-    cmd.arg(&out_path);
-    let status = cmd
-        .output()
-        .await
-        .map_err(|e| FluxError::Network(format!("无法启动 ffmpeg（请确认已安装）：{e}")))?;
-    if !status.status.success() {
-        let err = String::from_utf8_lossy(&status.stderr);
-        return Err(FluxError::Network(format!(
-            "导出剪辑失败：{}",
-            err.lines().last().unwrap_or("ffmpeg error")
-        )));
-    }
-    Ok(out_path.to_string_lossy().to_string())
+    args.extend(how.iter().map(|a| a.to_string()));
+    write_with_ffmpeg(&args, &out, Duration::from_secs(180)).await
 }
 
 fn scan_dir(path: &Path) -> (u64, usize) {
@@ -469,84 +482,34 @@ fn scan_dir(path: &Path) -> (u64, usize) {
     (bytes, files)
 }
 
-fn collect_files(path: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
-    let Ok(rd) = std::fs::read_dir(path) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_files(&p, out);
-        } else if let Ok(meta) = entry.metadata() {
-            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            out.push((p, meta.len(), mtime));
-        }
-    }
-}
-
-fn cache_dirs(download_dir: &Path) -> Vec<(&'static str, PathBuf)> {
+/// What waits to be played, and what the user keeps of what they saw.
+pub fn cache_stats(core: &Core) -> CacheStats {
     let tmp = std::env::temp_dir();
-    vec![
-        ("BT / HLS 临时缓存", tmp.join("fluxplay-bt")),
-        ("转封装缓存", tmp.join("fluxplay-hls")),
-        ("截图", download_dir.join("截图")),
-        ("剪辑 / GIF", download_dir.join("剪辑")),
-        ("学习卡片媒体", download_dir.join("学习卡片")),
-    ]
-}
-
-pub fn cache_stats(download_dir: &Path) -> CacheStats {
-    let mut categories = Vec::new();
-    let mut total_bytes = 0u64;
-    let mut total_files = 0usize;
-    for (name, path) in cache_dirs(download_dir) {
+    let waits = core.streams.cache_use();
+    let own = |name: &str| {
+        let path = core.downloads.download_dir().join(name);
         let (bytes, files) = scan_dir(&path);
-        total_bytes += bytes;
-        total_files += files;
-        categories.push(CacheCategory {
-            name: name.to_string(),
-            path: path.to_string_lossy().to_string(),
-            bytes,
-            files,
-        });
-    }
-    CacheStats {
-        total_bytes,
-        total_files,
-        categories,
-    }
+        (path, bytes, files)
+    };
+    let all = [
+        ("BT 临时缓存", (tmp.join("fluxplay-bt-*"), waits.bt_bytes, waits.bt_files)),
+        ("转封装临时缓存", (tmp.join("fluxplay-segments"), waits.segment_bytes, waits.segment_files)),
+        ("截图", own("截图")),
+        ("剪辑 / GIF", own("剪辑")),
+        ("学习卡片媒体", own("学习卡片")),
+    ];
+    let categories: Vec<CacheCategory> = all
+        .into_iter()
+        .map(|(name, (path, bytes, files))| CacheCategory { name: name.to_string(), path: path.to_string_lossy().to_string(), bytes, files })
+        .collect();
+    CacheStats { total_bytes: categories.iter().map(|c| c.bytes).sum(), total_files: categories.iter().map(|c| c.files).sum(), categories }
 }
 
-/// Evicts oldest files in temporary BT/HLS cache dirs until total size <= `max_mb` MB.
-pub fn clear_cache_lru(download_dir: &Path, max_mb: u64) -> Value {
-    let tmp = std::env::temp_dir();
-    let targets = [tmp.join("fluxplay-bt"), tmp.join("fluxplay-hls")];
-    let mut files = Vec::new();
-    for dir in &targets {
-        collect_files(dir, &mut files);
-    }
-    // Oldest first
-    files.sort_by_key(|(_, _, t)| *t);
-    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
-    let limit = max_mb.saturating_mul(1024 * 1024);
-    let mut freed = 0u64;
-    let mut removed = 0usize;
-    for (path, len, _) in files {
-        if total <= limit {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(len);
-            freed += len;
-            removed += 1;
-        }
-    }
-    let _ = download_dir;
-    json!({
-        "freed_bytes": freed,
-        "remaining_bytes": total,
-        "removed_files": removed
-    })
+/// Clears what nothing plays from, the oldest first, until no more than `max_mb` MB of it are left.
+pub async fn clear_cache_lru(core: &Core, max_mb: u64) -> Value {
+    let (freed, removed) = core.streams.clear_cache(max_mb.saturating_mul(1024 * 1024)).await;
+    let left = core.streams.cache_use();
+    json!({ "freed_bytes": freed, "remaining_bytes": left.bt_bytes + left.segment_bytes, "removed_files": removed })
 }
 
 /// Runs comprehensive health checks across FFmpeg, LAN Web, AI Key, Storage, and Network.
@@ -554,9 +517,9 @@ pub async fn run_diagnostics(core: &Core) -> Vec<DiagnosticItem> {
     let mut out = Vec::new();
 
     // 1. FFmpeg
-    match tokio::process::Command::new("ffmpeg").arg("-version").output().await {
-        Ok(res) if res.status.success() => {
-            let first = String::from_utf8_lossy(&res.stdout)
+    match flux_stream::probe::run_tool("ffmpeg", &["-version"], Duration::from_secs(10)).await {
+        Ok(res) => {
+            let first = String::from_utf8_lossy(&res)
                 .lines()
                 .next()
                 .unwrap_or("ffmpeg ok")
@@ -590,8 +553,8 @@ pub async fn run_diagnostics(core: &Core) -> Vec<DiagnosticItem> {
     });
 
     // 4. AI Key
-    let ai_base = core.auth.get_setting("ai_base_url").unwrap_or_default();
-    let ai_key = core.auth.get_setting("ai_api_key").unwrap_or_default();
+    let ai_base = crate::study::ui_setting(&core.auth, "ai_base_url");
+    let ai_key = crate::study::ui_setting(&core.auth, "ai_api_key");
     let ai_ok = !ai_key.trim().is_empty() || ai_base.contains("127.0.0.1") || ai_base.contains("localhost");
     out.push(DiagnosticItem {
         name: "AI 外语学习与总结".into(),
@@ -615,7 +578,7 @@ pub async fn run_diagnostics(core: &Core) -> Vec<DiagnosticItem> {
     out
 }
 
-/// Generic pure-Rust JSON POST helper (for AniList GraphQL, MAL, Simkl, etc.).
+/// Posts JSON, for AniList and Simkl; an answer that refuses is an error.
 pub async fn http_post_json(
     router: &NetworkRouter,
     url: &str,
@@ -640,7 +603,13 @@ pub async fn http_post_json(
             &opts,
         )
         .await?;
-    Ok(String::from_utf8_lossy(&resp.body).to_string())
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if resp.status >= 400 {
+        let told: Value = serde_json::from_str(&text).unwrap_or_default();
+        let why = ["/errors/0/message", "/message", "/error"].iter().find_map(|p| told.pointer(p)?.as_str().filter(|s| !s.is_empty()));
+        return Err(FluxError::Network(format!("HTTP {}{}", resp.status, why.map(|w| format!("：{w}")).unwrap_or_default())));
+    }
+    Ok(text)
 }
 
 /// Scrapes Bangumi metadata/posters for a batch of local filenames/anime titles.
@@ -687,70 +656,10 @@ pub fn clean_media_filename(name: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Offline zero-cost native TTS using OS speech engine (macOS `say`, Windows PowerShell SAPI, Linux `espeak-ng`).
-pub fn native_tts_speak(text: &str, lang: &str) -> FluxResult<bool> {
-    let clean = text.trim();
-    if clean.is_empty() {
-        return Ok(false);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let voice = match lang {
-            "ja" => "Kyoko",
-            "ko" => "Yuna",
-            "zh" => "Tingting",
-            "en" => "Samantha",
-            _ => {
-                if clean.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
-                    "Kyoko"
-                } else if clean.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c)) {
-                    "Yuna"
-                } else {
-                    "Samantha"
-                }
-            }
-        };
-        let _ = std::process::Command::new("say")
-            .args(["-v", voice, clean])
-            .spawn()
-            .or_else(|_| std::process::Command::new("say").arg(clean).spawn());
-        return Ok(true);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let escaped = clean.replace('\'', "''");
-        let ps = format!(
-            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{escaped}')"
-        );
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps])
-            .creation_flags(0x08000000)
-            .spawn();
-        let _ = lang;
-        return Ok(true);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = std::process::Command::new("espeak-ng")
-            .arg(clean)
-            .spawn()
-            .or_else(|_| std::process::Command::new("espeak").arg(clean).spawn());
-        let _ = lang;
-        return Ok(true);
-    }
-}
-
 /// Detects locally installed offline AI tools (`whisper-cli`, `whisper-server`, `ollama`, OS TTS).
 pub fn detect_local_ai() -> Value {
-    let has = |bin: &str| {
-        std::process::Command::new(bin)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok()
-    };
+    // Looked for, not run: some take seconds to tell their version.
+    let has = |bin: &str| flux_stream::probe::tool(bin).is_some() || flux_stream::probe::tool(&format!("{bin}.exe")).is_some();
     let has_whisper = has("whisper-cli") || has("whisper-server") || has("whisper");
     let has_ollama = has("ollama");
     let has_tts = cfg!(target_os = "macos") || cfg!(target_os = "windows") || has("espeak-ng");
@@ -772,47 +681,60 @@ pub struct RuleHealth {
     pub disabled: bool,
 }
 
-/// Patrols all enabled third-party rules by probing them with a standard query; optionally disables dead rules.
+/// How long a site may take to answer a search; slower ones are kept.
+const PATROL: Duration = Duration::from_secs(14);
+
+/// Whether a failure says that a source is no more, and not that it is slow, asks something of the
+/// visitor or cannot be reached from here just now.
+fn is_dead(e: &FluxError) -> bool {
+    match e {
+        // A page in place of the answer may only ask who is there.
+        FluxError::ParseError(why) => !why.contains("验证"),
+        FluxError::Network(why) => why.contains("HTTP 404") || why.contains("HTTP 410"),
+        _ => false,
+    }
+}
+
+/// Searches with every source in use, a few at once. With `disable_dead` those are left out from now
+/// on that failed for good, twice; one that is slow, or knows no such title, stays.
 pub async fn patrol_rules(core: &Core, disable_dead: bool) -> Vec<RuleHealth> {
-    let rules = core.providers.mytv().rules().list();
-    let mut out = Vec::new();
-    for r in rules.into_iter().take(20) {
-        if r.off {
-            continue;
-        }
-        let t0 = Instant::now();
-        let res = tokio::time::timeout(
-            Duration::from_secs(8),
-            core.providers.mytv().rules().check(&r.name, "海贼王"),
-        )
-        .await;
-        let ms = t0.elapsed().as_millis() as u64;
-        let (ok, why) = match res {
-            Ok(Ok(chk)) => {
-                let good = chk.titles > 0 || !chk.plays.is_empty();
-                (good, if good { format!("正常（{} 条）", chk.titles) } else { chk.why })
+    let tv = core.providers.mytv();
+    let turns = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut asks = tokio::task::JoinSet::new();
+    for (at, name) in tv.rules().list().into_iter().filter(|r| !r.off).map(|r| r.name).enumerate() {
+        let (tv, turns) = (tv.clone(), turns.clone());
+        asks.spawn(async move {
+            let _turn = turns.acquire_owned().await;
+            let rules = tv.rules();
+            let t0 = Instant::now();
+            let ask = || async { tokio::time::timeout(PATROL, rules.titles(&name, "海贼王")).await.unwrap_or_else(|_| Err(FluxError::NetworkTimeout("回答得慢".into()))) };
+            let mut found = ask().await;
+            let ms = t0.elapsed().as_millis() as u64;
+            if found.as_ref().is_err_and(is_dead) {
+                found = ask().await;
             }
-            Ok(Err(e)) => (false, e.to_string()),
-            Err(_) => (false, "探测超时 (>8s)".into()),
-        };
-        let mut disabled = false;
-        if !ok && disable_dead {
-            let _ = core.providers.mytv().rules().set_off(&r.name, true);
-            disabled = true;
-        }
-        out.push(RuleHealth {
-            name: r.name,
-            ok,
-            ms,
-            why,
-            disabled,
+            let dead = found.as_ref().is_err_and(is_dead);
+            let (ok, why) = match &found {
+                Ok(0) => (true, "有回应，没有搜到《海贼王》".to_string()),
+                Ok(n) => (true, format!("正常（{n} 条）")),
+                Err(e) if dead => (false, e.to_string()),
+                Err(e) => (false, format!("{e}（不停用）")),
+            };
+            (at, RuleHealth { name, ok, ms, why, disabled: dead && disable_dead })
         });
+    }
+    let mut out = asks.join_all().await;
+    out.sort_by_key(|(at, _)| *at);
+    let out: Vec<RuleHealth> = out.into_iter().map(|(_, r)| r).collect();
+    for r in out.iter().filter(|r| r.disabled) {
+        let _ = tv.rules().set_off(&r.name, true);
     }
     out
 }
 
-/// Generates a personal Viewing & Foreign-Language Learning Growth Report with a 28-day activity heatmap.
-pub fn growth_report(core: &Core) -> Value {
+/// What was watched and learned, with the last 28 days one by one. `today` is the user's day
+/// (`YYYY-MM-DD`), `zone` by how many minutes their clock is ahead of UTC.
+pub fn growth_report(core: &Core, today: &str, zone: i64) -> FluxResult<Value> {
     let hist = core.auth.list_history(None, 500);
     let favs = core.auth.list_favorites(None);
     let total_watch_secs: u64 = hist.iter().map(|h| h.position_ms / 1000).sum();
@@ -824,74 +746,89 @@ pub fn growth_report(core: &Core) -> Value {
     let mut top_platforms: Vec<(String, usize)> = plat_counts.into_iter().collect();
     top_platforms.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let cards_raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
-    let cards: Vec<Value> = serde_json::from_str(&cards_raw).unwrap_or_default();
+    let study = crate::study::state(&core.auth)?;
+    let cards = study.cards;
     let mastered = cards
         .iter()
         .filter(|c| c.get("intervalDays").and_then(Value::as_u64).unwrap_or(0) >= 7)
         .count();
-    let log_raw = core.auth.get_setting("study_log_v1").unwrap_or_else(|| "{}".to_string());
-    let log: Value = serde_json::from_str(&log_raw).unwrap_or_else(|_| json!({}));
+    let (streak, today_count) = crate::study::standing(&study.log, today);
 
-    // Build 28-day activity heatmap (watch history + study cards created)
-    let now_day = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() / 86_400);
+    // A day begins at the user's midnight.
+    let day = |secs: u64| (secs as i64 + zone.clamp(-840, 840) * 60).div_euclid(86_400);
+    let now_day = day(crate::study::now_ms() / 1000);
     let mut day_counts = [0u32; 28];
-    for h in &hist {
-        let d = h.updated_at_secs / 86_400;
-        if now_day >= d && now_day - d < 28 {
-            day_counts[(27 - (now_day - d)) as usize] += 1;
+    let mut mark = |secs: u64, by: u32| {
+        if let Some(n) = usize::try_from(now_day - day(secs)).ok().filter(|n| *n < 28) {
+            day_counts[27 - n] += by;
         }
+    };
+    for h in &hist {
+        mark(h.updated_at_secs, 1);
     }
     for c in &cards {
-        let created_ms = c.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
-        let d = created_ms / 86_400_000;
-        if now_day >= d && now_day - d < 28 {
-            day_counts[(27 - (now_day - d)) as usize] += 2;
-        }
+        mark(c.get("createdAt").and_then(Value::as_u64).unwrap_or(0) / 1000, 2);
     }
 
-    json!({
+    Ok(json!({
         "watch_hours": ((total_watch_secs as f64 / 3600.0) * 10.0).round() / 10.0,
         "history_count": hist.len(),
         "favorites_count": favs.len(),
         "total_cards": cards.len(),
         "mastered_cards": mastered,
-        "streak": log.get("streak").and_then(Value::as_u64).unwrap_or(0),
-        "today_count": log.get("todayCount").and_then(Value::as_u64).unwrap_or(0),
+        "streak": streak,
+        "today_count": today_count,
         "top_platforms": top_platforms.into_iter().take(5).map(|(k, v)| json!({"name": k, "count": v})).collect::<Vec<_>>(),
         "heatmap_28d": day_counts.to_vec()
-    })
+    }))
 }
 
-/// Exports a structured Markdown note with YAML frontmatter into an Obsidian Vault directory.
+/// What stands around the part of a note that FluxPlay writes: the rest is the user's and stays.
+const NOTE_FROM: &str = "<!-- FluxPlay 开始：重新导出时只更新这一段 -->";
+const NOTE_TO: &str = "<!-- FluxPlay 结束 -->";
+
+/// Writes a note into the `FluxPlay` folder of an Obsidian vault. A note of that name keeps what the
+/// user wrote in it.
 pub fn export_obsidian_note(vault_dir: &str, title: &str, markdown: &str) -> FluxResult<String> {
-    let vault = vault_dir.trim();
-    if vault.is_empty() {
-        return Err(FluxError::InvalidArgument("请先填写或选择 Obsidian Vault 目录路径".into()));
+    let typed = vault_dir.trim();
+    let vault = match typed.strip_prefix("~/").zip(std::env::var_os("HOME")) {
+        Some((rest, home)) => PathBuf::from(home).join(rest),
+        None => PathBuf::from(typed),
+    };
+    // A path with a slip in it must not become a new folder somewhere.
+    if typed.is_empty() || !vault.is_absolute() || !vault.is_dir() {
+        return Err(FluxError::InvalidArgument("找不到这个 Obsidian 文件夹，请填写它的完整路径".into()));
     }
-    let dir = PathBuf::from(vault).join("FluxPlay");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| FluxError::Network(format!("创建 Obsidian 目录失败：{e}")))?;
+    let failed = |what: &str, e: std::io::Error| FluxError::Internal(format!("{what}：{e}"));
+    let dir = vault.join("FluxPlay");
+    std::fs::create_dir_all(&dir).map_err(|e| failed("没能在笔记库里建文件夹", e))?;
     let safe: String = title
         .chars()
-        .map(|c| if "/\\:*?\"<>|\r\n".contains(c) { '_' } else { c })
+        .map(|c| if c.is_control() || "/\\:*?\"<>|#^[]".contains(c) { '_' } else { c })
         .take(64)
         .collect();
-    let fname = if safe.trim().is_empty() { "FluxPlay_Note" } else { safe.trim() };
-    let path = dir.join(format!("{fname}.md"));
-    let now_secs = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let content = format!(
-        "---\ntitle: \"{}\"\nsource: FluxPlay\ncreated_ts: {}\ntags: [fluxplay, study]\n---\n\n{}",
-        title.replace('"', "'"),
-        now_secs,
-        markdown
-    );
-    std::fs::write(&path, content)
-        .map_err(|e| FluxError::Network(format!("写入 Obsidian 笔记失败：{e}")))?;
+    let name = safe.trim().trim_start_matches('.');
+    let path = dir.join(format!("{}.md", if name.is_empty() { "FluxPlay 笔记" } else { name }));
+    let part = format!("{NOTE_FROM}\n{}\n{NOTE_TO}", markdown.trim());
+    let there = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(failed("已有的笔记读不出来，没有改动它", e)),
+    };
+    let content = match there {
+        None => format!(
+            "---\ntitle: \"{}\"\nsource: FluxPlay\ncreated_ts: {}\ntags: [fluxplay, study]\n---\n\n{part}\n",
+            title.replace(['"', '\\', '\n', '\r'], "'"),
+            crate::study::now_ms() / 1000,
+        ),
+        Some(text) => match text.find(NOTE_FROM).and_then(|a| Some((a, a + text[a..].find(NOTE_TO)? + NOTE_TO.len()))) {
+            Some((from, to)) => format!("{}{part}{}", &text[..from], &text[to..]),
+            // Written by an older version, or by the user: below what is there.
+            None => format!("{}\n\n{part}\n", text.trim_end()),
+        },
+    };
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, content).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| failed("笔记没能写入", e))?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -931,66 +868,38 @@ pub async fn check_github_update(
     }))
 }
 
-/// Stitches 2..=6 video timestamps into a Xiaohongshu/cinema-style subtitle quote strip PNG:
-/// Frame 1 is kept full-height, frames 2..N crop the bottom 26% subtitle band and vstack below it.
+/// Puts 2 to 6 moments of a video into one tall picture: the first whole, of the others the lowest
+/// part, where words in the picture stand. Subtitles the player draws are not in the video, nor here.
 pub async fn stitch_subtitle_strip(
     download_dir: &Path,
     url: &str,
     timestamps: &[f64],
     name: &str,
 ) -> FluxResult<String> {
-    if timestamps.is_empty() {
-        return Err(FluxError::InvalidArgument("至少需要收录 1 个画面时间点".into()));
+    if timestamps.len() < 2 {
+        return Err(FluxError::InvalidArgument("至少需要收录 2 个画面".into()));
     }
+    let input = input_of(url)?;
     let times: Vec<f64> = timestamps.iter().copied().take(6).collect();
     let dir = download_dir.join("截图");
     tokio::fs::create_dir_all(&dir)
         .await
-        .map_err(|e| FluxError::Network(format!("创建截图目录失败：{e}")))?;
-    let safe: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(40)
-        .collect();
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let out_path = dir.join(format!(
-        "{}_strip_{stamp}.png",
-        if safe.is_empty() { "fluxplay" } else { &safe }
-    ));
-
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.arg("-y");
+        .map_err(|e| FluxError::Internal(format!("创建截图目录失败：{e}")))?;
+    let out = dir.join(format!("{}_strip_{}.png", file_name_of(name), stamp()));
+    let mut args: Vec<String> = vec![];
     for t in &times {
-        cmd.args(["-ss", &format!("{:.2}", t.max(0.0)), "-i", url]);
+        args.extend(["-ss".to_string(), format!("{:.2}", t.max(0.0)), "-i".to_string(), input.clone()]);
     }
-    if times.len() == 1 {
-        cmd.args(["-vframes", "1"]);
-    } else {
-        let mut fc = String::from("[0:v]scale=960:-2[v0];");
-        for i in 1..times.len() {
-            fc.push_str(&format!("[{i}:v]scale=960:-2,crop=iw:ih*0.26:0:ih*0.74[v{i}];"));
-        }
-        for i in 0..times.len() {
-            fc.push_str(&format!("[v{i}]"));
-        }
-        fc.push_str(&format!("vstack=inputs={}[out]", times.len()));
-        cmd.args(["-filter_complex", &fc, "-map", "[out]", "-vframes", "1"]);
+    let mut graph = String::from("[0:v]scale=960:-2[v0];");
+    for i in 1..times.len() {
+        graph.push_str(&format!("[{i}:v]scale=960:-2,crop=iw:ih*0.26:0:ih*0.74[v{i}];"));
     }
-    cmd.arg(&out_path);
-    let out = cmd
-        .output()
-        .await
-        .map_err(|e| FluxError::Network(format!("无法启动 ffmpeg：{e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(FluxError::Network(format!(
-            "台词长图拼接失败：{}",
-            err.lines().last().unwrap_or("ffmpeg error")
-        )));
+    for i in 0..times.len() {
+        graph.push_str(&format!("[v{i}]"));
     }
-    Ok(out_path.to_string_lossy().to_string())
+    graph.push_str(&format!("vstack=inputs={}[out]", times.len()));
+    args.extend(["-filter_complex", &graph, "-map", "[out]", "-frames:v", "1"].map(str::to_string));
+    write_with_ffmpeg(&args, &out, Duration::from_secs(120)).await
 }
 
 /// Scans a local folder for comic/manga image files sorted naturally by filename.
@@ -1020,7 +929,7 @@ pub fn list_comic_images(dir: &str) -> FluxResult<Vec<String>> {
     Ok(imgs)
 }
 
-fn nat_key(s: &str) -> Vec<(bool, u64, String)> {
+pub(crate) fn nat_key(s: &str) -> Vec<(bool, u64, String)> {
     let mut out = Vec::new();
     let mut chars = s.chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -1055,6 +964,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_what_failed_for_good_is_dead() {
+        assert!(is_dead(&FluxError::ParseError("网站的回答不是 JSON".into())) && is_dead(&FluxError::Network("HTTP 404".into())));
+        for e in [
+            FluxError::NetworkTimeout("慢".into()),
+            FluxError::Network("HTTP 503".into()),
+            FluxError::Network("connection refused".into()),
+            FluxError::AuthRequired("人机验证".into()),
+            FluxError::NotFound("没有".into()),
+        ] {
+            assert!(!is_dead(&e), "{e}");
+        }
+    }
+
+    #[test]
     fn cleans_fansub_filenames() {
         assert_eq!(
             clean_media_filename("[Lilith-Raws] Sousou no Frieren - 12 [Baha][WebDL 1080p].mkv"),
@@ -1079,5 +1002,80 @@ mod tests {
         assert_eq!(cues2.len(), 1);
         assert_eq!(cues2[0].start_ms, 2500);
         assert_eq!(cues2[0].text, "Test\nLine");
+    }
+
+    #[test]
+    fn openings_are_those_of_the_same_title() {
+        let found = json!({ "data": [
+            { "mal_id": 1, "title": "Sousou no Frieren 2nd Season", "title_japanese": "葬送のフリーレン 第2期" },
+            { "mal_id": 2, "title": "Sousou no Frieren", "title_english": "Frieren: Beyond Journey's End", "title_japanese": "葬送のフリーレン", "title_synonyms": ["Frieren"] },
+        ] });
+        assert_eq!(same_named(&found, "葬送のフリーレン"), Some(2));
+        assert_eq!(same_named(&found, "frieren  beyond journeys end"), Some(2));
+        assert_eq!(same_named(&found, "How to cook rice"), None);
+    }
+
+    #[tokio::test]
+    async fn clips_of_files_with_chinese_names_and_spaces() {
+        if !flux_stream::probe::has_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("flux 剪辑 {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let film = dir.join("片 1.mp4");
+        let made = flux_stream::probe::run_tool("ffmpeg", &["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=3:s=320x240", &film.to_string_lossy()], Duration::from_secs(60)).await;
+        assert!(made.is_ok());
+        let url = url::Url::from_file_path(&film).unwrap().to_string();
+        assert!(url.contains('%'));
+        let gif = export_clip(&dir, &url, 0.0, 1.0, "gif", "片 1").await.unwrap();
+        assert!(std::fs::read(gif).unwrap().starts_with(b"GIF8"));
+        assert!(export_clip(&dir, &url, 0.5, 1.0, "mp4", "片 1").await.is_ok());
+        let strip = stitch_subtitle_strip(&dir, &url, &[0.2, 1.0, 2.0], "片").await.unwrap();
+        assert!(std::fs::read(strip).unwrap().starts_with(b"\x89PNG"));
+        // Past the end there is no picture: that is said, and no empty file stays.
+        let before = std::fs::read_dir(dir.join("剪辑")).unwrap().count();
+        assert!(export_clip(&dir, &url, 60.0, 1.0, "gif", "x").await.is_err());
+        assert_eq!(std::fs::read_dir(dir.join("剪辑")).unwrap().count(), before);
+        assert!(export_clip(&dir, "javascript:1", 0.0, 1.0, "gif", "x").await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_written_again_keeps_what_the_user_added() {
+        let vault = std::env::temp_dir().join(format!("flux_vault_{}", std::process::id()));
+        let at = vault.to_string_lossy().into_owned();
+        assert!(export_obsidian_note(&at, "一/集", "# 旧").is_err());
+        assert!(export_obsidian_note("notes", "x", "y").is_err());
+        std::fs::create_dir_all(&vault).unwrap();
+        let file = export_obsidian_note(&at, "一/集", "# 旧").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{text}\n我自己的想法\n")).unwrap();
+        assert_eq!(export_obsidian_note(&at, "一/集", "# 新").unwrap(), file);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# 新") && !text.contains("# 旧") && text.contains("我自己的想法"));
+        // One from before there were marks.
+        std::fs::write(&file, "手写的").unwrap();
+        export_obsidian_note(&at, "一/集", "# 三").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("手写的") && text.contains("# 三"));
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_refuses_is_no_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for (status, body) in [("412 Precondition Failed", r#"{"error":"client_id_failed"}"#), ("200 OK", "{}")] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 2048]).await;
+                let _ = socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            }
+        });
+        let router = NetworkRouter::new(None).unwrap();
+        let refused = http_post_json(&router, &url, "{}", "{}").await.unwrap_err().to_string();
+        assert!(refused.contains("412") && refused.contains("client_id_failed"));
+        assert_eq!(http_post_json(&router, &url, "{}", "{}").await.unwrap(), "{}");
     }
 }

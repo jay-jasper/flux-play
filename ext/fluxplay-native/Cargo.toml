@@ -8,19 +8,22 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+encoding_rs = "0.8"
 flux-auth = { path = "../../crates/flux-auth" }
 flux-core = { path = "../../crates/flux-core" }
 flux-net = { path = "../../crates/flux-net" }
 flux-providers = { path = "../../crates/flux-providers" }
 flux-stream = { path = "../../crates/flux-stream" }
 nsh-core = "0.12.0"
+quick-xml = "0.37"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 regex = "1"
 scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "net", "io-util"] }
 url = "2"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"

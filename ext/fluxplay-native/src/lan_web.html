@@ -328,8 +328,8 @@
       display: block;
       object-fit: contain;
     }
-    .video-wrap video.anime4k {
-      filter: url(#anime4kFilter) contrast(1.06) saturate(1.08);
+    .video-wrap video.sharpen {
+      filter: url(#sharpenFilter) contrast(1.06) saturate(1.08);
     }
     .danmaku-layer {
       position: absolute;
@@ -663,7 +663,7 @@
   </div>
 
   <svg width="0" height="0" style="position:absolute;" aria-hidden="true">
-    <filter id="anime4kFilter">
+    <filter id="sharpenFilter">
       <feConvolveMatrix order="3" kernelMatrix="0 -0.45 0 -0.45 2.8 -0.45 0 -0.45 0" preserveAlpha="true" />
     </filter>
   </svg>
@@ -696,7 +696,7 @@
     let activePartyRoom = "", partyRole = "guest", partyLastMsgId = 0;
     let skipSegs = [], subCues = [], subShiftSec = 0, sleepEndOfEp = false;
     let rpHistory = [];
-    let anime4kOn = false, voiceBoostOn = false, silenceSkipOn = false, ktvOn = false, vinylOn = false;
+    let sharpenOn = false, voiceBoostOn = false, silenceSkipOn = false, ktvOn = false, vinylOn = false;
     let audioCtx = null, audioNode = null, analyser = null, silenceTimer = null, ktvNodes = null;
 
     // Safari light-dismiss fallback for <dialog closedby="any">
@@ -735,6 +735,21 @@
 
     function esc(s) {
       return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+    }
+
+    /** A value as it stands in a handler written into the page: its quotes must not end the attribute. */
+    const js = (v) => esc(JSON.stringify(v === undefined ? null : v));
+    /** The user's own day, `YYYY-MM-DD`. */
+    const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+
+    async function copyText(text) {
+      try {
+        // Browsers give it to pages of `https` alone.
+        await navigator.clipboard.writeText(text);
+        toast("已复制");
+      } catch (_) {
+        prompt("长按或按 ⌘C / Ctrl+C 复制：", text);
+      }
     }
 
     function fmtTime(sec) {
@@ -783,6 +798,7 @@
     function stopPlayer() {
       if (hls) { hls.destroy(); hls = null; }
       if (btTimer) { clearInterval(btTimer); btTimer = null; }
+      if (window.__sid) { api(`/api/release?sid=${encodeURIComponent(window.__sid)}`).catch(() => {}); window.__sid = ""; }
       if (historyTimer) { clearInterval(historyTimer); historyTimer = null; }
       if (dmTimer) { clearInterval(dmTimer); dmTimer = null; }
       if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; }
@@ -795,6 +811,9 @@
       subShiftSec = 0;
       sleepEndOfEp = false;
       curPlaying = null;
+      activePartyRoom = "";
+      // They were of the last video's sound.
+      voiceBoostOn = silenceSkipOn = ktvOn = false;
     }
 
     function setNav(tab) {
@@ -884,7 +903,7 @@
       grid.innerHTML = items.map(it => {
         const p = it.platform || plat;
         return `
-        <div class="card" tabindex="0" onkeydown="if(event.key==='Enter')this.click()" onclick='openItem(${JSON.stringify(p)}, ${JSON.stringify(it.id)}, ${JSON.stringify(it.title)}, ${JSON.stringify(it.cover_url || "")})'>
+        <div class="card" tabindex="0" onkeydown="if(event.key==='Enter')this.click()" onclick='openItem(${js(p)}, ${js(it.id)}, ${js(it.title)}, ${js(it.cover_url || "")})'>
           <img src="${esc(it.cover_url || "")}" loading="lazy" alt="${esc(it.title)}" />
           <div class="meta">
             <div class="title">${esc(it.title)}</div>
@@ -895,13 +914,17 @@
     }
 
     // ==================== 详情 + 增强手机播放器 ====================
+    /** The title an anime has in its own language, by which others know it; empty for other videos. */
+    let animeName = "";
     async function openItem(plat, id, title, coverUrl) {
       stopPlayer();
+      animeName = "";
+      if (plat === "bangumi") api(`/api/detail?platform=bangumi&id=${encodeURIComponent(id)}`).then(d => { animeName = (d.extra && d.extra.original) || d.item.title; }).catch(() => {});
       const app = document.getElementById("app");
       app.innerHTML = `
         <div class="row between" style="margin-bottom:10px;">
           <button type="button" onclick="switchTab('${activeTab}')">← 返回</button>
-          <button type="button" id="favBtn" onclick='toggleFav(${JSON.stringify(plat)}, ${JSON.stringify(id)}, ${JSON.stringify(title)}, ${JSON.stringify(coverUrl || "")})'>♡ 收藏</button>
+          <button type="button" id="favBtn" onclick='toggleFav(${js(plat)}, ${js(id)}, ${js(title)}, ${js(coverUrl || "")})'>♡ 收藏</button>
         </div>
         <h2 style="font-size:17px;margin-bottom:10px;">${esc(title)}</h2>
         <div id="playerArea"></div>
@@ -922,7 +945,7 @@
           return;
         }
         document.getElementById("srcTitle").textContent = `找到 ${all.length} 个片源`;
-        box.innerHTML = all.map(s => `<button type="button" class="pill" onclick='loadEpisodes(${JSON.stringify(s.platform)}, ${JSON.stringify(s.id)}, ${JSON.stringify(s.author || s.title)}, ${JSON.stringify(title)}, ${JSON.stringify(coverUrl || "")})'>${esc(s.author || s.platform)} · ${esc(s.title.slice(0, 14))}</button>`).join("");
+        box.innerHTML = all.map(s => `<button type="button" class="pill" onclick='loadEpisodes(${js(s.platform)}, ${js(s.id)}, ${js(s.author || s.title)}, ${js(title)}, ${js(coverUrl || "")})'>${esc(s.author || s.platform)} · ${esc(s.title.slice(0, 14))}</button>`).join("");
         loadEpisodes(all[0].platform, all[0].id, all[0].author || all[0].title, title, coverUrl || "");
       } else {
         document.getElementById("srcTitle").textContent = "剧集列表";
@@ -933,7 +956,7 @@
     async function toggleFav(plat, id, title, cover) {
       try {
         const on = await postApi("/api/favorites/toggle", {
-          category: plat === "bangumi" ? "anime" : "video",
+          category: plat === "hongguo" ? "drama" : "video",
           platform: plat,
           item_id: id,
           title,
@@ -954,16 +977,18 @@
       try {
         const eps = await api(`/api/episodes?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}`);
         if (!eps || !eps.length) {
-          box.innerHTML = `<button type="button" class="primary" onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, "", 0, ${JSON.stringify(displayTitle || label)}, ${JSON.stringify(coverUrl || "")})'>直接播放</button>`;
+          box.innerHTML = `<button type="button" class="primary" onclick='playEpisode(${js(plat)}, ${js(id)}, "", 0, ${js(displayTitle || label)}, ${js(coverUrl || "")})'>直接播放</button>`;
           return;
         }
-        box.innerHTML = eps.map(e => `<button type="button" onclick='playEpisode(${JSON.stringify(plat)}, ${JSON.stringify(id)}, ${JSON.stringify(e.id)}, 0, ${JSON.stringify(displayTitle || label)}, ${JSON.stringify(coverUrl || "")})'>${esc(e.title || ("第" + e.index + "话"))}</button>`).join("");
+        box.innerHTML = eps.map(e => `<button type="button" onclick='playEpisode(${js(plat)}, ${js(id)}, ${js(e.id)}, 0, ${js(displayTitle || label)}, ${js(coverUrl || "")}, ${Number(e.index) || 1})'>${esc(e.title || ("第" + e.index + "话"))}</button>`).join("");
       } catch (e) {
         box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
       }
     }
 
-    async function playEpisode(plat, id, ep, seekSec, title, coverUrl) {
+    async function playEpisode(plat, id, ep, seekSec, title, coverUrl, number) {
+      // The host goes on to another episode with everybody.
+      const party = activePartyRoom && partyRole === "host" ? activePartyRoom : "";
       stopPlayer();
       curPlaying = { platform: plat, item_id: id, episode_id: ep || "", title: title || "正在播放", cover_url: coverUrl || "" };
       const area = document.getElementById("playerArea");
@@ -994,7 +1019,7 @@
               <option value="ep">播完本集</option>
             </select>
             <button type="button" class="pill ${dmEnabled ? "active" : ""}" id="dmBtn" onclick="toggleDm()">弹幕</button>
-            <button type="button" class="pill ${anime4kOn ? "active" : ""}" id="a4kBtn" onclick="toggleAnime4k()">✨ 超分锐化</button>
+            <button type="button" class="pill ${sharpenOn ? "active" : ""}" id="a4kBtn" onclick="toggleSharpen()">锐化</button>
             <button type="button" class="pill ${voiceBoostOn ? "active" : ""}" id="vbBtn" onclick="toggleVoiceBoost()">🎙️ 人声增强</button>
             <button type="button" class="pill ${silenceSkipOn ? "active" : ""}" id="silBtn" onclick="toggleSilenceSkip()">⚡ 跳静音</button>
             <button type="button" class="pill ${ktvOn ? "active" : ""}" id="ktvBtn" onclick="toggleKtvVocalCut()">🎤 KTV 消人声</button>
@@ -1063,7 +1088,7 @@
         const vid = document.getElementById("vid");
         const status = document.getElementById("playStatus");
         if (p.page) {
-          status.innerHTML = `该片源仅支持网页播放：<a href="${esc(p.url)}" target="_blank" style="color:var(--accent)">在新标签打开</a>`;
+          status.innerHTML = `该片源仅支持网页播放：<a href="${/^https?:/i.test(p.url) ? esc(p.url) : "#"}" target="_blank" rel="noopener" style="color:var(--accent)">在新标签打开</a>`;
           return;
         }
         status.textContent = p.quality_label || "正在播放";
@@ -1089,9 +1114,11 @@
           navigator.mediaSession.setActionHandler("seekforward", () => { vid.currentTime += 10; });
         }
 
-        // Load AniSkip OP/ED segments
-        api(`/api/skip_times?title=${encodeURIComponent(curPlaying.title)}&ep=1`)
-          .then(segs => { if (Array.isArray(segs)) skipSegs = segs; })
+        if (party) startPartySession(party, "host");
+        // Where the opening and the ending of an anime are
+        const playing = curPlaying;
+        if (animeName && number) api(`/api/skip_times?title=${encodeURIComponent(animeName)}&ep=${number}`)
+          .then(segs => { if (Array.isArray(segs) && curPlaying === playing) skipSegs = segs; })
           .catch(() => {});
 
         vid.addEventListener("timeupdate", () => {
@@ -1112,7 +1139,7 @@
           if (subBox && subCues.length) {
             const ms = (t - subShiftSec) * 1000;
             const cue = subCues.find(c => c.start_ms <= ms && ms < c.end_ms);
-            subBox.innerHTML = cue ? `<span onclick='explainSubtitleLine(${JSON.stringify(cue.text)})'>${esc(cue.text)}</span>` : "";
+            subBox.innerHTML = cue ? `<span onclick='explainSubtitleLine(${js(cue.text)})'>${esc(cue.text)}</span>` : "";
           }
         });
         vid.addEventListener("ended", () => {
@@ -1147,6 +1174,7 @@
           }).catch(() => {});
         }, 10000);
 
+        window.__sid = p.session_id || "";
         // BT stats HUD
         if (p.session_id && p.session_id.startsWith("t")) {
           const hud = document.getElementById("btHud");
@@ -1203,22 +1231,26 @@
       if (vid) vid.playbackRate = Number(val) || 1;
     }
 
-    function toggleAnime4k() {
-      anime4kOn = !anime4kOn;
+    function toggleSharpen() {
+      sharpenOn = !sharpenOn;
       const vid = document.getElementById("vid");
-      if (vid) vid.classList.toggle("anime4k", anime4kOn);
+      if (vid) vid.classList.toggle("sharpen", sharpenOn);
       const btn = document.getElementById("a4kBtn");
-      if (btn) btn.classList.toggle("active", anime4kOn);
-      toast(anime4kOn ? "已开启 GPU 超分锐化 (Anime4K)" : "已关闭超分锐化");
+      if (btn) btn.classList.toggle("active", sharpenOn);
+      toast(sharpenOn ? "已开启锐化" : "已关闭锐化");
     }
 
     function ensureAudioGraph() {
       const vid = document.getElementById("vid");
-      if (!vid || audioCtx) return;
+      if (!vid || vid.__graph) return;
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
+        // Each video has a graph of its own: one made for the last video hears nothing of this one.
+        if (audioCtx) audioCtx.close().catch(() => {});
+        ktvNodes = null;
         audioCtx = new AC();
+        vid.__graph = true;
         const src = audioCtx.createMediaElementSource(vid);
         audioNode = audioCtx.createBiquadFilter();
         audioNode.type = "peaking";
@@ -1235,6 +1267,7 @@
 
     function toggleVoiceBoost() {
       ensureAudioGraph();
+      if (!document.getElementById("vid")?.__graph) return toast("这个浏览器不能处理这个视频的声音");
       voiceBoostOn = !voiceBoostOn;
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
       if (audioNode) audioNode.gain.value = voiceBoostOn ? 8 : 0;
@@ -1245,6 +1278,7 @@
 
     function toggleSilenceSkip() {
       ensureAudioGraph();
+      if (!document.getElementById("vid")?.__graph) return toast("这个浏览器不能处理这个视频的声音");
       silenceSkipOn = !silenceSkipOn;
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
       const btn = document.getElementById("silBtn");
@@ -1281,6 +1315,7 @@
 
     function toggleKtvVocalCut() {
       ensureAudioGraph();
+      if (!document.getElementById("vid")?.__graph) return toast("这个浏览器不能处理这个视频的声音");
       ktvOn = !ktvOn;
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
       const btn = document.getElementById("ktvBtn");
@@ -1383,7 +1418,7 @@
             </div>
           </div>
           ${list.slice(0, 6).map(s => `
-            <button type="button" class="list-item" style="width:100%;text-align:left;" onclick='mountOnlineSub(${JSON.stringify(s.url)}, ${JSON.stringify(s.title)})'>
+            <button type="button" class="list-item" style="width:100%;text-align:left;" onclick='mountOnlineSub(${js(s.url)}, ${js(s.title)})'>
               <span class="list-title">${esc(s.lang)} · ${esc(s.title.slice(0, 34))}</span>
               <span class="badge">挂载</span>
             </button>`).join("")}`;
@@ -1540,7 +1575,7 @@
           return;
         }
         body.innerHTML = devs.map(d => `
-          <button type="button" class="list-item" style="width:100%;text-align:left;" onclick='doCast(${JSON.stringify(d.control_url)}, ${JSON.stringify(d.name)})'>
+          <button type="button" class="list-item" style="width:100%;text-align:left;" onclick='doCast(${js(d.control_url)}, ${js(d.name)})'>
             <span>📺 ${esc(d.name)}</span>
             <span class="badge">投屏</span>
           </button>`).join("");
@@ -1580,7 +1615,7 @@
           const list = await api("/api/favorites");
           if (!list || !list.length) { box.innerHTML = `<div class="panel"><p class="muted">还没有收藏，在视频详情页点「♡ 收藏」即可同步。</p></div>`; return; }
           box.innerHTML = list.map(f => `
-            <div class="list-item" onclick='openItem(${JSON.stringify(f.platform)}, ${JSON.stringify(f.item_id)}, ${JSON.stringify(f.title)}, ${JSON.stringify(f.cover_url || "")})'>
+            <div class="list-item" onclick='openItem(${js(f.platform)}, ${js(f.item_id)}, ${js(f.title)}, ${js(f.cover_url || "")})'>
               <img src="${esc(f.cover_url || "")}" alt="" />
               <div class="list-body">
                 <div class="list-title">${esc(f.title)}</div>
@@ -1594,7 +1629,7 @@
           box.innerHTML = list.map(h => {
             const sec = Math.floor((h.position_ms || 0) / 1000);
             return `
-            <div class="list-item" onclick='resumeHistory(${JSON.stringify(h.platform)}, ${JSON.stringify(h.item_id)}, ${JSON.stringify(h.episode_id || "")}, ${sec}, ${JSON.stringify(h.title)}, ${JSON.stringify(h.cover_url || "")})'>
+            <div class="list-item" onclick='resumeHistory(${js(h.platform)}, ${js(h.item_id)}, ${js(h.episode_id || "")}, ${sec}, ${js(h.title)}, ${js(h.cover_url || "")})'>
               <img src="${esc(h.cover_url || "")}" alt="" />
               <div class="list-body">
                 <div class="list-title">${esc(h.title)}</div>
@@ -1608,14 +1643,14 @@
           if (!list || !list.length) { box.innerHTML = `<div class="panel"><p class="muted">桌面端暂无离线缓存任务。</p></div>`; return; }
           box.innerHTML = list.map(d => {
             const pct = d.total_bytes > 0 ? Math.round((d.downloaded_bytes / d.total_bytes) * 100) : 0;
-            const done = d.status === "Completed" || pct >= 100;
+            const done = d.status === "completed";
             return `
             <div class="list-item">
               <div class="list-body">
                 <div class="list-title">${esc(d.title)}</div>
                 <div class="muted">${done ? "已缓存完成" : `进度 ${pct}%`} · ${esc(d.platform)}</div>
               </div>
-              ${done && d.save_path ? `<button type="button" class="primary" onclick='playLocalPath(${JSON.stringify(d.save_path)}, ${JSON.stringify(d.title)})'>播放</button>` : `<span class="badge">${pct}%</span>`}
+              ${done && d.save_path ? `<button type="button" class="primary" onclick='playLocalPath(${js(d.save_path)}, ${js(d.title)})'>播放</button>` : `<span class="badge">${pct}%</span>`}
             </div>`;
           }).join("");
         } else {
@@ -1623,7 +1658,7 @@
           const items = (page && page.items) || [];
           if (!items.length) { box.innerHTML = `<div class="panel"><p class="muted">桌面端尚未添加本地视频文件夹。</p></div>`; return; }
           box.innerHTML = items.map(it => `
-            <div class="list-item" onclick='playLocalPath(${JSON.stringify(it.id)}, ${JSON.stringify(it.title)})'>
+            <div class="list-item" onclick='playLocalPath(${js(it.id)}, ${js(it.title)})'>
               <div class="list-body">
                 <div class="list-title">${esc(it.title)}</div>
                 <div class="muted">${esc(it.author || "本地文件")}</div>
@@ -1669,7 +1704,7 @@
         <div id="studyBody" class="panel"><p class="muted">加载学习数据...</p></div>`;
 
       try {
-        const [stats, cards] = await Promise.all([api("/api/study/stats"), api("/api/study/cards")]);
+        const [stats, cards] = await Promise.all([api(`/api/study/stats?day=${today()}`), api("/api/study/cards")]);
         window.__studyCards = cards || [];
         document.getElementById("studyStats").innerHTML = `
           <div class="stat-box"><div class="stat-num">${stats.due}</div><div class="stat-lbl">待复习</div></div>
@@ -1719,17 +1754,21 @@
           <p class="muted" style="margin-bottom:6px;">${esc(c.translation || "")}</p>
           ${c.grammar ? `<p class="muted" style="margin-bottom:12px;">语法：${esc(c.grammar)}</p>` : ""}
           <div class="row">
-            <button type="button" onclick="gradeCard('${c.id}', 0)">重来</button>
-            <button type="button" onclick="gradeCard('${c.id}', 3)">困难</button>
-            <button type="button" class="primary" onclick="gradeCard('${c.id}', 4)">良好</button>
-            <button type="button" onclick="gradeCard('${c.id}', 5)">简单</button>
+            <button type="button" onclick="gradeCard(${js(c.id)}, 0)">重来</button>
+            <button type="button" onclick="gradeCard(${js(c.id)}, 3)">困难</button>
+            <button type="button" class="primary" onclick="gradeCard(${js(c.id)}, 4)">良好</button>
+            <button type="button" onclick="gradeCard(${js(c.id)}, 5)">简单</button>
           </div>
         </div>
         <button type="button" id="flipBtn" class="primary" style="width:100%;" onclick="document.getElementById('revAns').style.display='block';this.style.display='none';">显示答案</button>`;
     }
 
     async function gradeCard(id, quality) {
-      await postApi("/api/study/review", { id, quality });
+      try {
+        await postApi("/api/study/review", { id, quality, day: today() });
+      } catch (e) {
+        return toast("没有记下来：" + e.message);
+      }
       window.__revState.idx += 1;
       drawReviewCard();
     }
@@ -1803,7 +1842,7 @@
         mediaRec.onstop = () => {
           stream.getTracks().forEach(t => t.stop());
           if (recAudioUrl) URL.revokeObjectURL(recAudioUrl);
-          recAudioUrl = URL.createObjectURL(new Blob(recChunks, { type: "audio/webm" }));
+          recAudioUrl = URL.createObjectURL(new Blob(recChunks, { type: mediaRec.mimeType || "audio/mp4" }));
           document.getElementById("recPlayback").innerHTML = `<p class="muted" style="margin-bottom:4px;">我的跟读回放：</p><audio controls autoplay src="${recAudioUrl}" style="width:100%;"></audio>`;
         };
         mediaRec.start();
@@ -1890,7 +1929,7 @@
               <div class="panel" style="background:var(--card-2);margin-bottom:0;padding:12px;">
                 <div class="row between">
                   <span class="badge">${m.role === "user" ? "我" : "AI 伙伴"}</span>
-                  ${m.role === "assistant" ? `<button type="button" class="ghost" style="padding:2px 8px;" onclick='speakText(${JSON.stringify(m.content)})'>🔊 朗读</button>` : ""}
+                  ${m.role === "assistant" ? `<button type="button" class="ghost" style="padding:2px 8px;" onclick='speakText(${js(m.content)})'>🔊 朗读</button>` : ""}
                 </div>
                 <p style="font-size:15px;margin-top:6px;">${esc(m.content)}</p>
                 ${m.translation ? `<p class="muted" style="margin-top:4px;">译：${esc(m.translation)}</p>` : ""}
@@ -1949,14 +1988,14 @@
       const box = document.getElementById("studyBody");
       box.innerHTML = `<p class="muted">正在生成观影与学习成长报告...</p>`;
       try {
-        const r = await api("/api/growth_report");
+        const r = await api(`/api/growth_report?day=${today()}&zone=${-new Date().getTimezoneOffset()}`);
         const heat = Array.isArray(r.heatmap_28d) ? r.heatmap_28d : [];
         const maxH = Math.max(1, ...heat);
         box.innerHTML = `
           <div class="col">
             <strong>📊 观影与外语成长报告</strong>
             <div class="stat-grid" style="margin-bottom:4px;">
-              <div class="stat-box"><div class="stat-num">${r.watch_hours}h</div><div class="stat-lbl">累计观影</div></div>
+              <div class="stat-box"><div class="stat-num">${r.watch_hours}h</div><div class="stat-lbl">看过的进度</div></div>
               <div class="stat-box"><div class="stat-num">${r.mastered_cards}</div><div class="stat-lbl">已掌握词</div></div>
               <div class="stat-box"><div class="stat-num">${r.favorites_count}</div><div class="stat-lbl">收藏作品</div></div>
               <div class="stat-box"><div class="stat-num">${r.history_count}</div><div class="stat-lbl">观看记录</div></div>
@@ -1987,13 +2026,17 @@
                 <div class="list-title">${esc(c.word)} <span class="muted">${esc(c.reading || "")}</span></div>
                 <div class="muted">${esc(c.meaning)} · ${esc(c.animeTitle || "")}</div>
               </div>
-              <button type="button" class="danger" onclick="deleteCard('${c.id}')">删除</button>
+              <button type="button" class="danger" onclick="deleteCard(${js(c.id)})">删除</button>
             </div>`).join("")}
         </div>`;
     }
 
     async function deleteCard(id) {
-      await postApi("/api/study/delete_card", { id });
+      try {
+        await postApi("/api/study/delete_card", { id });
+      } catch (e) {
+        return toast("没有删除：" + e.message);
+      }
       window.__studyCards = (window.__studyCards || []).filter(c => c.id !== id);
       toast("已删除生词卡");
       renderStudyVocab("");
@@ -2027,7 +2070,7 @@
           <div class="row">
             <button type="button" class="primary" onclick="remotePrivacy('disguise')">一键伪装桌面</button>
             <button type="button" onclick="remotePrivacy('office')">切换办公隐身</button>
-            <button type="button" onclick="remotePrivacy('hide_dock')">隐藏 Dock / 防录屏</button>
+            <button type="button" onclick="remotePrivacy('hide')">隐藏 Dock / 防录屏</button>
             <button type="button" onclick="remotePrivacy('restore')">恢复桌面</button>
           </div>
         </div>
@@ -2057,7 +2100,7 @@
         const rules = await api("/api/rules");
         const box = document.getElementById("rulesBox");
         if (!rules || !rules.length) {
-          box.innerHTML = `<p class="muted">尚未导入第三方片源规则，可在桌面端「片源管理」一键添加。</p>`;
+          box.innerHTML = `<p class="muted">尚未导入第三方片源规则，可在桌面端「我的片源」里填地址添加。</p>`;
           return;
         }
         box.innerHTML = rules.map(r => `
@@ -2066,7 +2109,7 @@
               <div class="list-title">${esc(r.name)}</div>
               <div class="muted">${r.off ? "已停用" : "已启用"}</div>
             </div>
-            <button type="button" class="${r.off ? "" : "primary"}" onclick='toggleRule(${JSON.stringify(r.name)}, ${!r.off})'>${r.off ? "启用" : "停用"}</button>
+            <button type="button" class="${r.off ? "" : "primary"}" onclick='toggleRule(${js(r.name)}, ${!r.off})'>${r.off ? "启用" : "停用"}</button>
           </div>`).join("");
       } catch (e) {
         document.getElementById("rulesBox").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
@@ -2282,7 +2325,7 @@
       panel.innerHTML = `
         <div class="row between">
           <strong>🍿 一起看房间：${esc(roomId)} (${role === "host" ? "房主同步中" : "已跟随房主"})</strong>
-          <button type="button" class="pill" onclick="navigator.clipboard?.writeText(${JSON.stringify(shareUrl)});toast('已复制邀请链接');">复制邀请链接</button>
+          <button type="button" class="pill" onclick="copyText(${js(shareUrl)})">复制邀请链接</button>
         </div>
         <div class="row">
           <button type="button" class="pill" onclick="sendPartyEmoji('🔥')">🔥 燃起来</button>
@@ -2315,6 +2358,11 @@
           }
           const st = await api(`/api/party/state?room=${encodeURIComponent(activePartyRoom)}`);
           if (!st) return;
+          if (partyRole === "guest" && curPlaying && (st.item_id !== curPlaying.item_id || (st.episode_id || "") !== curPlaying.episode_id)) {
+            const room = activePartyRoom;
+            await playEpisode(st.platform, st.item_id, st.episode_id || "", st.seconds || 0, st.title || "一起看", "");
+            return startPartySession(room, "guest");
+          }
           if (partyRole === "guest") {
             if (st.paused && !vid.paused) vid.pause();
             if (!st.paused && vid.paused) vid.play().catch(() => {});
@@ -2332,6 +2380,7 @@
           for (const m of msgs) {
             if (m.id > partyLastMsgId) {
               partyLastMsgId = m.id;
+              if (Date.now() - m.ts > 15000) continue;
               if ((m.text || "").startsWith("[EMOJI]")) {
                 spawnEmojiRain(m.text.slice(7));
               } else if (layer && dmEnabled) {

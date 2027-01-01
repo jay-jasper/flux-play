@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::{Core, answer};
+use crate::{Core, answer, study};
 
 const WEB_HTML: &str = include_str!("lan_web.html");
 const APP_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#6366f1"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="#0b0f17"/><rect x="36" y="36" width="440" height="440" rx="92" fill="url(#g)" opacity=".18"/><path d="M196 156l172 100-172 100z" fill="url(#g)"/></svg>"##;
@@ -336,12 +336,7 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
         return write_response(&mut socket, "401 Unauthorized", "application/json", resp.as_bytes(), None).await;
     }
 
-    // PIN check for API & stream endpoints when PIN is configured
-    if !pin.is_empty() && !is_authorized(&headers, &query, &pin) {
-        let resp = json!({ "ok": false, "auth_required": true, "error": "需要输入访问 PIN 码" }).to_string();
-        return write_response(&mut socket, "401 Unauthorized", "application/json", resp.as_bytes(), None).await;
-    }
-
+    // A television cannot give a PIN. Each stream asks for the token in its own address, which only who was given it knows.
     if let Some(rest) = path.strip_prefix("/stream/") {
         let upstream_target = if query_str.is_empty() {
             format!("/{rest}")
@@ -350,6 +345,13 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
         };
         return proxy_stream(&mut socket, core.streams.addr(), method, &upstream_target, &headers).await;
     }
+
+    // PIN check for the API when a PIN is set
+    if !pin.is_empty() && !is_authorized(&headers, &query, &pin) {
+        let resp = json!({ "ok": false, "auth_required": true, "error": "需要输入访问 PIN 码" }).to_string();
+        return write_response(&mut socket, "401 Unauthorized", "application/json", resp.as_bytes(), None).await;
+    }
+
     if let Some(file_name) = path.strip_prefix("/api/study/media/") {
         if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
             return write_response(&mut socket, "400 Bad Request", "text/plain", b"Bad path", None).await;
@@ -432,10 +434,16 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
                     let src = core.media(&plat)?.resolve_playback(req).await?;
                     core.play(src).await?
                 };
+                if let Err(e) = core.streams.ready(&playable.session_id, 0.0).await {
+                    core.streams.unregister(&playable.session_id);
+                    return Err(e);
+                }
                 // Rewrite loopback StreamProxy URLs to LAN-accessible /stream/* paths.
                 let prefix = format!("http://{}/", core.streams.addr());
                 if let Some(rest) = playable.url.strip_prefix(&prefix) {
                     playable.url = format!("/stream/{rest}");
+                    // A phone may just go away: what it does not ask for any more is closed.
+                    core.streams.close_when_idle(&playable.session_id, std::time::Duration::from_secs(600));
                 }
                 Ok(playable)
             }
@@ -450,6 +458,10 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
                 Err(e) => Err(e),
             };
             answer(res)
+        }
+        "/api/release" => {
+            core.streams.unregister(query.get("sid").map_or("", String::as_str));
+            answer(Ok(true))
         }
         "/api/torrent_stats" => {
             let sid = query.get("sid").cloned().unwrap_or_default();
@@ -603,96 +615,36 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
         "/api/remote/privacy" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let action = parsed.get("action").and_then(Value::as_str).unwrap_or("disguise");
+            // The interface does it, so that its switches show what is.
             match action {
-                "disguise" => {
-                    crate::privacy::push_event("hotkey", "disguise", 1);
+                "disguise" | "office" | "hide" | "restore" => {
+                    crate::privacy::push_event("remote", action, 1);
+                    answer(Ok(true))
                 }
-                "office" => {
-                    crate::privacy::push_event("hotkey", "office", 1);
-                }
-                "hide_dock" => {
-                    crate::privacy::set_dock_hidden(true);
-                    crate::privacy::set_screen_capture_hidden(true);
-                }
-                "restore" => {
-                    crate::privacy::set_dock_hidden(false);
-                    crate::privacy::set_window_alpha(1.0);
-                    crate::privacy::set_click_through(false);
-                    crate::privacy::push_event("hotkey", "disguise", 1);
-                }
-                _ => {}
+                _ => answer::<bool>(Err(FluxError::InvalidArgument(format!("未知操作：{action}")))),
             }
-            answer(Ok(true))
         }
         "/api/study/stats" => {
-            let cards_raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
-            let cards: Vec<Value> = serde_json::from_str(&cards_raw).unwrap_or_default();
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let due = cards
-                .iter()
-                .filter(|c| c.get("dueAt").and_then(Value::as_u64).unwrap_or(0) <= now_ms)
-                .count();
-            let log_raw = core.auth.get_setting("study_log_v1").unwrap_or_else(|| "{}".to_string());
-            let log: Value = serde_json::from_str(&log_raw).unwrap_or_else(|_| json!({}));
-            answer(Ok(json!({
-                "total": cards.len(),
-                "due": due,
-                "todayCount": log.get("todayCount").and_then(Value::as_u64).unwrap_or(0),
-                "streak": log.get("streak").and_then(Value::as_u64).unwrap_or(0),
-                "hasAiKey": !core.auth.get_setting("ai_api_key").unwrap_or_default().trim().is_empty()
-                    || core.auth.get_setting("ai_base_url").unwrap_or_default().contains("127.0.0.1")
-            })))
+            let today = query.get("day").cloned().unwrap_or_default();
+            answer(study::state(&core.auth).map(|s| {
+                let now = study::now_ms();
+                let due = s.cards.iter().filter(|c| c.get("dueAt").and_then(Value::as_u64).unwrap_or(0) <= now).count();
+                let (streak, count) = study::standing(&s.log, &today);
+                json!({ "total": s.cards.len(), "due": due, "todayCount": count, "streak": streak })
+            }))
         }
-        "/api/study/cards" => {
-            let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
-            let list: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!([]));
-            answer(Ok(list))
-        }
+        "/api/study/cards" => answer(study::state(&core.auth).map(|s| s.cards)),
         "/api/study/add_card" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
-            let word = parsed.get("word").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-            if word.is_empty() {
-                answer::<bool>(Err(FluxError::InvalidArgument("生词不能为空".into())))
-            } else {
-                let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
-                let mut list: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                let id = format!("m_{now_ms}_{}", list.len());
-                let card = json!({
-                    "id": id,
-                    "word": word,
-                    "reading": parsed.get("reading").and_then(Value::as_str).unwrap_or_default(),
-                    "meaning": parsed.get("meaning").and_then(Value::as_str).unwrap_or_default(),
-                    "level": parsed.get("level").and_then(Value::as_str).unwrap_or_default(),
-                    "sentence": parsed.get("sentence").and_then(Value::as_str).unwrap_or_default(),
-                    "translation": parsed.get("translation").and_then(Value::as_str).unwrap_or_default(),
-                    "grammar": parsed.get("grammar").and_then(Value::as_str).unwrap_or_default(),
-                    "animeTitle": parsed.get("animeTitle").and_then(Value::as_str).unwrap_or("手机端查词"),
-                    "screenshotPath": "",
-                    "audioPath": "",
-                    "createdAt": now_ms,
-                    "reps": 0,
-                    "intervalDays": 0,
-                    "ease": 2.5,
-                    "dueAt": now_ms
-                });
-                list.insert(0, card.clone());
-                let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
-                answer(Ok(card))
-            }
+            // What a phone may say of a card; the rest is the app's.
+            let said = ["word", "reading", "meaning", "level", "sentence", "translation", "grammar", "animeTitle"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_string(), json!(parsed.get(k)?.as_str()?))));
+            answer(study::add(&core.auth, Value::Object(said.collect())))
         }
         "/api/study/delete_card" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
-            let id = parsed.get("id").and_then(Value::as_str).unwrap_or_default();
-            let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
-            let mut list: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
-            list.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
-            let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
-            answer(Ok(true))
+            answer(study::remove(&core.auth, parsed.get("id").and_then(Value::as_str).unwrap_or_default()))
         }
         "/api/skip_times" => {
             let title = query.get("title").cloned().unwrap_or_default();
@@ -730,14 +682,18 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
             });
             answer(res)
         }
-        "/api/cache/stats" => answer(Ok(crate::tools::cache_stats(&core.downloads.download_dir()))),
+        "/api/cache/stats" => answer(Ok(crate::tools::cache_stats(&core))),
         "/api/cache/clear" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let max_mb = parsed.get("max_mb").and_then(Value::as_u64).unwrap_or(0);
-            answer(Ok(crate::tools::clear_cache_lru(&core.downloads.download_dir(), max_mb)))
+            answer(Ok(crate::tools::clear_cache_lru(&core, max_mb).await))
         }
         "/api/diagnostics" => answer(Ok(crate::tools::run_diagnostics(&core).await)),
-        "/api/growth_report" => answer(Ok(crate::tools::growth_report(&core))),
+        "/api/growth_report" => {
+            let today = query.get("day").cloned().unwrap_or_default();
+            let zone = query.get("zone").and_then(|z| z.parse().ok()).unwrap_or(0);
+            answer(crate::tools::growth_report(&core, &today, zone))
+        }
         "/api/study/summarize" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let title = parsed.get("title").and_then(Value::as_str).unwrap_or_default();
@@ -767,39 +723,18 @@ async fn handle_client(mut socket: TcpStream, core: Arc<Core>, pin: Arc<String>)
         "/api/study/review" if method == "POST" => {
             let parsed = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let id = parsed.get("id").and_then(Value::as_str).unwrap_or_default();
-            let q = parsed.get("quality").and_then(Value::as_u64).unwrap_or(4);
-            let raw = core.auth.get_setting("study_cards_v1").unwrap_or_else(|| "[]".to_string());
-            let mut list: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            for card in &mut list {
-                if card.get("id").and_then(Value::as_str) == Some(id) {
-                    if q < 3 {
-                        card["reps"] = json!(0);
-                        card["intervalDays"] = json!(0);
-                        card["dueAt"] = json!(now_ms + 10 * 60_000);
-                    } else {
-                        let reps = card.get("reps").and_then(Value::as_u64).unwrap_or(0) + 1;
-                        let ease = card.get("ease").and_then(Value::as_f64).unwrap_or(2.5);
-                        let prev_int = card.get("intervalDays").and_then(Value::as_f64).unwrap_or(1.0);
-                        let interval = if reps == 1 { if q == 5 { 4 } else { 1 } } else if reps == 2 { 6 } else { (prev_int * ease).round() as u64 };
-                        let dq = 5.0 - q as f64;
-                        let next_ease = (ease + (0.1 - dq * (0.08 + dq * 0.02))).max(1.3);
-                        card["reps"] = json!(reps);
-                        card["intervalDays"] = json!(interval);
-                        card["ease"] = json!(next_ease);
-                        card["dueAt"] = json!(now_ms + interval * 86_400_000);
-                    }
-                    break;
-                }
-            }
-            let _ = core.auth.set_setting("study_cards_v1", &serde_json::to_string(&list).unwrap_or_default());
-            bump_study_log(&core);
-            answer(Ok(true))
+            let quality = parsed.get("quality").and_then(Value::as_u64).unwrap_or(4);
+            let today = parsed.get("day").and_then(Value::as_str).unwrap_or_default();
+            answer(study::review(&core.auth, id, quality, today))
         }
         "/api/favorites" => answer(Ok(core.auth.list_favorites(None))),
-        "/api/history" => answer(Ok(core.auth.list_history(None, 50))),
+        "/api/history" => {
+            // Comics and books of this computer are read there.
+            let mut all = core.auth.list_history(None, 100);
+            all.retain(|h| !(h.item_id.starts_with("comic:") || h.item_id.starts_with("book:")));
+            all.truncate(50);
+            answer(Ok(all))
+        }
         _ => {
             return write_response(&mut socket, "404 Not Found", "application/json", br#"{"ok":false,"error":"Not Found"}"#, None).await;
         }
@@ -864,145 +799,47 @@ fn parse_platform_id(id: &str) -> FluxResult<PlatformId> {
     PlatformId::parse(id).ok_or_else(|| FluxError::InvalidArgument(format!("未知平台：{id}")))
 }
 
-fn bump_study_log(core: &Core) {
-    let day_num = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() / 86_400);
-    let today = format!("d{day_num}");
-    let raw = core.auth.get_setting("study_log_v1").unwrap_or_else(|| "{}".to_string());
-    let mut log: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-    let last = log.get("lastDay").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut streak = log.get("streak").and_then(Value::as_u64).unwrap_or(0);
-    let mut count = log.get("todayCount").and_then(Value::as_u64).unwrap_or(0);
-    if last == today {
-        count += 1;
-    } else {
-        streak = if streak == 0 { 1 } else { streak + 1 };
-        count = 1;
-    }
-    log["lastDay"] = json!(today);
-    log["streak"] = json!(streak);
-    log["todayCount"] = json!(count);
-    let _ = core.auth.set_setting("study_log_v1", &log.to_string());
-}
-
 async fn explain_line_with_ai(core: &Core, line: &str) -> FluxResult<Value> {
     if line.is_empty() {
         return Err(FluxError::InvalidArgument("请输入需要解析的外语句子或生词".into()));
     }
-    let base = core
-        .auth
-        .get_setting("ai_base_url")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "https://api.deepseek.com/v1".to_string());
-    let key = core.auth.get_setting("ai_api_key").unwrap_or_default();
-    let model = core
-        .auth
-        .get_setting("ai_model")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "deepseek-chat".to_string());
-    if key.trim().is_empty() && !base.contains("127.0.0.1") && !base.contains("localhost") {
-        return Err(FluxError::AuthRequired("请先在桌面端「设置 → AI 外语学习」配置 API Key".into()));
-    }
-    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
     let prompt = "你是外语学习助手。请将用户输入的外语句子或词汇拆解为严格 JSON：{\"translation\":\"自然中文翻译\",\"grammar\":\"一句话语法或用法要点\",\"words\":[{\"word\":\"词形\",\"reading\":\"假名/音标\",\"meaning\":\"中文释义\",\"level\":\"N3/CET4等\"}]}。只返回 JSON，不要 markdown 代码块。";
-    let payload = json!({
-        "model": model,
-        "temperature": 0.2,
-        "messages": [
-            { "role": "system", "content": prompt },
-            { "role": "user", "content": line }
-        ]
-    });
-    let mut headers = HashMap::new();
-    if !key.trim().is_empty() {
-        headers.insert("Authorization".to_string(), format!("Bearer {}", key.trim()));
-    }
-    let opts = RequestOptions {
-        headers,
-        timeout: std::time::Duration::from_secs(30),
-        max_retries: 0,
-    };
-    let resp = core
-        .router
-        .post_bytes(
-            RoutePolicy::Direct,
-            &endpoint,
-            "application/json",
-            payload.to_string().into_bytes(),
-            &opts,
-        )
-        .await?;
-    let v: Value = serde_json::from_slice(&resp.body)
-        .map_err(|e| FluxError::ParseError(format!("AI 响应解析失败：{e}")))?;
-    let content = v["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or_default()
-        .trim();
-    let clean = content
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    serde_json::from_str::<Value>(clean)
-        .map_err(|_| FluxError::ParseError(format!("AI 返回格式非 JSON：{clean}")))
+    call_ai_json(core, prompt, vec![json!({ "role": "user", "content": line })]).await
 }
 
+/// Asks the model chosen on the desktop for JSON.
 async fn call_ai_json(core: &Core, system: &str, messages: Vec<Value>) -> FluxResult<Value> {
-    let base = core
-        .auth
-        .get_setting("ai_base_url")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "https://api.deepseek.com/v1".to_string());
-    let key = core.auth.get_setting("ai_api_key").unwrap_or_default();
-    let model = core
-        .auth
-        .get_setting("ai_model")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "deepseek-chat".to_string());
-    if key.trim().is_empty() && !base.contains("127.0.0.1") && !base.contains("localhost") {
+    let or = |key: &str, usual: &str| {
+        let set = study::ui_setting(&core.auth, key);
+        if set.trim().is_empty() { usual.to_string() } else { set.trim().to_string() }
+    };
+    let base = or("ai_base_url", "https://api.deepseek.com/v1");
+    let model = or("ai_model", "deepseek-chat");
+    let key = or("ai_api_key", "");
+    if key.is_empty() && !base.contains("127.0.0.1") && !base.contains("localhost") {
         return Err(FluxError::AuthRequired("请先在桌面端「设置 → AI 外语学习」配置 API Key".into()));
     }
-    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
-    let mut full_msgs = vec![json!({ "role": "system", "content": system })];
-    full_msgs.extend(messages);
-    let payload = json!({
-        "model": model,
-        "temperature": 0.4,
-        "messages": full_msgs
-    });
+    let mut all = vec![json!({ "role": "system", "content": system })];
+    all.extend(messages);
+    let payload = json!({ "model": model, "temperature": 0.3, "messages": all });
     let mut headers = HashMap::new();
-    if !key.trim().is_empty() {
-        headers.insert("Authorization".to_string(), format!("Bearer {}", key.trim()));
+    if !key.is_empty() {
+        headers.insert("Authorization".to_string(), format!("Bearer {key}"));
     }
-    let opts = RequestOptions {
-        headers,
-        timeout: std::time::Duration::from_secs(35),
-        max_retries: 0,
-    };
+    let opts = RequestOptions { headers, timeout: std::time::Duration::from_secs(60), max_retries: 0 };
+    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
     let resp = core
         .router
-        .post_bytes(
-            RoutePolicy::Direct,
-            &endpoint,
-            "application/json",
-            payload.to_string().into_bytes(),
-            &opts,
-        )
+        .post_bytes(RoutePolicy::Direct, &endpoint, "application/json", payload.to_string().into_bytes(), &opts)
         .await?;
-    let v: Value = serde_json::from_slice(&resp.body)
-        .map_err(|e| FluxError::ParseError(format!("AI 响应解析失败：{e}")))?;
-    let content = v["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or_default()
-        .trim();
-    let clean = content
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    serde_json::from_str::<Value>(clean)
-        .map_err(|_| FluxError::ParseError(format!("AI 返回格式非 JSON：{clean}")))
+    let v: Value = serde_json::from_slice(&resp.body).unwrap_or_default();
+    if resp.status >= 400 {
+        let why = v.pointer("/error/message").and_then(Value::as_str).unwrap_or_default();
+        return Err(FluxError::Network(format!("AI 没有回答（HTTP {}）{why}", resp.status)));
+    }
+    let content = v.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default().trim();
+    let clean = content.trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    serde_json::from_str::<Value>(clean).map_err(|_| FluxError::ParseError("AI 的回答格式不对，请再试一次".into()))
 }
 
 async fn summarize_with_ai(core: &Core, title: &str, transcript: &str) -> FluxResult<Value> {

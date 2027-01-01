@@ -3,10 +3,14 @@
 //! Methods that touch the network are `async` and run on the engine's own Tokio runtime, so the
 //! interface never waits for them. Every method answers a JSON envelope: `{ ok, data, error }`.
 
+mod book;
+mod comic;
 mod dlna;
 mod lan_web;
 mod plaza;
 mod privacy;
+mod speech;
+mod study;
 mod tools;
 mod tunnel;
 mod web_cookies;
@@ -100,6 +104,8 @@ pub(crate) struct Core {
     pub(crate) providers: ProviderRegistry,
     pub(crate) lan_web: lan_web::LanWebManager,
     pub(crate) tunnel: tunnel::TunnelManager,
+    /// The streams a television plays: they go on once the app's own player lets go of them.
+    cast: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Core {
@@ -125,6 +131,41 @@ impl Core {
             .ok_or_else(|| FluxError::InvalidArgument(format!("{raw} 不是视频平台")))
     }
 
+    /// An address by which a device in the home network gets at what the app plays at `url`.
+    async fn for_television(self: &Arc<Self>, url: &str) -> FluxResult<String> {
+        let of_file = url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+        let local = match of_file {
+            Some(file) => self.streams.share_file(&file)?.local_url,
+            None => url.to_string(),
+        };
+        let Some(rest) = local.strip_prefix(&format!("http://{}/", self.streams.addr())) else { return Ok(local) };
+        // `s/s12?t=…`, `m/m3/index.m3u8?t=…`: the stream's name comes second.
+        if let Some(id) = rest.split(['/', '?']).nth(1) {
+            if let Ok(mut cast) = self.cast.lock() {
+                cast.insert(id.to_string());
+            }
+            self.streams.close_when_idle(id, Duration::from_secs(1800));
+        }
+        let mut at = self.lan_web.status();
+        if !at.running {
+            at = self.lan_web.start(self.clone(), 18999, study::ui_setting(&self.auth, "lan_web_pin")).await?;
+        }
+        Ok(format!("{}/stream/{rest}", at.url))
+    }
+
+    /// Whether the user agreed to load videos by BitTorrent, which gives to others what it loads.
+    pub(crate) fn may_bt(&self) -> FluxResult<()> {
+        match self.auth.get_setting("bt_consent").as_deref() {
+            Some("yes") => Ok(()),
+            // The interface knows it by its beginning, and asks.
+            _ => Err(FluxError::InvalidArgument("BT 播放要先在电脑上的 FluxPlay 里同意一次".to_string())),
+        }
+    }
+
+    fn is_torrent(source: &PlayableSource) -> bool {
+        source.mime_type == flux_providers::mytv::TORRENT || source.urls.first().is_some_and(|u| flux_stream::is_torrent_url(u))
+    }
+
     pub(crate) async fn play(&self, mut source: PlayableSource) -> FluxResult<Playable> {
         let page = source.mime_type == "text/html";
         let mut playable = Playable {
@@ -136,12 +177,17 @@ impl Core {
         };
         // A playlist names its segments relative to itself: the player must load it from its own url.
         if page || source.mime_type.contains("mpegurl") {
+            // The player sends no headers: where they are asked for, all of the stream goes through here.
+            if !page && !source.headers.is_empty() && source.route_policy == RoutePolicy::Direct {
+                let stream = self.streams.register_playlist(source);
+                return Ok(Playable { session_id: stream.session_id, url: stream.local_url, ..playable });
+            }
             playable.url = source.urls.into_iter().next().unwrap_or_default();
             return Ok(playable);
         }
-        let first_url = source.urls.first().cloned().unwrap_or_default();
-        if source.mime_type == "application/x-bittorrent" || flux_stream::is_torrent_url(&first_url) {
-            let stream = self.streams.register_torrent(&first_url).await?;
+        if Self::is_torrent(&source) {
+            self.may_bt()?;
+            let stream = self.streams.register_torrent(&source.urls[0]).await?;
             return Ok(Playable { session_id: stream.session_id, url: stream.local_url, ..playable });
         }
         let stream = if source.tracks.is_empty() {
@@ -171,10 +217,10 @@ impl Core {
         Ok(playable)
     }
 
-    /// The first of `urls` that answers with an HLS playlist.
-    async fn working_playlist(&self, urls: Vec<String>) -> FluxResult<String> {
+    /// The first of `urls` that answers with an HLS playlist, after `skip` of them.
+    async fn working_playlist(&self, urls: Vec<String>, skip: usize) -> FluxResult<String> {
         let timeout = Duration::from_secs(6);
-        for url in urls {
+        for url in urls.into_iter().skip(skip) {
             let found = self
                 .router
                 .get_bytes_range(RoutePolicy::Direct, &url, 0, None, &Default::default(), timeout)
@@ -207,6 +253,18 @@ impl FluxEngine {
             Err(e) => answer::<()>(Err(FluxError::Internal(e.to_string()))),
         }
     }
+
+    /// As `run`, for work that waits for the system or a large file: neither the interface nor the
+    /// other requests wait with it.
+    async fn aside<T: Serialize + Send + 'static>(
+        this: Instance<Self>,
+        work: impl FnOnce(&Core) -> FluxResult<T> + Send + 'static,
+    ) -> String {
+        Self::run(this, |core| async move {
+            tokio::task::spawn_blocking(move || work(&core)).await.map_err(|e| FluxError::Internal(e.to_string()))?
+        })
+        .await
+    }
 }
 
 #[class]
@@ -234,6 +292,7 @@ impl FluxEngine {
             providers: ProviderRegistry::new(router.clone(), auth.clone()),
             lan_web: lan_web::LanWebManager::new(),
             tunnel: tunnel::TunnelManager::new(),
+            cast: Default::default(),
             router,
             auth,
         };
@@ -349,13 +408,19 @@ impl FluxEngine {
     }
 
     /// Writes the history, favorites and settings to a file, without the logins.
-    pub fn export_data(&self, file: String) -> String {
-        answer(self.core.auth.export_to(file.as_ref()))
+    pub fn export_data(&self, file: String, with_secrets: bool) -> String {
+        answer(self.core.auth.export_to(file.as_ref(), with_secrets))
     }
 
     /// Adds what `export_data` wrote: `[history, favorites]`, how many are new.
     pub fn import_data(&self, file: String) -> String {
+        // The cards and playlists of the file are added to the ones here.
+        let kept = match study::before_import(&self.core.auth) {
+            Ok(kept) => kept,
+            Err(e) => return answer::<(usize, usize)>(Err(e)),
+        };
         let added = self.core.auth.import_from(file.as_ref());
+        let added = added.and_then(|n| study::after_import(&self.core.auth, kept).map(|()| n));
         // Its folder may not be there on this machine.
         if added.is_ok() {
             self.set_overseas_proxy(self.core.auth.get_setting("overseas_proxy").unwrap_or_default());
@@ -595,6 +660,64 @@ impl FluxEngine {
         .await
     }
 
+    /// As `resolve_playback`, for what may play next: a torrent is not opened before its turn.
+    pub async fn resolve_ahead(this: Instance<Self>, platform: String, item_id: String, episode_id: String, quality: String) -> String {
+        Self::run(this, |core| async move {
+            let req = PlaybackRequest { item_id, episode_id: some(episode_id), quality: some(quality) };
+            // Looked at first, so that no service of the user is asked for a torrent either.
+            if platform == PlatformId::MyTv.as_str() && req.item_id.starts_with(flux_providers::mytv::RULE) {
+                let found = core.providers.mytv().rules().look(&req).await?;
+                if Core::is_torrent(&found) {
+                    return Err(FluxError::NotFound("BT 视频不提前加载".to_string()));
+                }
+                return core.play(found).await;
+            }
+            core.play(core.media(&platform)?.resolve_playback(req).await?).await
+        })
+        .await
+    }
+
+    /// Whether an episode plays, without opening its stream: `{ page, torrent }`.
+    pub async fn check_playback(this: Instance<Self>, platform: String, item_id: String, episode_id: String) -> String {
+        Self::run(this, |core| async move {
+            let req = PlaybackRequest { item_id, episode_id: some(episode_id), quality: None };
+            let told = |page: bool, torrent: bool| serde_json::json!({ "page": page, "torrent": torrent });
+            if platform == PlatformId::Local.as_str() {
+                core.providers.local().plan(&req).await?;
+                return Ok(told(false, false));
+            }
+            let found = if req.item_id.starts_with(flux_providers::mytv::RULE) {
+                core.providers.mytv().rules().look(&req).await?
+            } else {
+                core.media(&platform)?.resolve_playback(req).await?
+            };
+            Ok(told(found.mime_type == "text/html", Core::is_torrent(&found)))
+        })
+        .await
+    }
+
+    /// Opens a stream that a web page plays, found by the page's own requests, as the page asks for it.
+    /// `lists` are playlists it loaded, a JSON list, of which one that lasts as long as the page's
+    /// video (`secs`) is taken; `file` is the video's own address, where it has one.
+    pub async fn open_from_page(this: Instance<Self>, lists: String, file: String, page: String, agent: String, secs: f64) -> String {
+        Self::run(this, |core| async move {
+            let lists: Vec<String> = serde_json::from_str(&lists).unwrap_or_default();
+            let headers = std::collections::HashMap::from([("Referer".to_string(), page), ("User-Agent".to_string(), agent)]);
+            let source = |url: String, kind: &str| PlayableSource { mime_type: kind.to_string(), headers: headers.clone(), ..PlayableSource::page(url, RoutePolicy::Direct) };
+            for url in lists.into_iter().filter(|u| u.starts_with("http")).take(6) {
+                let lasts = flux_stream::relay::seconds(&core.router, &url, &headers).await;
+                if lasts.is_some_and(|l| (l - secs).abs() < (secs * 0.01).max(3.0)) {
+                    return core.play(source(url, "application/vnd.apple.mpegurl")).await;
+                }
+            }
+            if file.starts_with("http") && core.providers.mytv().rules().answers(&file, &headers).await {
+                return core.play(source(file, "video/mp4")).await;
+            }
+            Err(FluxError::NotFound("网页的视频没有可以直接播放的地址".to_string()))
+        })
+        .await
+    }
+
     /// The cues of a subtitle of `resolve_playback`: `[{ start_ms, end_ms, text }]`.
     pub async fn fetch_subtitle(this: Instance<Self>, platform_id: String, url: String) -> String {
         Self::run(this, |core| async move {
@@ -615,8 +738,21 @@ impl FluxEngine {
         self.core.streams.prefetch(&session_id, 1 << 20);
     }
 
+    /// Why the site last gave nothing for a stream, such as `HTTP 503`; empty when it always did.
+    pub fn stream_refused(&self, session_id: String) -> String {
+        answer(Ok(self.core.streams.refused(&session_id)))
+    }
+
+    /// Waits until a stream can be played from `seconds` on, which a torrent takes its time for.
+    pub async fn stream_ready(this: Instance<Self>, session_id: String, seconds: f64) -> String {
+        Self::run(this, move |core| async move { core.streams.ready(&session_id, seconds).await }).await
+    }
+
     /// Ends a stream of `resolve_playback` or `audio_resolve` that no longer plays.
     pub fn release_stream(&self, session_id: String) {
+        if self.core.cast.lock().is_ok_and(|c| c.contains(&session_id)) {
+            return;
+        }
         self.core.streams.unregister(&session_id);
     }
 
@@ -654,13 +790,14 @@ impl FluxEngine {
     }
 
     /// Finds a room's stream, as `resolve_playback`.
-    pub async fn live_resolve(this: Instance<Self>, live: String, room_id: String) -> String {
+    /// `skip`: how many of its lines were tried and did not play.
+    pub async fn live_resolve(this: Instance<Self>, live: String, room_id: String, skip: u32) -> String {
         Self::run(this, |core| async move {
             let source =
                 core.providers.live().resolve_live_stream(live_platform(&live)?, &room_id).await?;
             Ok(Playable {
                 session_id: String::new(),
-                url: core.working_playlist(source.stream_urls).await?,
+                url: core.working_playlist(source.stream_urls, skip as usize).await?,
                 quality_label: source.quality_label,
                 ..Default::default()
             })
@@ -928,6 +1065,19 @@ impl FluxEngine {
             if source.urls.is_empty() {
                 return Err(FluxError::InvalidArgument("这个视频没有可以下载的文件".to_string()));
             }
+            if source.mime_type.contains("mpegurl") {
+                return Err(FluxError::InvalidArgument("分段视频（m3u8）暂不支持下载".to_string()));
+            }
+            if Core::is_torrent(&source) {
+                core.may_bt()?;
+                // The file itself, once it is its turn: not what is made of it to be played.
+                let (from, url) = (core.clone(), source.urls.swap_remove(0));
+                let request = DownloadRequest { platform, item_id, episode_id, title, url: String::new() };
+                return core.downloads.enqueue_torrent(request, async move {
+                    let (stream, ext) = from.streams.register_torrent_file(&url).await?;
+                    Ok(flux_stream::Opened { url: stream.local_url, ext, done: Box::new(move || from.streams.unregister(&stream.session_id)) })
+                });
+            }
             let stream = core.play(source).await?;
             if stream.page {
                 return Err(FluxError::InvalidArgument("这个平台只能在网页里播放，不能下载".to_string()));
@@ -1112,6 +1262,7 @@ impl FluxEngine {
 
     /// Stops the built-in LAN Web server.
     pub fn lan_web_stop(&self) -> String {
+        self.core.tunnel.stop();
         self.core.lan_web.stop();
         answer(Ok(self.core.lan_web.status()))
     }
@@ -1136,20 +1287,7 @@ impl FluxEngine {
     /// Casts a media URL to a DLNA device's AVTransport control URL.
     pub async fn dlna_cast(this: Instance<Self>, control_url: String, media_url: String, title: String) -> String {
         Self::run(this, |core| async move {
-            let lan_url = {
-                let prefix = format!("http://{}/", core.streams.addr());
-                if let Some(rest) = media_url.strip_prefix(&prefix) {
-                    let st = core.lan_web.status();
-                    if st.running {
-                        format!("{}/stream/{rest}", st.url)
-                    } else {
-                        let started = core.lan_web.start(core.clone(), 18999, String::new()).await?;
-                        format!("{}/stream/{rest}", started.url)
-                    }
-                } else {
-                    media_url
-                }
-            };
+            let lan_url = core.for_television(&media_url).await?;
             dlna::cast(&control_url, &lan_url, &title).await
         })
         .await
@@ -1163,21 +1301,14 @@ impl FluxEngine {
         .await
     }
 
-    /// Hides or reveals FluxPlay windows from screen sharing and screenshots (macOS `NSWindowSharingNone`).
-    pub fn set_screen_capture_hidden(&self, hidden: bool) -> String {
-        privacy::set_screen_capture_hidden(hidden);
-        answer(Ok(true))
+    /// What of the following works on this system: `{ capture, click_through, opacity, dock, guards, camera, microphone }`.
+    pub fn privacy_support(&self) -> String {
+        answer(Ok(privacy::support()))
     }
 
     /// Sets window opacity (`0.25` .. `1.0`).
     pub fn set_window_alpha(&self, alpha: f64) -> String {
         privacy::set_window_alpha(alpha);
-        answer(Ok(true))
-    }
-
-    /// Sets window title (e.g., `"Workspace — Notes"` in office mode).
-    pub fn set_window_title(&self, title: String) -> String {
-        privacy::set_window_title(&title);
         answer(Ok(true))
     }
 
@@ -1187,32 +1318,61 @@ impl FluxEngine {
         answer(Ok(true))
     }
 
-    /// Hides the app from Dock / Taskbar and Cmd+Tab / Alt+Tab, placing a subtle menu bar dot on macOS.
+    /// Hides the app from the Dock or the taskbar and from the switcher.
     pub fn set_dock_hidden(&self, hidden: bool) -> String {
         privacy::set_dock_hidden(hidden);
         answer(Ok(true))
     }
 
-    /// Installs OS-level window blur & audio output device disconnect listeners.
+    /// Listens for the screen being locked and for sound going to the computer's own speakers (macOS).
     pub fn install_system_guards(&self) -> String {
         privacy::install_system_guards();
         answer(Ok(true))
     }
 
-    /// Returns whether a known meeting/screen-sharing app (Zoom, Tencent Meeting, Lark, Teams, OBS) is running.
-    pub fn meeting_app_running(&self) -> String {
-        answer(Ok(privacy::meeting_app_running()))
+    /// Whether an app for meetings or recording runs (Zoom, Tencent Meeting, Lark, Teams, Webex, OBS).
+    pub async fn meeting_app_running(this: Instance<Self>) -> String {
+        Self::aside(this, |_| Ok(privacy::meeting_app_running())).await
     }
 
-    /// Starts offline Apple Vision camera hand-gesture recognition and/or multi-face peek guard.
-    pub fn vision_start(&self, gestures: bool, face_guard: bool) -> String {
-        answer(Ok(privacy::vision_start(gestures, face_guard)))
+    /// Starts the camera to look for gestures and further faces, asking the user the first time:
+    /// `on`, `denied`, `missing`, or `taken_back` when it was stopped before it began. `turn` grows
+    /// with every start and stop, which may arrive in another order.
+    pub async fn vision_start(this: Instance<Self>, turn: f64, gestures: bool, face_guard: bool) -> String {
+        Self::aside(this, move |_| Ok(privacy::vision_start(turn as i64, gestures, face_guard))).await
     }
 
-    /// Stops the camera Vision session and immediately releases the hardware camera.
-    pub fn vision_stop(&self) -> String {
-        privacy::vision_stop();
-        answer(Ok(true))
+    /// Lets the camera go.
+    pub async fn vision_stop(this: Instance<Self>, turn: f64) -> String {
+        Self::aside(this, move |_| {
+            privacy::vision_stop(turn as i64);
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records the user's voice, two minutes at most: `{ state, file }`, `state` as `vision_start`.
+    pub async fn record_start(this: Instance<Self>, turn: f64) -> String {
+        Self::aside(this, move |_| {
+            let file = std::env::temp_dir().join(format!("fluxplay-voice-{}.m4a", study::now_ms()));
+            let file = file.to_string_lossy().into_owned();
+            Ok(serde_json::json!({ "state": privacy::record_start(turn as i64, &file), "file": file }))
+        })
+        .await
+    }
+
+    /// Ends the recording and lets the microphone go: whether there was one.
+    pub async fn record_stop(this: Instance<Self>, turn: f64) -> String {
+        Self::aside(this, move |_| Ok(privacy::record_stop(turn as i64))).await
+    }
+
+    /// Deletes a recording of `record_start`.
+    pub fn record_forget(&self, file: String) {
+        let file = std::path::Path::new(&file);
+        let ours = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("fluxplay-voice-"));
+        if ours && file.parent() == Some(std::env::temp_dir().as_path()) {
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     /// Drains pending camera Vision events (`[{ kind, name, count }]`) and reports whether camera is active.
@@ -1287,15 +1447,16 @@ impl FluxEngine {
     }
 
     /// Reports disk usage across FluxPlay's cache and media output directories.
-    pub fn cache_stats(&self) -> String {
-        let dir = self.core.downloads.download_dir();
-        answer(Ok(tools::cache_stats(&dir)))
+    pub async fn cache_stats(this: Instance<Self>) -> String {
+        Self::run(this, |core| async move {
+            tokio::task::spawn_blocking(move || tools::cache_stats(&core)).await.map_err(|e| FluxError::Internal(e.to_string()))
+        })
+        .await
     }
 
     /// Evicts oldest temporary BT/HLS cache files until below `max_mb` MB.
     pub fn clear_cache_lru(&self, max_mb: u32) -> String {
-        let dir = self.core.downloads.download_dir();
-        answer(Ok(tools::clear_cache_lru(&dir, max_mb as u64)))
+        answer(Ok(self.rt.block_on(tools::clear_cache_lru(&self.core, max_mb.into()))))
     }
 
     /// Runs system health diagnostics (FFmpeg, LAN Web, AI Key, Storage, Rules).
@@ -1306,7 +1467,7 @@ impl FluxEngine {
         .await
     }
 
-    /// Pure-Rust JSON POST helper (used for AniList / MAL / Simkl tracker sync).
+    /// Posts JSON, for AniList and Simkl; an answer that refuses is an error.
     pub async fn http_post_json(
         this: Instance<Self>,
         url: String,
@@ -1362,9 +1523,15 @@ impl FluxEngine {
         answer(Ok(self.core.tunnel.stop()))
     }
 
-    /// Speaks text offline via the OS native TTS engine (macOS `say`, Windows SAPI, Linux `espeak-ng`).
-    pub fn native_tts_speak(&self, text: String, lang: String) -> String {
-        answer(tools::native_tts_speak(&text, &lang))
+    /// Reads a text aloud with the system's voice, to its end: `false` when it was stopped before.
+    /// The next one ends the one before.
+    pub async fn native_tts_speak(this: Instance<Self>, text: String, lang: String) -> String {
+        Self::run(this, |_| async move { speech::speak(&text, &lang).await }).await
+    }
+
+    /// Falls silent at once.
+    pub fn native_tts_stop(&self) {
+        speech::stop();
     }
 
     /// Detects locally installed offline AI tools (`whisper-cpp`, `ollama`, native TTS).
@@ -1380,9 +1547,56 @@ impl FluxEngine {
         .await
     }
 
-    /// Computes a personal viewing & foreign-language learning growth report with a 28-day heatmap.
-    pub fn growth_report(&self) -> String {
-        answer(Ok(tools::growth_report(&self.core)))
+    /// What was watched and learned. `today` is the user's day (`YYYY-MM-DD`), `zone` by how many
+    /// minutes their clock is ahead of UTC.
+    pub fn growth_report(&self, today: String, zone: i32) -> String {
+        answer(tools::growth_report(&self.core, &today, zone.into()))
+    }
+
+    // The vocabulary cards: one copy for the desktop and the phone, changed card by card
+
+    /// `{ version, cards, gone, log }`: `gone` tells when cards were deleted, by their id.
+    pub fn study_state(&self) -> String {
+        answer(study::state(&self.core.auth).map(|s| {
+            serde_json::json!({ "version": study::version(), "cards": s.cards, "gone": s.gone, "log": s.log })
+        }))
+    }
+
+    /// Another number after every change, also one made on the phone.
+    pub fn study_version(&self) -> f64 {
+        study::version() as f64
+    }
+
+    /// Adds a card, a JSON object: the card as it was kept.
+    pub fn study_add(&self, card: String) -> String {
+        let card = serde_json::from_str(&card).map_err(|e| FluxError::InvalidArgument(e.to_string()));
+        answer(card.and_then(|c| study::add(&self.core.auth, c)))
+    }
+
+    /// Notes how well a card was known, `quality` 0, 3, 4 or 5, on the user's day `today`.
+    pub fn study_review(&self, id: String, quality: u32, today: String) -> String {
+        answer(study::review(&self.core.auth, &id, quality.into(), &today))
+    }
+
+    /// Deletes a card: whether it was there.
+    pub fn study_remove(&self, id: String) -> String {
+        answer(study::remove(&self.core.auth, &id))
+    }
+
+    /// Notes that Anki has a card.
+    pub fn study_mark_synced(&self, id: String) -> String {
+        answer(study::mark_synced(&self.core.auth, &id))
+    }
+
+    /// Puts a copy from elsewhere, `{ cards, gone, log }`, together with what is here.
+    pub fn study_merge(&self, theirs: String) -> String {
+        let theirs = serde_json::from_str(&theirs).map_err(|e| FluxError::InvalidArgument(e.to_string()));
+        answer(theirs.and_then(|t| study::merge(&self.core.auth, study::from_json(&t))))
+    }
+
+    /// Writes a text to a file the user chose.
+    pub fn write_text(&self, file: String, text: String) -> String {
+        answer(std::fs::write(&file, text).map_err(|e| FluxError::Internal(format!("没能写入文件：{e}"))))
     }
 
     /// Exports a YAML-frontmatter Markdown note into `<vault_dir>/FluxPlay/<title>.md`.
@@ -1413,6 +1627,11 @@ impl FluxEngine {
         .await
     }
 
+    /// Opens a comic of this computer, a folder of pictures or a CBZ or ZIP: `{ title, images }`.
+    pub async fn open_comic(this: Instance<Self>, path: String) -> String {
+        Self::aside(this, move |_| comic::open(&path, &std::env::temp_dir().join("fluxplay-comics"))).await
+    }
+
     /// Scans a local folder for comic/manga images sorted naturally by filename.
     pub fn list_comic_images(&self, dir: String) -> String {
         answer(tools::list_comic_images(&dir))
@@ -1438,9 +1657,9 @@ impl FluxEngine {
         .await
     }
 
-    /// Lists connected desktop monitors for per-screen wallpaper assignment.
-    pub fn list_desktop_monitors(&self) -> String {
-        answer(Ok(plaza::list_desktop_monitors()))
+    /// The displays a wallpaper can be set on: `[{ index, name }]`, `-1` for all.
+    pub async fn list_desktop_monitors(this: Instance<Self>) -> String {
+        Self::aside(this, |_| Ok(plaza::list_desktop_monitors())).await
     }
 
     /// Downloads a wallpaper into `downloads/壁纸/` without applying it immediately.
@@ -1466,10 +1685,10 @@ impl FluxEngine {
         .await
     }
 
-    /// Searches 30,000+ free global internet radio stations via Radio Browser.
-    pub async fn search_radio_stations(this: Instance<Self>, query: String, tag: String) -> String {
+    /// A page of 30 stations of the Radio Browser directory, from page 1.
+    pub async fn search_radio_stations(this: Instance<Self>, query: String, tag: String, page: u32) -> String {
         Self::run(this, |core| async move {
-            plaza::search_radio_stations(&core.router, &query, &tag).await
+            plaza::search_radio_stations(&core.router, &query, &tag, page).await
         })
         .await
     }
@@ -1482,9 +1701,9 @@ impl FluxEngine {
         .await
     }
 
-    /// Parses a local TXT / Markdown / EPUB ebook into structured chapters and paragraphs.
-    pub fn parse_local_ebook(&self, path: String) -> String {
-        answer(plaza::parse_local_ebook(&path))
+    /// Reads a book of this computer, EPUB, TXT or Markdown: `{ title, chapters: [{ id, title, paragraphs }] }`.
+    pub async fn parse_local_ebook(this: Instance<Self>, path: String) -> String {
+        Self::aside(this, move |_| book::read(&path)).await
     }
 
     /// Lists or searches songs from a Navidrome / Subsonic / Airsonic server with direct stream URLs.

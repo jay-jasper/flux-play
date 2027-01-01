@@ -49,7 +49,7 @@ impl TunnelManager {
                     qr_svg: t.qr_svg.clone(),
                     has_cloudflared: has_cf,
                     has_tailscale: has_ts,
-                    note: "公网隧道运行中，强烈建议同时开启 PIN 码保护".into(),
+                    note: "公网隧道运行中，没有设置 PIN 码时，拿到链接的人都能访问".into(),
                 };
             }
         }
@@ -118,6 +118,7 @@ impl TunnelManager {
             .args(["tunnel", "--no-autoupdate", "--url", &target])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|_| {
                 FluxError::Network(

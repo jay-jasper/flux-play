@@ -1,4 +1,6 @@
-//! Native window privacy controls & offline Apple Vision camera gesture / multi-face guard.
+//! What only the system itself can do: see-through and click-through windows, hiding from the Dock,
+//! noticing meetings, the camera and the microphone. What a system cannot do, [`support`] says, so
+//! that the interface offers it nowhere else.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
@@ -26,7 +28,45 @@ pub fn drain_events() -> Vec<VisionEvent> {
     g.drain(..).collect()
 }
 
-#[allow(dead_code)]
+/// What works on this system.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Support {
+    /// Windows stay out of screen captures (NSH does it).
+    pub capture: bool,
+    pub click_through: bool,
+    pub opacity: bool,
+    /// Away from the Dock or the taskbar.
+    pub dock: bool,
+    /// The system tells when headphones go and when the screen is locked.
+    pub guards: bool,
+    pub camera: bool,
+    pub microphone: bool,
+}
+
+pub fn support() -> Support {
+    let mac = cfg!(target_os = "macos");
+    let linux = !mac && !cfg!(target_os = "windows");
+    let tools = !linux || (std::env::var_os("DISPLAY").is_some() && ["wmctrl", "xprop"].iter().all(|t| on_path(t)));
+    Support { capture: !linux, click_through: !linux, opacity: tools, dock: tools, guards: mac, camera: mac, microphone: mac }
+}
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// How starting the camera or the microphone ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Device {
+    On,
+    /// The user or the system does not allow it.
+    Denied,
+    /// There is none, or another app has it.
+    Missing,
+    /// It was switched off again before it started.
+    TakenBack,
+}
+
 pub(crate) fn push_event(kind: &str, name: &str, count: i32) {
     if let Ok(mut q) = queue().lock() {
         if q.len() >= 16 {
@@ -43,50 +83,52 @@ pub(crate) fn push_event(kind: &str, name: &str, count: i32) {
 #[cfg(target_os = "macos")]
 mod platform {
     use std::ffi::{CStr, CString, c_char, c_int};
-    use super::{VisionEvent, queue};
+    use super::{Device, push_event};
 
     type VisionCb = extern "C" fn(*const c_char, *const c_char, c_int);
 
     unsafe extern "C" {
-        fn flux_macos_set_screen_capture_hidden(hidden: bool);
+        fn flux_macos_free(text: *mut c_char);
         fn flux_macos_set_window_alpha(alpha: f64);
-        fn flux_macos_set_window_title(title: *const c_char);
         fn flux_macos_set_click_through(enabled: bool);
         fn flux_macos_set_dock_hidden(hidden: bool);
         fn flux_macos_install_system_guards(cb: VisionCb);
         fn flux_macos_meeting_app_running() -> bool;
-        fn flux_macos_vision_start(gestures: bool, face_guard: bool, cb: VisionCb) -> bool;
-        fn flux_macos_vision_stop();
+        fn flux_macos_screen_names() -> *mut c_char;
+        fn flux_macos_set_wallpaper(path: *const c_char, index: c_int) -> *mut c_char;
+        fn flux_macos_vision_start(turn: i64, gestures: bool, face_guard: bool, cb: VisionCb) -> c_int;
+        fn flux_macos_vision_stop(turn: i64);
         fn flux_macos_vision_running() -> bool;
+        fn flux_macos_record_start(turn: i64, path: *const c_char) -> c_int;
+        fn flux_macos_record_stop(turn: i64) -> bool;
     }
 
     extern "C" fn on_event(kind: *const c_char, name: *const c_char, count: c_int) {
-        let kind = if kind.is_null() { "" } else { unsafe { CStr::from_ptr(kind) }.to_str().unwrap_or_default() };
-        let name = if name.is_null() { "" } else { unsafe { CStr::from_ptr(name) }.to_str().unwrap_or_default() };
-        if let Ok(mut q) = queue().lock() {
-            if q.len() >= 16 {
-                q.pop_front();
-            }
-            q.push_back(VisionEvent {
-                kind: kind.to_string(),
-                name: name.to_string(),
-                count: count as i32,
-            });
-        }
+        let text = |p: *const c_char| if p.is_null() { "" } else { unsafe { CStr::from_ptr(p) }.to_str().unwrap_or_default() };
+        push_event(text(kind), text(name), count);
     }
 
-    pub fn set_screen_capture_hidden(hidden: bool) {
-        unsafe { flux_macos_set_screen_capture_hidden(hidden) };
+    /// Takes over a text the native half made.
+    fn taken(text: *mut c_char) -> Option<String> {
+        if text.is_null() {
+            return None;
+        }
+        let own = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+        unsafe { flux_macos_free(text) };
+        Some(own)
+    }
+
+    fn device(code: c_int) -> Device {
+        match code {
+            0 => Device::On,
+            1 => Device::Denied,
+            3 => Device::TakenBack,
+            _ => Device::Missing,
+        }
     }
 
     pub fn set_window_alpha(alpha: f64) {
         unsafe { flux_macos_set_window_alpha(alpha) };
-    }
-
-    pub fn set_window_title(title: &str) {
-        if let Ok(c) = CString::new(title) {
-            unsafe { flux_macos_set_window_title(c.as_ptr()) };
-        }
     }
 
     pub fn set_click_through(enabled: bool) {
@@ -105,16 +147,34 @@ mod platform {
         unsafe { flux_macos_meeting_app_running() }
     }
 
-    pub fn vision_start(gestures: bool, face_guard: bool) -> bool {
-        unsafe { flux_macos_vision_start(gestures, face_guard, on_event) }
+    pub fn screen_names() -> Vec<String> {
+        let names = taken(unsafe { flux_macos_screen_names() }).unwrap_or_default();
+        names.lines().map(str::to_string).collect()
     }
 
-    pub fn vision_stop() {
-        unsafe { flux_macos_vision_stop() };
+    pub fn set_wallpaper(path: &str, index: i32) -> Result<(), String> {
+        let path = CString::new(path).map_err(|_| "图片地址不对".to_string())?;
+        taken(unsafe { flux_macos_set_wallpaper(path.as_ptr(), index) }).map_or(Ok(()), Err)
+    }
+
+    pub fn vision_start(turn: i64, gestures: bool, face_guard: bool) -> Device {
+        device(unsafe { flux_macos_vision_start(turn, gestures, face_guard, on_event) })
+    }
+
+    pub fn vision_stop(turn: i64) {
+        unsafe { flux_macos_vision_stop(turn) };
     }
 
     pub fn vision_running() -> bool {
         unsafe { flux_macos_vision_running() }
+    }
+
+    pub fn record_start(turn: i64, path: &str) -> Device {
+        CString::new(path).map_or(Device::Missing, |p| device(unsafe { flux_macos_record_start(turn, p.as_ptr()) }))
+    }
+
+    pub fn record_stop(turn: i64) -> bool {
+        unsafe { flux_macos_record_stop(turn) }
     }
 }
 
@@ -122,8 +182,7 @@ mod platform {
 mod platform {
     use std::ffi::c_void;
     use std::os::windows::process::CommandExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use super::push_event;
+    use super::Device;
 
     type HWND = *mut c_void;
     type BOOL = i32;
@@ -131,44 +190,21 @@ mod platform {
     type LONG_PTR = isize;
     type WNDENUMPROC = unsafe extern "system" fn(HWND, isize) -> BOOL;
 
-    #[repr(C)]
-    struct MSG {
-        hwnd: HWND,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        pt_x: i32,
-        pt_y: i32,
-    }
-
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_LAYERED: LONG_PTR = 0x00080000;
     const WS_EX_TRANSPARENT: LONG_PTR = 0x00000020;
     const WS_EX_TOOLWINDOW: LONG_PTR = 0x00000080;
     const WS_EX_APPWINDOW: LONG_PTR = 0x00040000;
     const LWA_ALPHA: DWORD = 0x00000002;
-    const WDA_NONE: DWORD = 0x00000000;
-    const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x00000011;
-    const MOD_CONTROL: u32 = 0x0002;
-    const MOD_SHIFT: u32 = 0x0004;
-    const MOD_NOREPEAT: u32 = 0x4000;
-    const WM_HOTKEY: u32 = 0x0312;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-    static GUARDS_INSTALLED: AtomicBool = AtomicBool::new(false);
 
     #[link(name = "user32")]
     unsafe extern "system" {
         fn EnumWindows(lpEnumFunc: WNDENUMPROC, lParam: isize) -> BOOL;
         fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut DWORD) -> DWORD;
-        fn SetWindowDisplayAffinity(hWnd: HWND, dwAffinity: DWORD) -> BOOL;
         fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> LONG_PTR;
         fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: LONG_PTR) -> LONG_PTR;
         fn SetLayeredWindowAttributes(hWnd: HWND, crKey: DWORD, bAlpha: u8, dwFlags: DWORD) -> BOOL;
-        fn SetWindowTextW(hWnd: HWND, lpString: *const u16) -> BOOL;
-        fn RegisterHotKey(hWnd: HWND, id: i32, fsModifiers: u32, vk: u32) -> BOOL;
-        fn GetMessageW(lpMsg: *mut MSG, hWnd: HWND, wMsgFilterMin: u32, wMsgFilterMax: u32) -> BOOL;
     }
 
     fn for_each_own_window(f: impl Fn(HWND)) {
@@ -189,13 +225,6 @@ mod platform {
         unsafe { EnumWindows(visit, (&ctx as *const Ctx<'_>) as isize) };
     }
 
-    pub fn set_screen_capture_hidden(hidden: bool) {
-        let affinity = if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-        for_each_own_window(|hwnd| unsafe {
-            SetWindowDisplayAffinity(hwnd, affinity);
-        });
-    }
-
     pub fn set_window_alpha(alpha: f64) {
         let byte = (alpha.clamp(0.25, 1.0) * 255.0).round() as u8;
         for_each_own_window(|hwnd| unsafe {
@@ -204,13 +233,6 @@ mod platform {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
             }
             SetLayeredWindowAttributes(hwnd, 0, byte, LWA_ALPHA);
-        });
-    }
-
-    pub fn set_window_title(title: &str) {
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        for_each_own_window(|hwnd| unsafe {
-            SetWindowTextW(hwnd, wide.as_ptr());
         });
     }
 
@@ -238,38 +260,7 @@ mod platform {
         });
     }
 
-    pub fn install_system_guards() {
-        if GUARDS_INSTALLED.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let _ = std::thread::Builder::new()
-            .name("flux-win-hotkeys".into())
-            .spawn(|| unsafe {
-                let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-                RegisterHotKey(std::ptr::null_mut(), 1, mods, 0x57); // Ctrl+Shift+W (disguise)
-                RegisterHotKey(std::ptr::null_mut(), 2, mods, 0x54); // Ctrl+Shift+T (click_through)
-                RegisterHotKey(std::ptr::null_mut(), 3, mods, 0x4F); // Ctrl+Shift+O (office)
-                let mut msg = MSG {
-                    hwnd: std::ptr::null_mut(),
-                    message: 0,
-                    wparam: 0,
-                    lparam: 0,
-                    time: 0,
-                    pt_x: 0,
-                    pt_y: 0,
-                };
-                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                    if msg.message == WM_HOTKEY {
-                        match msg.wparam {
-                            1 => push_event("hotkey", "disguise", 1),
-                            2 => push_event("hotkey", "click_through", 1),
-                            3 => push_event("hotkey", "office", 1),
-                            _ => {}
-                        }
-                    }
-                }
-            });
-    }
+    pub fn install_system_guards() {}
 
     pub fn meeting_app_running() -> bool {
         let out = std::process::Command::new("tasklist")
@@ -288,22 +279,22 @@ mod platform {
             "\"dingtalk.exe\"",
             "\"obs64.exe\"",
             "\"obs32.exe\"",
-            "\"discord.exe\"",
             "\"webex.exe\"",
-            "\"slack.exe\"",
         ];
         APPS.iter().any(|app| text.contains(app))
     }
 
-    // Windows uses the cross-platform WebView MediaPipe fallback in the frontend.
-    pub fn vision_start(_gestures: bool, _face_guard: bool) -> bool { false }
-    pub fn vision_stop() {}
+    pub fn vision_start(_turn: i64, _gestures: bool, _face_guard: bool) -> Device { Device::Missing }
+    pub fn vision_stop(_turn: i64) {}
     pub fn vision_running() -> bool { false }
+    pub fn record_start(_turn: i64, _path: &str) -> Device { Device::Missing }
+    pub fn record_stop(_turn: i64) -> bool { false }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     use std::process::Command;
+    use super::Device;
 
     fn own_x11_window_ids() -> Vec<String> {
         let pid = std::process::id().to_string();
@@ -329,8 +320,6 @@ mod platform {
             .collect()
     }
 
-    pub fn set_screen_capture_hidden(_hidden: bool) {}
-
     pub fn set_window_alpha(alpha: f64) {
         let clamped = alpha.clamp(0.25, 1.0);
         let opacity = (clamped * (u32::MAX as f64)).round() as u32;
@@ -346,14 +335,6 @@ mod platform {
                     "_NET_WM_WINDOW_OPACITY",
                     &opacity.to_string(),
                 ])
-                .output();
-        }
-    }
-
-    pub fn set_window_title(title: &str) {
-        for id in own_x11_window_ids() {
-            let _ = Command::new("wmctrl")
-                .args(["-i", "-r", &id, "-N", title])
                 .output();
         }
     }
@@ -388,8 +369,6 @@ mod platform {
             "lark",
             "dingtalk",
             "obs",
-            "discord",
-            "slack",
             "webex",
         ];
         for entry in entries.flatten() {
@@ -408,14 +387,16 @@ mod platform {
         false
     }
 
-    // Linux uses the cross-platform WebView MediaPipe fallback in the frontend.
-    pub fn vision_start(_gestures: bool, _face_guard: bool) -> bool { false }
-    pub fn vision_stop() {}
+    pub fn vision_start(_turn: i64, _gestures: bool, _face_guard: bool) -> Device { Device::Missing }
+    pub fn vision_stop(_turn: i64) {}
     pub fn vision_running() -> bool { false }
+    pub fn record_start(_turn: i64, _path: &str) -> Device { Device::Missing }
+    pub fn record_stop(_turn: i64) -> bool { false }
 }
 
 pub use platform::{
-    install_system_guards, meeting_app_running, set_click_through, set_dock_hidden,
-    set_screen_capture_hidden, set_window_alpha, set_window_title,
-    vision_running, vision_start, vision_stop,
+    install_system_guards, meeting_app_running, record_start, record_stop, set_click_through, set_dock_hidden,
+    set_window_alpha, vision_running, vision_start, vision_stop,
 };
+#[cfg(target_os = "macos")]
+pub use platform::{screen_names, set_wallpaper};
