@@ -10,7 +10,7 @@ import { Icon, TextButton } from "../../ui/kit";
 import { Group, NOWHERE, Row, Sure, told } from "./parts";
 
 /** Where new versions are published. */
-const REPO = "jay-jasper/fluxplay";
+const REPO = "jay-jasper/flux-play";
 const VERSION = () => appInfo().version ?? "0.3.0";
 
 const LEGAL: { icon: IconName; title: string; text: string }[] = [
