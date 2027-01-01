@@ -1,0 +1,32 @@
+name: Set up nsh
+description: Installs the nsh release this app is built with, checked against its checksum.
+
+runs:
+  using: composite
+  steps:
+    - name: Install nsh
+      shell: bash
+      env:
+        VERSION: "0.12.0"
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          macOS-ARM64)  file=nsh-macos-arm64.tar.gz;  sum=630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2 ;;
+          Linux-X64)    file=nsh-linux-x86_64.tar.gz; sum=51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0 ;;
+          Windows-X64)  file=nsh-windows-x86_64.zip;  sum=d2301b25c0356f74ff3fdbcf738a527f0eaec168ede43b5263639e7460073430 ;;
+          *) echo "No nsh build is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o "$file" "https://github.com/longbridge/nsh/releases/download/v$VERSION/$file"
+        if command -v sha256sum >/dev/null; then got=$(sha256sum "$file"); else got=$(shasum -a 256 "$file"); fi
+        [ "${got%% *}" = "$sum" ] || { echo "$file does not have the expected checksum" >&2; exit 1; }
+        mkdir -p nsh
+        case "$file" in *.zip) 7z x -y -onsh "$file" >/dev/null ;; *) tar -xzf "$file" -C nsh ;; esac
+        # The archive may hold one folder around everything.
+        bin=$(find nsh -maxdepth 4 -type f \( -name nsh -o -name nsh.exe \) -path '*bin*' | head -n 1)
+        [ -n "$bin" ] || { echo "No nsh in $file" >&2; exit 1; }
+        dir="$PWD/$(dirname "$bin")"
+        if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -w "$dir"); fi
+        echo "$dir" >> "$GITHUB_PATH"
+    - name: Show version
+      shell: bash
+      run: nsh --version
