@@ -63,8 +63,6 @@ function Login(p: { platform: string; again: boolean }) {
 
 const WITHOUT: [string, string][] = [
   ["youtube", "Google 不允许在应用内的网页里登录，所以这里只看公开视频。"],
-  ["renren", "还没有接入登录，只能看不登录就开放的剧集。"],
-  ["ximalaya", "还没有接入登录，只能听免费的节目和试听。"],
 ];
 
 export function Accounts() {

@@ -1,6 +1,8 @@
 import { List, Text, View, effect, signal, untracked } from "nsh";
 import { Button } from "nsh/base";
 import { api, type Album, type FilterOption, type Track } from "../bridge/engine";
+import { signIn, signedIn } from "../stores/accounts";
+import { openPage } from "../stores/anime";
 import { PLATFORM_NAMES, go, type Screen } from "../stores/app";
 import { playTrack, playing, resumeAlbum, toggleAudio, track } from "../stores/audio";
 import { isFavorite, lastSeen, toggleFavorite } from "../stores/library";
@@ -40,8 +42,22 @@ function makePlace(platform: string) {
 type Place = ReturnType<typeof makePlace>;
 const places: Record<string, Place> = { ximalaya: makePlace("ximalaya"), podcast: makePlace("podcast") };
 
+/** What an account adds to 喜马拉雅, after the first category. */
+const MINE: FilterOption[] = [{ id: "my:follow", name: "订阅" }, { id: "my:bought", name: "已购" }];
+
+/** Counts the sign-ins and sign-outs: another account hears other tracks. */
+const era = signal(0);
+const ofEra = (key: string) => (key.startsWith("ximalaya\n") ? `${key}\n${era()}` : key);
+/** The user signed in to 喜马拉雅 or out of it. */
+export function audioAccountChanged() {
+  const at = places.ximalaya!;
+  if (!untracked(() => signedIn("ximalaya")) && untracked(at.category).startsWith("my:")) at.category.set(untracked(at.categories)[0]!.id);
+  era.update((n) => n + 1);
+}
+
 // The platform; `find`, `by` or `feed`; the words, author or category; then the chosen filters.
-export const albums = pagers<Album>((key) => {
+export const albums = (key: string) => keptAlbums(ofEra(key));
+const keptAlbums = pagers<Album>((key) => {
   const [platform, kind, what, chosen] = key.split("\n") as [string, string, string, string];
   return numbered((page) => {
     if (kind === "by") return api.albumsOf(platform, what, page);
@@ -76,7 +92,8 @@ interface Row {
   track: Track;
   page: number;
 }
-const trackLists = pagers<Row>((key) => {
+const trackLists = (key: string) => keptTracks(ofEra(key));
+const keptTracks = pagers<Row>((key) => {
   const [platform, album] = key.split("\n") as [string, string];
   return numbered(async (page) => (await api.tracks(platform, album, page)).map((t) => ({ track: t, page })), (r) => r.track.id);
 });
@@ -84,14 +101,21 @@ const trackLists = pagers<Row>((key) => {
 function AlbumView(p: { at: Place }) {
   const { platform, kind, open, author } = p.at;
   const album = { ...open()!, platform };
-  const rows = trackLists(`${platform}\n${album.id}`);
-  rows.start();
+  const rows = () => trackLists(`${platform}\n${album.id}`);
+  effect(() => rows().start());
   const saved = () => isFavorite(platform, album.id);
-  const locked = () => rows.items().length > 0 && rows.items().every((r) => !r.track.is_free);
+  const locked = () => rows().items().length > 0 && rows().items().every((r) => !r.track.is_free);
+  const someLocked = () => platform === "ximalaya" && rows().items().some((r) => !r.track.is_free);
   function play(row: Row) {
+    if (!row.track.is_free) return ask(row.track);
     if (untracked(track)?.id === row.track.id) return toggleAudio();
-    const same = untracked(rows.items).filter((r) => r.page === row.page).map((r) => r.track);
+    const same = untracked(() => rows().items()).filter((r) => r.page === row.page).map((r) => r.track);
     void playTrack(album, same, same.indexOf(row.track), row.page);
+  }
+  /** What is not given here may be for an account, and then on its own page. */
+  function ask(t: Track) {
+    if (!untracked(() => signedIn(platform))) return void signIn(platform);
+    openPage({ site: platform, name: PLATFORM_NAMES[platform]!, url: `https://www.ximalaya.com/sound/${t.id}` }, t.title, "点页面里的播放键收听；页面出错时重新载入");
   }
   return (
     <View class="flex-1">
@@ -136,32 +160,35 @@ function AlbumView(p: { at: Place }) {
           </View>
         </View>
       </View>
-      {locked() ? (
-        <Text class="text-[13px] text-foreground bg-muted rounded-xl" style={{ paddingHorizontal: 16, paddingVertical: 12, marginBottom: 8 }}>
-          这些内容要在喜马拉雅开通会员或购买后才能听，这里放不了。
-        </Text>
+      {someLocked() ? (
+        <View class="flex-row items-center bg-muted rounded-xl" style={{ minHeight: 48, paddingLeft: 16, paddingRight: 8, paddingVertical: 8, marginBottom: 8, gap: 12 }}>
+          <Text class="flex-1 text-[13px] text-foreground" style={{ lineHeight: 20 }}>
+            {signedIn(platform) ? "标着“付费”的，喜马拉雅没有把声音给到这里。点一下打开它的网页，会员和买过的可以在网页里听。" : "标着“付费”的要会员或购买后才能听。你有会员或买过的话，可以登录后再试。"}
+          </Text>
+          {signedIn(platform) ? null : <TextButton kind="primary" label="登录喜马拉雅" onPress={() => void signIn(platform)} />}
+        </View>
       ) : null}
       <List
         class="flex-1"
         style={{ ...glass("panel"), borderRadius: 24, overflow: "hidden", marginBottom: EDGE }}
-        each={rows.items()}
+        each={rows().items()}
         keyExtractor={(r) => r.track.id}
         estimatedItemSize={40}
-        onLoadMore={() => rows.more()}
+        onLoadMore={() => rows().more()}
         contentStyle={{ padding: 8, paddingBottom: track() ? BOTTOM : 8 }}
-        empty={() => <Slot>{() => (rows.loading() ? (
+        empty={() => <Slot>{() => (rows().loading() ? (
             <Loading />
-          ) : rows.error() ? (
-            <Notice title="没能加载" detail={rows.error()} action="重试" onAction={() => rows.reload()} />
+          ) : rows().error() ? (
+            <Notice title="没能加载" detail={rows().error()} action="重试" onAction={() => rows().reload()} />
           ) : (
             <Notice title="这里还没有内容" />
           ))}</Slot>}
-        footer={() => <Slot>{() => (rows.loadingMore() ? <View class="items-center py-3"><Spinner /></View> : null)}</Slot>}
+        footer={() => <Slot>{() => (rows().loadingMore() ? <View class="items-center py-3"><Spinner /></View> : null)}</Slot>}
       >
         {(r) => (
           <Button
             accessibilityLabel={r().track.title}
-            disabled={!r().track.is_free}
+            disabled={!r().track.is_free && platform !== "ximalaya"}
             selected={track()?.id === r().track.id}
             onPress={() => play(r())}
             class={`flex-row items-center gap-3 rounded-xl px-3 ${track()?.id === r().track.id ? "" : "hover:bg-muted"}`}
@@ -199,7 +226,11 @@ export function AudioScreen(p: { platform: string }) {
     return albums(`${platform}\n${query() ? `find\n${query()}` : `feed\n${category()}`}\n${chosenIn(at())}`);
   };
   const filtered = () => !author() && anyPicked(at());
-  const items = () => categories().map((c) => ({ value: c.id, title: c.name }));
+  const items = () => {
+    const [first, ...others] = categories();
+    const mine = platform === "ximalaya" && signedIn(platform) ? MINE : [];
+    return [first!, ...mine, ...others].map((c) => ({ value: c.id, title: c.name }));
+  };
   void loadCategories(place);
   effect(() => {
     const of = scope();

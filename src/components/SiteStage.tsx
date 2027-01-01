@@ -4,7 +4,7 @@ import { disguised } from "../stores/office";
 import { isSearch } from "../stores/sites";
 import { pauseAll } from "../stores/sound";
 import { aurora, glass } from "../ui/glass";
-import { EDGE, IconButton, LIGHTS, Picker, Spinner } from "../ui/kit";
+import { EDGE, IconButton, LIGHTS, Picker, Spinner, roomLeft, roomRight } from "../ui/kit";
 import { SAFARI } from "../web/video";
 
 /** Episodes often open in a new tab, which there is none of here: they open in the same view. */
@@ -26,7 +26,7 @@ export function SiteStage() {
   const loading = signal(true);
   const problem = signal("");
   const at = signal("");
-  const all = untracked(links);
+  const all = untracked(site)?.hint ? [] : untracked(links);
   // Another site's page cannot be told to be quiet for sure: under the disguise it goes, and comes
   // back where it was.
   const goOn = signal("");
@@ -44,7 +44,7 @@ export function SiteStage() {
           <IconButton icon="close" label="关闭网页" onPress={closeSite} />
           <View class="flex-1" style={{ minWidth: 0, paddingHorizontal: 8 }}>
             <Text class="text-[14px] font-semibold text-foreground line-clamp-1">{site()?.title ?? ""}</Text>
-            <Text class="text-[12px] text-muted-foreground line-clamp-1">{problem() || (site() && isSearch(site()!.place) ? `点开搜到的这一部，再选第 ${site()!.n} 话` : `在页面里选第 ${site()?.n ?? 1} 话`)}</Text>
+            <Text class="text-[12px] text-muted-foreground line-clamp-1">{problem() || site()?.hint || (site() && isSearch(site()!.place) ? `点开搜到的这一部，再选第 ${site()!.n} 话` : `在页面里选第 ${site()?.n ?? 1} 话`)}</Text>
           </View>
           {loading() ? <Spinner /> : null}
           {all.length > 1 ? (
@@ -68,7 +68,7 @@ export function SiteStage() {
           <IconButton icon="globe" label="在浏览器里打开" onPress={() => void openUrl(at() || site()!.place.url)} />
         </View>
       </View>
-      <View class="flex-1 border border-border" style={{ minHeight: 0, marginHorizontal: EDGE, marginBottom: EDGE, borderRadius: 24, overflow: "hidden", backgroundColor: "#fff" }}>
+      <View class="flex-1 border border-border" style={{ minHeight: 0, marginLeft: roomLeft(), marginRight: roomRight(), marginBottom: EDGE, borderRadius: 24, overflow: "hidden", backgroundColor: "#fff" }}>
         {disguised() ? null : <WebView
           ref={(v: WebViewRef) => view.set(v)}
           src={goOn() || (site()?.place.url ?? "")}

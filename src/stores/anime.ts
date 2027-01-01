@@ -107,7 +107,10 @@ export const best = computed(() => (sitePicked() ? undefined : ranked().find((s)
 /** The site that is used: the one picked, or the first when nothing else plays. */
 export const usedSite = computed(() => sitePicked() ?? (!best() && looking() === 0 && sources().every((s) => s.state === "bad") ? links()[0] : undefined));
 /** The site whose page is open over the window. */
-export const site = signal<{ place: Place; title: string; n: number } | null>(null);
+export const site = signal<{ place: Place; title: string; n: number; hint?: string } | null>(null);
+/** Opens a page that is not of an anime; `hint` says what to do there. */
+export const openPage = (page: Pick<Place, "site" | "name" | "url">, title: string, hint: string) =>
+  site.set({ place: { ...page, regions: [], platform: "", item_id: "" }, title, n: 1, hint });
 export const closeSite = () => site.set(null);
 export function openSite(place: Place, n: number) {
   site.set({ place, title: untracked(about)?.item.title ?? "", n });

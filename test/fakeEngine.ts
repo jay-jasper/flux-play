@@ -58,7 +58,7 @@ const fake: Record<string, (...a: any[]) => unknown> = {
   setSetting: (k: string, v: string) => (settings.set(k, v), ok(null)),
   setOverseasProxy: () => ok(null),
   hasLogin: (p: string) => ok(logins.has(p)),
-  setLogin: (p: string, cookie: string) => (cookie.includes("session") ? (logins.add(p), ok(null)) : bad("这段 Cookie 里没有登录信息")),
+  setLogin: (p: string, cookie: string) => (/session|token/.test(cookie) ? (logins.add(p), ok(null)) : bad("这段 Cookie 里没有登录信息")),
   // The page is signed in to at the second look.
   takeWebLogin: async (p: string) => (looks++ ? (logins.add(p), ok(true)) : ok(false)),
   signOut: async (p: string) => (logins.delete(p), (looks = 0), ok(null)),
@@ -97,7 +97,7 @@ const fake: Record<string, (...a: any[]) => unknown> = {
       failFeed = true;
       return bad("接口拒绝了请求");
     }
-    return ok({ items: range(6).map((n) => video(platform, n, channel === "my:follow" ? "关注的视频" : chosen ? JSON.parse(chosen).zone : channel === "zone" ? "分区" : "视频")), next_cursor: null, has_more: false });
+    return ok({ items: range(6).map((n) => video(platform, n, channel === "my:follow" ? (platform === "renren" ? "在追的剧" : "关注的视频") : chosen ? JSON.parse(chosen).zone : channel === "zone" ? "分区" : "视频")), next_cursor: null, has_more: false });
   },
   search: async (platform, q) => platform === "mytv" && settings.get("rules") ? ok({ items: ruleList().filter((r) => !r.off).map(({ name }, i) => ({ ...video(platform, i, q), id: `rule:${name}:https://a.example/${i}`, author: name })), next_cursor: null, has_more: false }) : platform === "renren" && q.startsWith("动画") ? ok({ items: [{ ...video(platform, 1, "动画"), id: "aa1", author: "全2话" }], next_cursor: null, has_more: false }) : ok({ items: [video(platform, 99, q)], next_cursor: null, has_more: false }),
   fetchRelated: async (platform) => ok({ items: [video(platform, 50, "相关")], next_cursor: null, has_more: false }),
@@ -153,8 +153,8 @@ const fake: Record<string, (...a: any[]) => unknown> = {
   readerChapter: async (_b, id) => ok({ title: `标题${id}`, paragraphs: [`正文${id}`], font_url: null, is_preview: id === "ch3" }),
   audioCategories: async (platform) => ok(platform === "podcast" ? [{ id: "", name: "热门" }, { id: "1303", name: "喜剧" }] : [{ id: "youshengshu", name: "有声书" }, { id: "lishi", name: "历史" }]),
   audioAuthor: async (_p, _a, page) => ok(page > 1 ? [] : [{ id: "a2", title: "另一张专辑", author: "主播", cover_url: "", summary: "", track_count: 3, play_count: 0, author_id: "z1", is_paid: false }]),
-  audioDiscover: async (platform, _c, _chosen, page) =>
-    ok(page > 1 ? [] : [{ id: "a1", title: platform === "podcast" ? "一档播客" : "一张专辑", author: "主播", cover_url: "", summary: "", track_count: 3, play_count: 0, author_id: "z1", is_paid: false }]),
+  audioDiscover: async (platform, c, _chosen, page) =>
+    ok(page > 1 ? [] : [{ id: "a1", title: c === "my:follow" ? "订阅的专辑" : platform === "podcast" ? "一档播客" : "一张专辑", author: "主播", cover_url: "", summary: "", track_count: 3, play_count: 0, author_id: "z1", is_paid: false }]),
   audioSearch: async () => ok([]),
   audioTracks: async (platform, _a, page) =>
     ok(page > 1 ? [] : range(3).map((n) => ({ id: platform === "podcast" ? `https://sound.example/${n}.mp3` : `t${n}`, album_id: "a1", index: n, title: `第${n}集`, duration_secs: 100, is_free: n !== 2 }))),

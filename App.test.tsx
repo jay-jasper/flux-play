@@ -224,6 +224,31 @@ test("an album shows its paid tracks as such", async () => {
   await app.press("一张专辑");
   await has(app, "第3集");
   expect(app.texts()).toContain("付费");
+  // It may be for an account; with one, its own page is what is left.
+  await app.press("第2集");
+  await has(app, "passport.ximalaya.com");
+  await has(app, "喜马拉雅已登录：我的ximalaya");
+  await has(app, "点一下打开它的网页");
+  await app.press("第2集");
+  await has(app, "点页面里的播放键收听");
+  await app.press("关闭网页");
+  await app.press("返回列表");
+  await app.press("订阅");
+  await has(app, "订阅的专辑");
+  await app.press("设置");
+  await app.press("退出登录");
+  await app.press("确认退出");
+  await app.press("喜马拉雅");
+  await has(app, "一张专辑");
+  expect(app.count("订阅")).toBe(0);
+});
+
+test("人人视频 signs in on its own page alone", async () => {
+  const app = await start();
+  await app.press("设置");
+  await app.press("登录人人视频");
+  await has(app, "mh.yichengwlkj.com");
+  expect(app.count("粘贴 Cookie")).toBe(0);
 });
 
 test("sources: asks for one, then lists its channels", async () => {

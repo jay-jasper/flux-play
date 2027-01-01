@@ -17,6 +17,9 @@ const kept = (c: Partial<StudyCard>) => c as StudyCard;
 const answers: Record<string, (...a: any[]) => unknown> = {
   getSetting: (k: string) => ok(settings.get(k) ?? null),
   setSetting: (k: string, v: string) => (settings.set(k, v), ok(null)),
+  setLogin: (p: string, cookie: string) => (calls.push(`login ${p} ${cookie}`), ok(null)),
+  signOut: async () => ok(null),
+  account: async () => ok({ name: "甲", avatar: "", note: "" }),
   studyState: () => ok({ version, cards, gone: {}, log: { lastDay: "", streak: 0, todayCount: 0 } }),
   studyVersion: () => version,
   studyAdd: (json: string) => {
@@ -58,7 +61,9 @@ useEngine(new Proxy({} as Record<string, unknown>, {
   },
 }) as unknown as EngineLike);
 
+const accounts = await import("../src/stores/accounts");
 const app = await import("../src/stores/app");
+const { channelsOf } = await import("../src/stores/feeds");
 const player = await import("../src/stores/player");
 const live = await import("../src/stores/live");
 const office = await import("../src/stores/office");
@@ -319,4 +324,19 @@ test("imported wallpapers and their changing survive a restart", async () => {
   await walls.rotateIfDue();
   expect(wallpapers).toHaveLength(1);
   walls.setRotate(0);
+});
+
+test("人人视频's token is taken from its page as it is, and brings the user's own lists", async () => {
+  const before = calls.length;
+  for (const told of ["play", "null", "{}", '{"token":7}', '{"token":""}', '{"token":"a; b=1"}']) expect(accounts.takeToken("renren", told)).toBe(false);
+  expect(accounts.takeToken("douyin", '{"token":"t"}')).toBe(false);
+  expect(calls).toHaveLength(before);
+  expect(accounts.takeToken("renren", '{"token":"abc.d-e"}')).toBe(true);
+  expect(calls.at(-1)).toBe("login renren token=abc.d-e");
+  const names = () => channelsOf("renren").map((c) => c.title).slice(0, 3);
+  expect(names()).toEqual(["热播", "剧集", "美剧"]);
+  await accounts.welcome("renren");
+  expect(names()).toEqual(["热播", "追剧", "看过的"]);
+  await accounts.signOut("renren");
+  expect(names()).toEqual(["热播", "剧集", "美剧"]);
 });

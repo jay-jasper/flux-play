@@ -16,6 +16,8 @@ export interface SignIn {
   hidden?: boolean;
   /** A phone can scan a code instead. */
   scan?: boolean;
+  /** The page keeps no cookie for who signed in, but this entry of its storage. */
+  token?: string;
 }
 export const SIGN_INS: Record<string, SignIn> = {
   bilibili: {
@@ -45,6 +47,17 @@ export const SIGN_INS: Record<string, SignIn> = {
     gives: "用你的账号打开章节，会员权益以番茄网页为准",
     tip: "登录成功后这里会自动关闭。没有弹出登录框时，点上面的重新载入。",
     hidden: true,
+  },
+  renren: {
+    page: "https://mh.yichengwlkj.com/login",
+    gives: "追剧和看过的，登录后才开放的剧集，会员权益以人人视频网页为准",
+    tip: "这个网站打开较慢，常要等十几秒。登录成功后这里会自动关闭。",
+    token: "token",
+  },
+  ximalaya: {
+    page: "https://passport.ximalaya.com/page/web/login",
+    gives: "订阅和已购的专辑，会员和买过的节目也会试着直接播放",
+    tip: "登录成功后这里会自动关闭。",
   },
 };
 
@@ -115,6 +128,20 @@ export async function signIn(platform: string) {
   if (untracked(() => accountOf(platform))?.state === "expired") await api.signOut(platform).catch(() => undefined);
   pauseAll();
   asking.set(platform);
+}
+
+/** Saves the token that the platform's own page told: whether it was one. */
+export function takeToken(platform: string, told: string): boolean {
+  const key = SIGN_INS[platform]?.token;
+  let token: unknown;
+  try {
+    token = (JSON.parse(told) as { token?: unknown } | null)?.token;
+  } catch {
+    return false;
+  }
+  if (!key || typeof token !== "string" || !/^[^;\s]+$/.test(token)) return false;
+  api.setLogin(platform, `${key}=${token}`);
+  return true;
 }
 
 /** A login was saved. */

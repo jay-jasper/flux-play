@@ -95,7 +95,7 @@ const CHANNELS: Record<string, Choice[]> = {
   ],
 };
 
-/** What an account adds, after the first two. */
+/** What an account adds, after the first one or two. */
 const MINE: Record<string, Choice[]> = {
   bilibili: [
     { value: "my:follow", title: "关注" },
@@ -104,13 +104,17 @@ const MINE: Record<string, Choice[]> = {
     { value: "my:folder", title: "收藏夹" },
   ],
   douyin: [{ value: "my:follow", title: "关注" }],
+  renren: [
+    { value: "my:follow", title: "追剧" },
+    { value: "my:watched", title: "看过的" },
+  ],
 };
 
 export function channelsOf(platform: string): Choice[] {
   const all = CHANNELS[platform] ?? [];
   const mine = MINE[platform];
   if (!mine || !signedIn(platform)) return all;
-  const at = platform === "douyin" ? 1 : 2;
+  const at = platform === "bilibili" ? 2 : 1;
   return [...all.slice(0, at), ...mine, ...all.slice(at)];
 }
 

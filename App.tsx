@@ -18,7 +18,7 @@ import { Toasts } from "./src/components/Toasts";
 import { ShortPlayer } from "./src/components/ShortPlayer";
 import { Surface, VideoPlayer, closePlayer } from "./src/components/VideoPlayer";
 import { AnimeScreen } from "./src/screens/AnimeScreen";
-import { AudioScreen } from "./src/screens/AudioScreen";
+import { AudioScreen, audioAccountChanged } from "./src/screens/AudioScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { DownloadsScreen, FavoritesScreen, HistoryScreen } from "./src/screens/LibraryScreens";
 import { LiveScreen } from "./src/screens/LiveScreen";
@@ -87,6 +87,7 @@ onAccount((platform) => {
   accountChanged(platform);
   player.accountChanged(platform);
   if (platform === "fanqie") reopenChapter();
+  if (platform === "ximalaya") audioAccountChanged();
 });
 installMenus();
 Application.on("openFiles", (e) => void openPaths(e.paths));

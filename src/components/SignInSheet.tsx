@@ -1,11 +1,12 @@
 import { Text, View, WebView, cleanup, signal, untracked, windowSize, type WebViewRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { api, message } from "../bridge/engine";
-import { SIGN_INS, asking, welcome } from "../stores/accounts";
+import { SIGN_INS, asking, takeToken, welcome } from "../stores/accounts";
 import { PLATFORM_NAMES } from "../stores/app";
 import { unreached } from "../stores/reach";
 import { glass } from "../ui/glass";
 import { FIELD, IconButton, Logo, Spinner, Tabs, TextButton, type Choice } from "../ui/kit";
+import { tokenScript } from "../web/token";
 import { SAFARI } from "../web/video";
 
 type Way = "scan" | "page" | "paste";
@@ -26,6 +27,8 @@ const ASK = `(() => {
 })();`;
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(() => done(), ms));
+
+const hostOf = (url: string) => /^https?:\/\/([^/?#]+)/.exec(url)?.[1] ?? "";
 
 /** The QR code's squares, runs of dark ones drawn as one. */
 function QrCode(p: { rows: string[] }) {
@@ -90,7 +93,8 @@ function Scan(p: { platform: string }) {
 
 /** The platform's own sign-in; the app looks whether it succeeded. */
 function Page(p: { platform: string }) {
-  const { page, tip, hidden } = SIGN_INS[p.platform]!;
+  const { page, tip, hidden, token } = SIGN_INS[p.platform]!;
+  const host = hostOf(page);
   const view = signal<WebViewRef | null>(null);
   const at = signal(page);
   const back = signal(false);
@@ -115,14 +119,25 @@ function Page(p: { platform: string }) {
       if (alive) problem.set(message(e));
     }
   }
-  void watch();
+  if (!token) void watch();
+
+  function hear(data: string) {
+    if (!alive || hostOf(untracked(at)) !== host) return;
+    try {
+      if (!takeToken(p.platform, data)) return;
+    } catch (e) {
+      return problem.set(message(e));
+    }
+    alive = false;
+    void welcome(p.platform);
+  }
 
   return (
     <View class="flex-1" style={{ minHeight: 0 }}>
       <View class="flex-row items-center" style={{ height: 40, paddingHorizontal: 16, gap: 4 }}>
         <IconButton icon="back" label="网页后退" size={18} disabled={!back()} onPress={() => view()?.goBack()} />
         <IconButton icon="refresh" label="重新载入网页" size={18} onPress={() => view()?.reload()} />
-        <Text class="text-[12px] text-popover-foreground" style={{ marginLeft: 8, flexShrink: 0 }}>{/^https?:\/\/([^/?#]+)/.exec(at())?.[1] ?? ""}</Text>
+        <Text class="text-[12px] text-popover-foreground" style={{ marginLeft: 8, flexShrink: 0 }}>{hostOf(at())}</Text>
         <Text class="flex-1 text-[12px] text-muted-foreground text-right line-clamp-1">{problem() || tip}</Text>
       </View>
       <View class="flex-1 border-t border-border" style={{ minHeight: 0, backgroundColor: "#fff" }}>
@@ -130,7 +145,8 @@ function Page(p: { platform: string }) {
           ref={(v: WebViewRef) => view.set(v)}
           src={page}
           userAgent={SAFARI}
-          injectedJavaScript={hidden ? QUIET + ASK : QUIET}
+          injectedJavaScript={QUIET + (hidden ? ASK : "") + (token ? tokenScript(token, host, String(Date.now())) : "")}
+          onMessage={(e) => hear(e.data)}
           onLoad={() => loading.set(false)}
           onError={(e) => {
             loading.set(false);
@@ -157,7 +173,7 @@ function Page(p: { platform: string }) {
 function Paste(p: { platform: string }) {
   const cookie = signal("");
   const problem = signal("");
-  const host = /^https:\/\/([^/]+)/.exec(SIGN_INS[p.platform]!.page)![1]!.replace("passport.", "www.");
+  const host = hostOf(SIGN_INS[p.platform]!.page).replace("passport.", "www.");
   function keep() {
     try {
       api.setLogin(p.platform, cookie().trim());
@@ -190,9 +206,10 @@ function wayOf(way: Way, platform: string) {
 /** Signing in to the platform that `asking` names, over everything. */
 export function SignInSheet() {
   const platform = untracked(asking);
-  const scans = SIGN_INS[platform]?.scan ?? false;
-  const way = signal<Way>(scans ? "scan" : "page");
-  const ways: Choice<Way>[] = (scans ? (["scan", "page", "paste"] as const) : (["page", "paste"] as const)).map((w) => ({ value: w, title: WAYS[w] }));
+  const { scan, token } = SIGN_INS[platform]!;
+  const way = signal<Way>(scan ? "scan" : "page");
+  const offered: Way[] = scan ? ["scan", "page", "paste"] : token ? ["page"] : ["page", "paste"];
+  const ways: Choice<Way>[] = offered.map((w) => ({ value: w, title: WAYS[w] }));
   const close = () => asking.set("");
   const size = () => ({
     width: Math.min(way() === "page" ? 1000 : 560, windowSize().width - 48),
@@ -211,7 +228,7 @@ export function SignInSheet() {
           <Logo platform={platform} size={24} />
           <Text class="text-[16px] font-semibold text-popover-foreground" style={{ flexShrink: 0 }}>{`登录${PLATFORM_NAMES[platform] ?? ""}`}</Text>
           <View class="flex-1" />
-          <Tabs items={ways} value={way()} onChange={(w) => way.set(w)} />
+          {ways.length > 1 ? <Tabs items={ways} value={way()} onChange={(w) => way.set(w)} /> : null}
           <IconButton icon="close" label="关闭登录" onPress={close} />
         </View>
         <View class="flex-1" style={{ minHeight: 0 }}>{() => wayOf(way(), platform)}</View>
