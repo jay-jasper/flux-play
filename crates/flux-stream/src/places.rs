@@ -94,6 +94,22 @@ pub fn clear_dead() {
     ONCE.call_once(|| clear_dead_in(&std::env::temp_dir()));
 }
 
+/// What a file with holes takes on the disk, which its length does not tell.
+#[cfg(windows)]
+fn on_disk(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCompressedFileSizeW(name: *const u16, high: *mut u32) -> u32;
+    }
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut high = 0u32;
+    // SAFETY: the name ends in 0 and, like `high`, outlives the call.
+    let low = unsafe { GetCompressedFileSizeW(name.as_ptr(), &mut high) };
+    // All ones is also the answer for a failure; a file of just that size is told by its length.
+    (low != u32::MAX).then_some((u64::from(high) << 32) | u64::from(low))
+}
+
 /// The bytes a file or folder takes on the disk, and its files. A file that has yet to be filled takes less than its length.
 pub fn used(path: &Path) -> (u64, usize) {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return (0, 0) };
@@ -103,7 +119,9 @@ pub fn used(path: &Path) -> (u64, usize) {
     }
     #[cfg(unix)]
     let bytes = std::os::unix::fs::MetadataExt::blocks(&meta) * 512;
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let bytes = on_disk(path).unwrap_or(meta.len());
+    #[cfg(not(any(unix, windows)))]
     let bytes = meta.len();
     (bytes, usize::from(meta.is_file()))
 }
