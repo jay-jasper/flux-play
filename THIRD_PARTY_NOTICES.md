@@ -10,7 +10,7 @@ FluxPlay 得以构建离不开以下优秀的开源项目与开放数据协议�
 | **Axum / Hyper / Reqwest** | HTTP 客户端、本地流代理与局域网服务 | MIT / Apache-2.0 |
 | **Serde / serde_json** | 高性能序列化与反序列化 | MIT / Apache-2.0 |
 | **librqbit** | 纯 Rust BitTorrent 顺序下载与流媒体引擎 | Apache-2.0 |
-| **rquickjs (QuickJS)** | 嵌入式 JavaScript 沙箱引擎（第三方脚本扩展） | MIT |
+| **quickjs-jit（rquickjs 分支，QuickJS）** | 嵌入式 JavaScript 沙箱引擎（第三方脚本扩展） | MIT |
 | **scraper / html5ever** | HTML 解析与 CSS 选择器引擎 | ISC / MIT / Apache-2.0 |
 | **qrcode** | 局域网与公网隧道 SVG 二维码生成 | MIT / Apache-2.0 |
 | **regex / url / base64** | 正则匹配、URL 解析与编码工具 | MIT / Apache-2.0 |

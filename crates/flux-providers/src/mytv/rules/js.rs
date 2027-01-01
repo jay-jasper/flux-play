@@ -526,7 +526,8 @@ fn eval_in_sandbox(
         );
         ctx.eval::<(), _>(program)
             .map_err(|e| FluxError::ParseError(format!("JS 扩展语法或运行错误：{e}")))?;
-        let _ = ctx.drain_jobs();
+        // A job that fails does not stop those after it, so the clock must.
+        while clock.left().is_some() && ctx.execute_pending_job() {}
         Ok(())
     })?;
 

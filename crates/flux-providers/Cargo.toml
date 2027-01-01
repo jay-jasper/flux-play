@@ -19,7 +19,8 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc",
 hmac = "0.12"
 md-5 = "0.10"
 quick-xml = "0.41"
-rquickjs = "0.15"
+# The QuickJS nsh has, in its version: two copies in one program are refused by the linkers of Linux and Windows.
+rquickjs = { package = "quickjs-jit", version = "=0.15.5" }
 scraper = { version = "0.29", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

@@ -663,6 +663,7 @@ async fn a_script_without_end_is_stopped() {
     for (name, body) in [
         ("loop", "while (true) {}"),
         ("jobs", "const again = () => Promise.resolve().then(again); await again();"),
+        ("failing", "const again = () => { queueMicrotask(again); throw new Error('x'); }; again();"),
         ("regex", "/(a+)+$/.test('a'.repeat(40) + 'b'); while (true) {}"),
         ("caught", "while (true) { try { while (true) {} } catch (e) {} }"),
     ] {
