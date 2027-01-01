@@ -1,24 +1,5 @@
 use super::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// A site on this machine: `answer` gets the path, and what was sent.
-async fn site(answer: fn(&str, &str) -> Option<String>) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let at = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        while let Ok((mut to, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut got = vec![0; 8192];
-                let n = to.read(&mut got).await.unwrap_or(0);
-                let got = String::from_utf8_lossy(&got[..n]).into_owned();
-                let path = got.split(' ').nth(1).unwrap_or_default().to_string();
-                let (status, body) = answer(&path, &got).map_or(("404 Not Found", String::new()), |b| ("200 OK", b));
-                let _ = to.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
-            });
-        }
-    });
-    at
-}
+use crate::testing::site;
 
 fn rules() -> Rules {
     Rules::new(Arc::new(NetworkRouter::new(None).unwrap()), Arc::new(LocalAuthStore::in_memory()))
@@ -29,6 +10,11 @@ async fn bring(rules: &Rules, what: &str) -> (usize, usize) {
     let found = rules.preview(what).await.unwrap();
     let names: Vec<String> = found.entries.into_iter().map(|e| e.name).collect();
     (rules.add(&names).unwrap(), found.skipped)
+}
+
+/// What all rules in use find.
+async fn find(rules: &Rules, words: &str) -> Vec<MediaItem> {
+    rules.search(words).await.into_iter().flatten().flatten().collect()
 }
 
 fn pages(path: &str, got: &str) -> Option<String> {
@@ -96,7 +82,7 @@ async fn a_kazumi_rule_from_search_to_stream() {
     let rule = json!({ "api": "1", "name": "站:一", "baseURL": at, "searchURL": format!("{at}/s?q=@keyword"), "searchList": "//ul/li", "searchName": "//h3/a", "searchResult": "//h3/a", "chapterRoads": "//div[@class='l']", "chapterResult": "//a" });
     let link = format!("看这个 kazumi://{} 好用", base64::engine::general_purpose::STANDARD.encode(rule.to_string()));
     assert_eq!(bring(&rules, &link).await, (1, 0));
-    let found = rules.search("测试").await;
+    let found = find(&rules, "测试").await;
     assert_eq!(found.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["测试 动画", "别的"]);
     assert_eq!(found[0].author, "站:一");
     let all = rules.episodes(&found[0].id).await.unwrap();
@@ -108,7 +94,7 @@ async fn a_kazumi_rule_from_search_to_stream() {
     assert_eq!((page.mime_type.as_str(), page.urls[0].as_str()), ("text/html", format!("{at}/p/1-2").as_str()));
 
     rules.set_off("站:一", true).unwrap();
-    assert!(rules.search("测试").await.is_empty());
+    assert!(find(&rules, "测试").await.is_empty());
     let told = rules.check("站:一", "测试").await.unwrap();
     assert_eq!((told.titles, told.episodes, told.plays), (2, 2, "stream"));
     // Brought again, it stays off; and it is kept.
@@ -130,7 +116,7 @@ async fn animeko_sources_of_both_kinds() {
             "subject": { "request": { "url": format!("{at}/api/subject/{{id}}") } }, "play": { "request": { "url": format!("{at}/api/play/{{subjectId}}/{{id}}") }, "referer": "http://r.example/" } } } },
         { "factoryId": "rss", "version": 1, "arguments": { "name": "BT" } } ] } });
     assert_eq!(bring(&rules, &subscription.to_string()).await, (2, 1));
-    let found = rules.search("测试 第二季").await;
+    let found = find(&rules, "测试 第二季").await;
     assert_eq!(found.iter().map(|i| (i.author.as_str(), i.title.as_str())).collect::<Vec<_>>(), [("选择器", "测试 动画"), ("选择器", "别的"), ("接口", "测试")]);
     assert_eq!(rules.episodes(&found[0].id).await.unwrap().len(), 2);
     let all = rules.episodes(&found[2].id).await.unwrap();
@@ -147,7 +133,7 @@ async fn repositories_and_addons_by_their_address() {
     bring(&rules, &format!("{at}/addon/manifest.json")).await;
     assert_eq!(rules.refresh().await.unwrap(), 2);
     rules.set_off("甲", true).unwrap();
-    let found = rules.search("测试").await;
+    let found = find(&rules, "测试").await;
     assert_eq!(found[0].cover_url, "http://a.example/c.jpg");
     let all = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!((all.len(), all[0].index), (1, 1));
@@ -200,7 +186,7 @@ async fn posts_guards_and_json_answers_of_kazumi() {
     let at = site(pages).await;
     let rules = rules();
     bring(&rules, &kazumi(&at, "表单", json!({ "usePost": true, "searchURL": format!("{at}/post?q=@keyword") }))).await;
-    assert_eq!(rules.search("测试").await.len(), 2);
+    assert_eq!(find(&rules, "测试").await.len(), 2);
     rules.remove("").unwrap();
 
     bring(&rules, &kazumi(&at, "验证", json!({ "searchURL": format!("{at}/guard"), "antiCrawlerConfig": { "enabled": true, "captchaImage": "//img[@id='code']" } }))).await;
@@ -211,7 +197,7 @@ async fn posts_guards_and_json_answers_of_kazumi() {
         "searchApiConfig": { "request": { "method": "POST", "url": format!("{at}/json/find"), "headers": { "X-Key": "k" }, "bodyType": "json", "body": { "word": "@keyword", "n": 20 } } },
         "chapterApiConfig": { "request": { "url": format!("{at}/json/of/@source"), "query": { "lang": "zh" } } } });
     bring(&rules, &kazumi(&at, "接口", api)).await;
-    let found = rules.search("测试").await;
+    let found = find(&rules, "测试").await;
     let all = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!(all.iter().map(|e| e.id.lines().count()).collect::<Vec<_>>(), [2, 1]);
     // The first line's file wants a referer it does not get; the second line's page gives it one.
@@ -226,7 +212,7 @@ async fn players_in_frames_and_by_a_rules_own_pattern() {
     let source = json!({ "factoryId": "web-selector", "arguments": { "name": "选", "searchConfig": { "searchUrl": format!("{at}/s?q={{keyword}}"), "userAgent": "own", "selectorSubjectFormatA": { "selectLists": "li h3 > a" },
         "matchVideo": { "matchVideoUrl": r"^http.+?v=(?<v>http(?!s).+)$", "cookies": "quality=1080" } } } });
     bring(&rules, &source.to_string()).await;
-    let item = rules.search("测试").await[0].id.clone();
+    let item = find(&rules, "测试").await[0].id.clone();
     let stream = play(&rules, &item, &format!("{at}/n/1")).await.unwrap();
     assert_eq!((stream.urls[0].clone(), stream.headers["Referer"].clone()), (format!("{at}/d/1.m3u8"), format!("{at}/n/inner")));
     let stream = play(&rules, &item, &format!("{at}/rx")).await.unwrap();
@@ -245,7 +231,7 @@ async fn grouped_lines_of_animekos_json_sources() {
         "subject": { "request": { "url": format!("{at}/g/of/{{id}}") }, "channelFormatId": "grouped", "episodes": { "selectEpisodes": "$.list", "selectSort": "$.n" } },
         "play": { "request": { "url": format!("{at}/g/play?e={{id}}&c={{channel}}") }, "selectCandidates": "$.all", "selectCandidateChannel": "$.line", "selectVideoUrl": "$.u", "videoHeaders": "X-Ep: {id}" } } } }] });
     bring(&rules, &source.to_string()).await;
-    let found = rules.search("测试").await;
+    let found = find(&rules, "测试").await;
     assert_eq!(found[0].title, "测试");
     let all = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!(all.iter().map(|e| (e.index, e.id.lines().count())).collect::<Vec<_>>(), [(1, 2), (2, 1)]);
@@ -258,7 +244,7 @@ async fn addons_of_streams_alone_go_by_the_common_ids() {
     let mut rules = rules();
     rules.titles = format!("{at}/titles");
     assert_eq!(bring(&rules, &format!("{}/only/configure", at)).await, (1, 0));
-    let found = rules.search("Test").await;
+    let found = find(&rules, "Test").await;
     assert_eq!(found.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Test", "Test 第2季"]);
     let all = rules.episodes(&found[1].id).await.unwrap();
     assert_eq!(all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["tt1:2:1", "tt1:2:2"]);
@@ -326,7 +312,7 @@ async fn maccms_json_and_xml_probe_search_episodes_and_bulk_import() {
     let json_api = format!("{at}/api.php/provide/vod/?ac=list&pg=1");
     assert_eq!(bring(&rules, &json_api).await, (1, 0));
     assert_eq!(rules.list()[0].format, Format::MacCms);
-    let found = rules.search("巨人").await;
+    let found = find(&rules, "巨人").await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "进击的巨人");
     let eps = rules.episodes(&found[0].id).await.unwrap();
@@ -341,7 +327,7 @@ async fn maccms_json_and_xml_probe_search_episodes_and_bulk_import() {
     let xml_api = format!("{at}/api.php/provide/vod/at/xml/");
     assert_eq!(bring(&rules, &xml_api).await, (1, 0));
     assert_eq!(rules.list()[0].format, Format::MacCms);
-    let found = rules.search("芙莉莲").await;
+    let found = find(&rules, "芙莉莲").await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "葬送的芙莉莲");
     let eps = rules.episodes(&found[0].id).await.unwrap();
@@ -418,7 +404,7 @@ async fn custom_rule_html_css_xpath_regex_and_json_api() {
     });
     assert_eq!(bring(&rules, &html_rule.to_string()).await, (1, 0));
     assert_eq!(rules.list()[0].format, Format::Custom);
-    let found = rules.search("孤独").await;
+    let found = find(&rules, "孤独").await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "孤独摇滚");
     assert_eq!(found[0].cover_url, format!("{at}/img/101.jpg"));
@@ -448,7 +434,7 @@ async fn custom_rule_html_css_xpath_regex_and_json_api() {
         }
     });
     assert_eq!(bring(&rules, &xpath_rule.to_string()).await, (1, 0));
-    let found = rules.search("孤独").await;
+    let found = find(&rules, "孤独").await;
     assert_eq!(found[0].title, "孤独摇滚");
     let eps = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!(eps.len(), 2);
@@ -480,7 +466,7 @@ async fn custom_rule_html_css_xpath_regex_and_json_api() {
         }
     });
     assert_eq!(bring(&rules, &json_rule.to_string()).await, (1, 0));
-    let found = rules.search("药屋").await;
+    let found = find(&rules, "药屋").await;
     assert_eq!(found[0].title, "药屋少女的呢喃");
     let eps = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!(eps.len(), 2);
@@ -531,7 +517,7 @@ async fn rss_magnet_probe_search_episodes_and_stremio_bt() {
     assert_eq!(rules.list()[0].name, "Mikan Project - 番剧订阅");
 
     // 2. Search & episodes grouped by episode number, 1080P+CHS prioritized over 720P
-    let found = rules.search("芙莉莲").await;
+    let found = find(&rules, "芙莉莲").await;
     assert_eq!(found.len(), 1);
     let eps = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!(eps.len(), 2);
@@ -615,7 +601,7 @@ export default class extends Extension {{
     assert_eq!(bring(&rules, &miru_script).await, (1, 0));
     assert_eq!(rules.list()[0].format, Format::Js);
     assert_eq!(rules.list()[0].name, "Miru测试源");
-    let found = rules.search("电锯人").await;
+    let found = find(&rules, "电锯人").await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "电锯人");
     let eps = rules.episodes(&found[0].id).await.unwrap();
@@ -630,7 +616,7 @@ export default class extends Extension {{
     assert_eq!(bring(&rules, &manifest_url).await, (1, 0));
     assert_eq!(rules.list()[0].format, Format::Js);
     assert_eq!(rules.list()[0].name, "Sora番剧");
-    let found = rules.search("间谍").await;
+    let found = find(&rules, "间谍").await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, "间谍过家家");
     let eps = rules.episodes(&found[0].id).await.unwrap();
@@ -765,9 +751,9 @@ async fn a_feed_that_answers_with_all_it_has_is_looked_through() {
     let rules = rules();
     // It takes no words.
     bring(&rules, &json!({ "format": "rss", "name": "全部", "url": format!("{at}/mikan/rss") }).to_string()).await;
-    assert_eq!(rules.search("葬送的芙莉莲 第二季").await.len(), 1);
-    assert!(rules.search("海贼王").await.is_empty());
-    assert!(rules.search("第二季").await.is_empty());
+    assert_eq!(find(&rules, "葬送的芙莉莲 第二季").await.len(), 1);
+    assert!(find(&rules, "海贼王").await.is_empty());
+    assert!(find(&rules, "第二季").await.is_empty());
 }
 
 fn addon_pages(path: &str, _: &str) -> Option<String> {
@@ -798,6 +784,7 @@ fn service_pages(path: &str, got: &str) -> Option<String> {
     };
     Some(match path.split('?').next()? {
         "/rd/torrents/addMagnet" if got.contains("Bearer good") => r#"{"id":"R1"}"#.into(),
+        "/rd/torrents/addMagnet" => "!401".into(),
         "/rd/torrents/info/R1" => {
             let link = if SERVICE.lock().unwrap().iter().any(|l| l.contains("selectFiles") && l.contains("files=2")) { r#""http://rd.example/2""# } else { "" };
             format!(r#"{{"files":[{}],"links":[{link}]}}"#, files("id", "path", "bytes"))
@@ -838,6 +825,11 @@ async fn services_of_the_user_find_the_right_file_and_are_left_alone_by_checks()
     assert!(all.iter().any(|l| l.contains("selectFiles") && l.ends_with("files=1")), "{all:?}");
     assert!(all.iter().any(|l| l.starts_with("DELETE /rd/torrents/delete/R1")));
 
+    // A torrent that is not there yet plays by itself, and says so; a refused token is told.
+    let own = rules.playback(&ask(&link)).await.unwrap();
+    assert!(own.mime_type == TORRENT && own.quality_label.contains("尚未缓存"), "{}", own.quality_label);
+    auth.set_setting("debrid_rd_token", "old").unwrap();
+    assert!(rules.playback(&ask(&link)).await.unwrap_err().to_string().contains("不认这个令牌"));
     auth.set_setting("debrid_rd_token", "").unwrap();
     auth.set_setting("debrid_tb_token", "secret-token").unwrap();
     assert_eq!(rules.playback(&ask(&format!("{link}&so=1"))).await.unwrap().urls, [format!("{at}/tb.mkv?2")]);
@@ -860,10 +852,46 @@ async fn files_on_a_drive_are_asked_for_when_they_play() {
     let at = site(drive_pages).await;
     let rules = rules();
     bring(&rules, &json!({ "format": "alist", "name": "盘", "url": at }).to_string()).await;
-    let found = rules.search("番").await;
+    let found = find(&rules, "番").await;
     let eps = rules.episodes(&found[0].id).await.unwrap();
     assert_eq!(eps.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["番 01.mp4", "番 02.mkv"]);
     assert!(!DRIVE.lock().unwrap().iter().any(|p| p.ends_with("/get")));
     assert_eq!(play(&rules, &found[0].id, &eps[0].id).await.unwrap().urls, ["http://drive.example/signed?x=1"]);
     assert!(play(&rules, &found[0].id, &eps[1].id).await.unwrap_err().to_string().contains("object not found"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_scripts_leave_a_search_time_for_the_others() {
+    let rules = rules();
+    let endless = (0..6).map(|n| js::from_script(&sora("while (true) {}"), "", &format!("loop{n}"), "").unwrap());
+    let good = js::from_script(&sora("return [{ title: 'x', href: 'http://a.example/1' }]"), "", "good", "").unwrap();
+    rules.keep(endless.chain([good]).collect()).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(find(&rules, "x").await.len(), 1);
+    assert!(start.elapsed() < Duration::from_secs(12), "{:?}", start.elapsed());
+}
+
+#[test]
+fn entities_of_feeds_and_collections_come_out_whole() {
+    let feed = "<rss><channel><title>A &amp; B</title><item><title>Tom &amp; Jerry &#91;01&#93;</title><link>magnet:?xt=urn:btih:aa&amp;dn=x</link></item></channel></rss>";
+    let all = rss::parse_rss_entries(feed).unwrap();
+    assert_eq!((all[0].title.as_str(), all[0].magnet_or_torrent.as_str()), ("Tom & Jerry [01]", "magnet:?xt=urn:btih:aa&dn=x"));
+    let list = "<rss><list><video><id>1</id><name>Tom &amp; Jerry</name><pic>http://a.example/?a=1&amp;b=2</pic><dl><dd>1$http://a.example/1.m3u8?a=1&amp;b=2</dd></dl></video></list></rss>";
+    assert_eq!(maccms::parse_xml_search(list).unwrap(), [("Tom & Jerry".to_string(), "1".to_string(), "http://a.example/?a=1&b=2".to_string())]);
+    assert_eq!(maccms::parse_xml_episodes(list).unwrap()[0][0].1, "http://a.example/1.m3u8?a=1&b=2");
+}
+
+#[tokio::test]
+async fn rules_of_a_backup_join_those_in_use() {
+    let rules = rules();
+    let rule = |name: &str, token: &str| json!({ "format": "alist", "name": name, "url": "http://a.example", "token": token });
+    bring(&rules, &rule("盘", "secret").to_string()).await;
+    let other = self::rules();
+    bring(&other, &json!([rule("盘", ""), rule("新", "")]).to_string()).await;
+    // As the import of a backup leaves the settings.
+    rules.auth.set_setting(SETTING, &other.auth.get_setting(SETTING).unwrap()).unwrap();
+    rules.join_saved().unwrap();
+    assert_eq!(rules.list().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["盘", "新"]);
+    assert_eq!(rules.rule("盘").unwrap().get("/token"), "secret");
+    assert!(rules.auth.get_setting(SETTING).unwrap().contains("secret"));
 }

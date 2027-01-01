@@ -26,10 +26,12 @@ import { ICONS, type IconName } from "../ui/icons";
 import { Ambient, Icon, IconButton, Notice, LIGHTS, roomRight, Spinner, Tabs, TextButton, type Choice } from "../ui/kit";
 import { Timeline } from "../ui/Scrubber";
 import { clock, count, cover } from "../utils/format";
+import { CastSheet, castOpen, openCast } from "./CastSheet";
 import { Flow, scrub } from "./Flow";
+import { StudyPanel } from "./StudyPanel";
 import { LIGHTS_BARE } from "./TrafficLights";
-import { DanmakuPanel, PictureTuning, SkipTuning, SleepTuning } from "./Tuning";
-import { About, Comments, Episodes, OnPicture, Related, Surface, heldBackSays, closePlayer, inOrder, isFullScreen, openAuthor, pictureMark, toggleFullScreen } from "./VideoPlayer";
+import { BuddyTuning, DanmakuPanel, PictureTuning, PieceTuning, SkipTuning, SleepTuning, SubtitleSearch } from "./Tuning";
+import { About, Comments, Episodes, OnPicture, Related, Surface, heldBackSays, closePlayer, handOff, inOrder, isFullScreen, openAuthor, pictureMark, toggleFullScreen } from "./VideoPlayer";
 
 const FILL: ViewStyle = { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 };
 const SHADE = "0 0 5px rgba(0,0,0,0.9)";
@@ -334,10 +336,15 @@ function More() {
       </Line>
       <PictureTuning />
       <SkipTuning />
+      <PieceTuning />
+      <SubtitleSearch />
+      <BuddyTuning />
       <SleepTuning />
       <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+        <TextButton icon="cast" label="投屏到电视" onPress={openCast} />
+        <TextButton icon="phone" label="在手机上接着看" onPress={() => void handOff()} />
+        <TextButton icon="cap" label="AI 学习" onPress={() => side.set("study")} />
         <TextButton icon={player.muted() ? "volume" : "muted"} label={player.muted() ? "取消静音" : "静音"} onPress={player.toggleMute} />
-        {player.wholePage() ? null : <TextButton icon="camera" label={tools.shooting() ? "正在截图" : "截图"} disabled={tools.shooting()} onPress={() => void tools.shoot()} />}
         {player.playable() && !player.playable()!.page ? <TextButton icon="download" label="下载" onPress={player.downloadCurrent} /> : null}
         {phone() ? <TextButton icon="up" label={phoneOnTop() ? "取消窗口置顶" : "窗口置顶"} onPress={() => setPhoneOnTop(!phoneOnTop())} /> : null}
         <TextButton icon="pip" label="小窗播放" onPress={() => player.pip.set(true)} />
@@ -379,7 +386,7 @@ function Panel() {
     onPanResponderTerminate: () => void pulled.spring(0),
   });
   /** These stand alone: they set the picture, the others tell of it. */
-  const alone = () => (side() === "danmaku" ? "弹幕" : side() === "more" ? "更多" : "");
+  const alone = () => (side() === "danmaku" ? "弹幕" : side() === "more" ? "更多" : side() === "study" ? "AI 学习" : "");
   const shown = () => titles().find((t) => t.value === side())?.value ?? "about";
   const place = (): ViewStyle => {
     const s = stage();
@@ -398,7 +405,7 @@ function Panel() {
           <IconButton icon="close" label="收起" onPress={() => side.set(null)} />
         </View>
       </View>
-      {side() === "danmaku" ? <DanmakuPanel /> : side() === "more" ? <More /> : shown() === "episodes" ? <Episodes /> : shown() === "comments" ? <Comments /> : shown() === "related" ? <Related /> : <About />}
+      {side() === "danmaku" ? <DanmakuPanel /> : side() === "more" ? <More /> : side() === "study" ? <StudyPanel /> : shown() === "episodes" ? <Episodes /> : shown() === "comments" ? <Comments /> : shown() === "related" ? <Related /> : <About />}
     </View>
   );
 }
@@ -517,6 +524,7 @@ export function ShortPlayer() {
         {player.clean() ? <CleanBar /> : lying() ? <LyingBars /> : <TopBar />}
       </View>
       {side() !== null ? <Panel /> : null}
+      {castOpen() ? <CastSheet /> : null}
     </View>
   );
 }

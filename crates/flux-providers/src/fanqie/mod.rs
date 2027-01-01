@@ -8,7 +8,7 @@ use flux_net::{NetworkRouter, RequestOptions};
 use serde_json::Value;
 
 use crate::accounts::signed_in;
-use crate::json::{encode, first_text, list, text};
+use crate::json::{accepted, encode, first_text, list, text};
 
 mod font;
 
@@ -56,7 +56,7 @@ impl ReaderProvider for FanqieProvider {
         }
         let body = font::in_main_font(&String::from_utf8_lossy(&resp.body), resp.headers.get("x-tt-zhal"));
         let json: Value = serde_json::from_str(&body).map_err(|e| FluxError::ParseError(e.to_string()))?;
-        Ok(parse_fanqie_books(&json))
+        Ok(parse_fanqie_books(&accepted(json, "/code", 0, "番茄小说")?))
     }
 
     async fn list_filters(&self, category: &str) -> FluxResult<Vec<FilterGroup>> {
@@ -80,6 +80,7 @@ impl ReaderProvider for FanqieProvider {
             let url = format!("{SITE}api/author/book/category_list/v0/?gender={category}");
             let json: Value = self.router.get_json(RoutePolicy::Direct, &url, &options).await?;
             let all = std::iter::once(("-1".to_string(), "全部分类".to_string()));
+            let json = accepted(json, "/code", 0, "番茄小说")?;
             let kinds = list(&json, "/data").iter().map(|c| (text(c, "/category_id"), text(c, "/name")));
             vec![
                 FilterGroup::new("category", "分类", all.chain(kinds)),
@@ -102,7 +103,7 @@ impl ReaderProvider for FanqieProvider {
             .split(|c: char| !c.is_ascii_digit())
             .find(|run| run.len() >= 15)
             .ok_or_else(|| {
-                FluxError::InvalidArgument("番茄小说暂不支持按书名搜索，请粘贴书籍链接或书号".to_string())
+                FluxError::InvalidArgument("番茄小说只能用书籍链接或书号找书，不能按书名搜索".to_string())
             })?;
         // The site answers 404 even with the book on the page.
         let resp = self
@@ -128,7 +129,7 @@ impl ReaderProvider for FanqieProvider {
             .router
             .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
             .await?;
-        Ok(parse_fanqie_chapters(&json))
+        Ok(parse_fanqie_chapters(&accepted(json, "/code", 0, "番茄小说")?))
     }
 
     async fn fetch_chapter_content(&self, book_id: &str, chapter_id: &str) -> FluxResult<ChapterContent> {

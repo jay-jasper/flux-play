@@ -323,11 +323,7 @@ impl LocalProvider {
 
     async fn all(&self, channel: Option<String>) -> FluxResult<Vec<Found>> {
         let roots = channel.map_or_else(|| self.folders(), |c| vec![c]);
-        if let [one] = roots.as_slice() {
-            if !Path::new(one).is_dir() {
-                return Err(FluxError::NotFound("找不到这个文件夹，它可能被移走了，或者硬盘没有接上".to_string()));
-            }
-        }
+        let missing: Vec<String> = roots.iter().filter(|r| !Path::new(r).is_dir()).cloned().collect();
         let look = move || {
             let mut out = Vec::new();
             roots.iter().for_each(|r| scan(Path::new(r), DEPTH, true, &mut out));
@@ -335,7 +331,11 @@ impl LocalProvider {
             out.retain(|f| seen.insert(f.path.clone()));
             out
         };
-        tokio::task::spawn_blocking(look).await.map_err(|e| FluxError::Internal(e.to_string()))
+        let found = tokio::task::spawn_blocking(look).await.map_err(|e| FluxError::Internal(e.to_string()))?;
+        if found.is_empty() && !missing.is_empty() {
+            return Err(FluxError::NotFound(format!("找不到文件夹 {}，它可能被移走了，或者硬盘没有接上", missing.join("、"))));
+        }
+        Ok(found)
     }
 
     /// Opens a video file, as one of its folder's episodes where that is one of a series, or a folder of videos.
@@ -376,8 +376,8 @@ impl LocalProvider {
         let file = Self::file(req.episode_id.as_deref().unwrap_or(&req.item_id))?;
         let probe = if has_ffmpeg() { self.probe(&file).await } else { None };
         if probe.is_none() && !has_extension(&file, &["mp4", "m4v", "mov"]) {
-            let why = if has_ffmpeg() { "这个文件读不出来，可能已经损坏" } else { "播放这种格式要先安装 ffmpeg：在终端运行 brew install ffmpeg" };
-            return Err(FluxError::InvalidArgument(why.to_string()));
+            let why = if has_ffmpeg() { "这个文件读不出来，可能已经损坏".to_string() } else { format!("播放这种格式要先安装 ffmpeg（{GET_FFMPEG}）") };
+            return Err(FluxError::InvalidArgument(why));
         }
         let sounds = probe.as_ref().map(sounds).unwrap_or_default();
         let audio = req.quality.as_ref().filter(|q| sounds.iter().any(|s| s.id == **q)).and_then(|q| q.parse().ok());
@@ -564,6 +564,13 @@ mod tests {
         assert!(local.open(&root.join("单/说明.txt").to_string_lossy()).await.is_err());
         let hits = local.search(SearchRequest { query: "第10".into(), count: 9, ..Default::default() }).await.unwrap();
         assert_eq!(hits.items.len(), 1);
+        // What a folder that went away held is not simply gone: with nothing else to show, it is told.
+        let gone = [root.join("空"), root.join("走了")].map(|d| { std::fs::create_dir_all(&d).unwrap(); d.to_string_lossy().to_string() });
+        let other = LocalProvider::new(Arc::new(LocalAuthStore::in_memory()));
+        gone.iter().for_each(|d| { other.add_folder(d).unwrap(); });
+        assert!(other.fetch_feed(FeedRequest { count: 9, ..Default::default() }).await.unwrap().items.is_empty());
+        std::fs::remove_dir(&gone[1]).unwrap();
+        assert!(other.fetch_feed(FeedRequest { count: 9, ..Default::default() }).await.unwrap_err().to_string().contains("走了"));
         assert!(local.remove_folder(&id).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }

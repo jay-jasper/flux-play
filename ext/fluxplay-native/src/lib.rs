@@ -34,7 +34,7 @@ use flux_net::{NetworkRouter, ProxyConfig};
 use flux_providers::ProviderRegistry;
 use flux_providers::accounts::Site;
 use flux_providers::local;
-use flux_stream::{DownloadManager, DownloadRequest, StreamProxy};
+use flux_stream::{DownloadManager, DownloadRequest, Files, Opened, StreamProxy};
 use nsh_core::prelude::*;
 use serde::Serialize;
 
@@ -63,6 +63,13 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// What was written to a temporary file, which goes also where that failed half-way.
+fn taken(file: &std::path::Path, written: FluxResult<()>) -> FluxResult<Vec<u8>> {
+    let bytes = written.and_then(|()| std::fs::read(file).map_err(|e| FluxError::Internal(e.to_string())));
+    let _ = std::fs::remove_file(file);
+    bytes
+}
+
 fn some(text: String) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
@@ -74,6 +81,43 @@ fn platform(raw: &str) -> FluxResult<PlatformId> {
 fn live_platform(raw: &str) -> FluxResult<LiveSubPlatform> {
     LiveSubPlatform::parse(raw)
         .ok_or_else(|| FluxError::InvalidArgument(format!("未知直播平台：{raw}")))
+}
+
+/// How far the user is in each anime, `{ id: { n, done } }`, as the interface saves it.
+const SEEN: &str = "ui_anime_seen";
+
+/// Of two such, the one that is further in each anime.
+fn further(a: &str, b: &str) -> String {
+    let read = |s: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).unwrap_or_default();
+    let place = |v: &serde_json::Value| (v["n"].as_f64().unwrap_or(0.0), v["done"] == true);
+    let mut out = read(a);
+    for (id, seen) in read(b) {
+        if out.get(&id).is_none_or(|now| place(&seen) > place(now)) {
+            out.insert(id, seen);
+        }
+    }
+    serde_json::Value::Object(out).to_string()
+}
+
+/// How good a quality is, by its name: the lines of its picture, as far as it tells them.
+fn lines_of(label: &str) -> u32 {
+    let label = label.to_uppercase();
+    let number = |end: char| {
+        label.match_indices(end).find_map(|(at, _)| {
+            let digits = label[..at].chars().rev().take_while(char::is_ascii_digit).count();
+            label[at - digits..at].parse::<u32>().ok()
+        })
+    };
+    let named = || [("原画", 1080), ("蓝光", 1080), ("超清", 720), ("高清", 540), ("标清", 360)].iter().find(|(n, _)| label.contains(n)).map(|(_, l)| *l);
+    number('P').or_else(|| number('K').map(|k| k * 540)).or_else(named).unwrap_or(0)
+}
+
+/// The quality to ask for instead, where one that is open is better than what was given.
+fn better_quality(source: &PlayableSource) -> Option<String> {
+    // One that plays in the site's page alone is no file.
+    let open = source.qualities.iter().filter(|q| !q.locked && !q.label.contains("网页"));
+    let best = open.max_by_key(|q| lines_of(&q.label))?;
+    (lines_of(&best.label) > lines_of(&source.quality_label)).then(|| best.id.clone())
 }
 
 /// Chosen filters, a JSON object of names; empty for none.
@@ -146,11 +190,7 @@ impl Core {
             }
             self.streams.close_when_idle(id, Duration::from_secs(1800));
         }
-        let mut at = self.lan_web.status();
-        if !at.running {
-            at = self.lan_web.start(self.clone(), 18999, study::ui_setting(&self.auth, "lan_web_pin")).await?;
-        }
-        Ok(format!("{}/stream/{rest}", at.url))
+        Ok(format!("{}/stream/{rest}", self.lan_web.stream_base(self.clone()).await?))
     }
 
     /// Whether the user agreed to load videos by BitTorrent, which gives to others what it loads.
@@ -177,8 +217,13 @@ impl Core {
         };
         // A playlist names its segments relative to itself: the player must load it from its own url.
         if page || source.mime_type.contains("mpegurl") {
-            // The player sends no headers: where they are asked for, all of the stream goes through here.
-            if !page && !source.headers.is_empty() && source.route_policy == RoutePolicy::Direct {
+            // The player sends no headers and knows nothing of the user's proxy: where either is needed, all of
+            // the stream goes through here.
+            let needed = match source.route_policy {
+                RoutePolicy::Direct => !source.headers.is_empty(),
+                RoutePolicy::Proxy => self.router.overseas_proxy().is_some(),
+            };
+            if !page && needed {
                 let stream = self.streams.register_playlist(source);
                 return Ok(Playable { session_id: stream.session_id, url: stream.local_url, ..playable });
             }
@@ -196,6 +241,76 @@ impl Core {
             self.streams.register_tracks(source)
         };
         Ok(Playable { session_id: stream.session_id, url: stream.local_url, ..playable })
+    }
+
+    /// What is downloaded of a video: the best quality that is open, told apart from what cannot be.
+    async fn downloadable(&self, platform: &str, item_id: &str, episode_id: &str) -> FluxResult<PlayableSource> {
+        let media = self.media(platform)?;
+        let ask = |quality| PlaybackRequest { item_id: item_id.to_string(), episode_id: some(episode_id.to_string()), quality };
+        let mut source = media.resolve_playback(ask(None)).await?;
+        if let Some(better) = better_quality(&source) {
+            // What was given does too, if the better one is not to be had after all.
+            source = media.resolve_playback(ask(Some(better))).await.unwrap_or(source);
+        }
+        if source.mime_type == "text/html" {
+            return Err(FluxError::InvalidArgument("这个平台只能在网页里播放，不能下载".to_string()));
+        }
+        let joins = flux_stream::probe::has_ffmpeg();
+        let parted = !source.tracks.is_empty();
+        if !joins {
+            source.tracks.clear();
+        }
+        if !joins && (source.mime_type.contains("mpegurl") || (parted && source.urls.is_empty())) {
+            return Err(FluxError::NotFound(format!("下载这个视频要先安装 ffmpeg（{}）", flux_core::GET_FFMPEG)));
+        }
+        if source.urls.is_empty() && source.tracks.is_empty() {
+            return Err(FluxError::InvalidArgument("这个视频没有可以下载的文件".to_string()));
+        }
+        Ok(source)
+    }
+
+    /// Whether it is a torrent, and what opens it once it is its turn.
+    async fn to_download(self: Arc<Self>, platform: String, item_id: String, episode_id: String) -> FluxResult<(bool, impl Future<Output = FluxResult<Opened>> + Send + 'static)> {
+        let source = self.downloadable(&platform, &item_id, &episode_id).await?;
+        let torrent = Self::is_torrent(&source);
+        if torrent {
+            self.may_bt()?;
+        }
+        let since = std::time::Instant::now();
+        Ok((torrent, async move {
+            // While others were downloaded, the address may have run out.
+            let late = !torrent && since.elapsed() > Duration::from_secs(60);
+            let source = if late { self.downloadable(&platform, &item_id, &episode_id).await? } else { source };
+            self.open_download(source).await
+        }))
+    }
+
+    /// Opens it through the loopback stream: it changes CDN on failure and decrypts.
+    async fn open_download(self: Arc<Self>, mut source: PlayableSource) -> FluxResult<Opened> {
+        let (mut ext, mut aside) = (String::new(), 0);
+        let (what, sessions) = if Self::is_torrent(&source) {
+            // The file itself: not what is made of it to be played.
+            let (stream, end) = self.streams.register_torrent_file(&source.urls[0]).await?;
+            aside = self.streams.torrent_stats(&stream.session_id).map_or(0, |s| s.total_bytes.saturating_sub(s.progress_bytes));
+            ext = end;
+            (Files::One(stream.local_url), vec![stream.session_id])
+        } else if source.mime_type.contains("mpegurl") {
+            let stream = self.streams.register_playlist_to_keep(source);
+            let (core, id) = (self.clone(), stream.session_id.clone());
+            (Files::Playlist { url: stream.local_url, missed: Box::new(move || core.streams.missed(&id)) }, vec![stream.session_id])
+        } else {
+            let tracks = std::mem::take(&mut source.tracks);
+            let of = |is_audio| tracks.iter().find(|t| t.is_audio == is_audio);
+            if let (Some(picture), Some(sound)) = (of(false), of(true)) {
+                let [a, b] = [picture, sound].map(|t| self.streams.register(PlayableSource { urls: t.urls.clone(), drm: None, ..source.clone() }));
+                let hevc = ["hvc1", "hev1"].iter().any(|c| picture.codecs.starts_with(c));
+                (Files::Tracks { picture: a.local_url, sound: b.local_url, hevc }, vec![a.session_id, b.session_id])
+            } else {
+                let stream = self.streams.register(source);
+                (Files::One(stream.local_url), vec![stream.session_id])
+            }
+        };
+        Ok(Opened { what, ext, aside, done: Box::new(move || sessions.iter().for_each(|s| self.streams.unregister(s))) })
     }
 
     /// Plays a file of this computer; the sounds in it stand where the qualities of others do.
@@ -240,6 +355,14 @@ pub struct FluxEngine {
     core: Arc<Core>,
 }
 
+impl Drop for FluxEngine {
+    /// A request still under way may hold the rest a little longer.
+    fn drop(&mut self) {
+        self.core.tunnel.stop();
+        self.core.lan_web.stop();
+    }
+}
+
 impl FluxEngine {
     /// Runs `work` on the engine's runtime and answers its result.
     async fn run<T, Fut>(this: Instance<Self>, work: impl FnOnce(Arc<Core>) -> Fut) -> String
@@ -278,7 +401,7 @@ impl FluxEngine {
             .expect("tokio runtime");
         let dir = some(data_dir).map_or_else(default_app_data_dir, PathBuf::from);
         let auth =
-            Arc::new(LocalAuthStore::open(&dir).unwrap_or_else(|_| LocalAuthStore::in_memory()));
+            Arc::new(LocalAuthStore::open_or_forget(&dir));
         let proxy = auth.get_setting("overseas_proxy").and_then(some).map(|url| ProxyConfig { url });
         let router = NetworkRouter::new(proxy).or_else(|_| NetworkRouter::new(None));
         let router = Arc::new(router.expect("http client"));
@@ -298,6 +421,11 @@ impl FluxEngine {
         };
         rt.spawn_blocking(local::clear_old_thumbs);
         Self { rt, core: Arc::new(core) }
+    }
+
+    /// What the user has to know about their data, or null: it could not be read, or will not be kept.
+    pub fn storage_warning(&self) -> String {
+        answer(Ok(self.core.auth.warning()))
     }
 
     /// The platforms and what each can do.
@@ -419,8 +547,15 @@ impl FluxEngine {
             Ok(kept) => kept,
             Err(e) => return answer::<(usize, usize)>(Err(e)),
         };
+        let seen = self.core.auth.get_setting(SEEN).unwrap_or_default();
         let added = self.core.auth.import_from(file.as_ref());
-        let added = added.and_then(|n| study::after_import(&self.core.auth, kept).map(|()| n));
+        let added = added.and_then(|n| {
+            // Each is put back, even when another could not be.
+            let rules = self.core.providers.mytv().rules().join_saved();
+            let both = further(&seen, &self.core.auth.get_setting(SEEN).unwrap_or_default());
+            let seen = self.core.auth.set_setting(SEEN, &both);
+            study::after_import(&self.core.auth, kept).and(rules).and(seen).map(|()| n)
+        });
         // Its folder may not be there on this machine.
         if added.is_ok() {
             self.set_overseas_proxy(self.core.auth.get_setting("overseas_proxy").unwrap_or_default());
@@ -461,7 +596,7 @@ impl FluxEngine {
 
     /// The history, latest first.
     pub fn list_history(&self) -> String {
-        answer(Ok(self.core.auth.list_history(None, 500)))
+        answer(Ok(self.core.auth.list_history(None, usize::MAX)))
     }
 
     /// Forgets one item of the history.
@@ -790,15 +925,16 @@ impl FluxEngine {
     }
 
     /// Finds a room's stream, as `resolve_playback`.
-    /// `skip`: how many of its lines were tried and did not play.
-    pub async fn live_resolve(this: Instance<Self>, live: String, room_id: String, skip: u32) -> String {
+    /// `skip`: how many of its lines were tried and did not play. `quality`: one of its `qualities`, empty for the best.
+    pub async fn live_resolve(this: Instance<Self>, live: String, room_id: String, skip: u32, quality: String) -> String {
         Self::run(this, |core| async move {
             let source =
-                core.providers.live().resolve_live_stream(live_platform(&live)?, &room_id).await?;
+                core.providers.live().resolve_live_stream(live_platform(&live)?, &room_id, &quality).await?;
             Ok(Playable {
                 session_id: String::new(),
                 url: core.working_playlist(source.stream_urls, skip as usize).await?,
                 quality_label: source.quality_label,
+                qualities: source.qualities,
                 ..Default::default()
             })
         })
@@ -1052,45 +1188,23 @@ impl FluxEngine {
         title: String,
     ) -> String {
         Self::run(this, |core| async move {
-            let mut source = core
-                .media(&platform)?
-                .resolve_playback(PlaybackRequest {
-                    item_id: item_id.clone(),
-                    episode_id: some(episode_id.clone()),
-                    quality: None,
-                })
-                .await?;
-            // One file: picture and sound apart would have to be put together.
-            source.tracks.clear();
-            if source.urls.is_empty() {
-                return Err(FluxError::InvalidArgument("这个视频没有可以下载的文件".to_string()));
-            }
-            if source.mime_type.contains("mpegurl") {
-                return Err(FluxError::InvalidArgument("分段视频（m3u8）暂不支持下载".to_string()));
-            }
-            if Core::is_torrent(&source) {
-                core.may_bt()?;
-                // The file itself, once it is its turn: not what is made of it to be played.
-                let (from, url) = (core.clone(), source.urls.swap_remove(0));
-                let request = DownloadRequest { platform, item_id, episode_id, title, url: String::new() };
-                return core.downloads.enqueue_torrent(request, async move {
-                    let (stream, ext) = from.streams.register_torrent_file(&url).await?;
-                    Ok(flux_stream::Opened { url: stream.local_url, ext, done: Box::new(move || from.streams.unregister(&stream.session_id)) })
-                });
-            }
-            let stream = core.play(source).await?;
-            if stream.page {
-                return Err(FluxError::InvalidArgument("这个平台只能在网页里播放，不能下载".to_string()));
-            }
-            if stream.session_id.is_empty() {
-                return Err(FluxError::InvalidArgument("分段视频（m3u8）暂不支持下载".to_string()));
-            }
-            // Through the loopback stream: it changes CDN on failure and decrypts.
-            let (after, session) = (core.clone(), stream.session_id);
-            core.downloads.enqueue(
-                DownloadRequest { platform, item_id, episode_id, title, url: stream.url },
-                move || after.streams.unregister(&session),
-            )
+            let (torrent, open) = core.clone().to_download(platform.clone(), item_id.clone(), episode_id.clone()).await?;
+            core.downloads.enqueue(DownloadRequest { platform, item_id, episode_id, title }, torrent, open)
+        })
+        .await
+    }
+
+    /// Stops a download for now; what there is of it stays.
+    pub fn pause_download(&self, task_id: String) -> String {
+        answer(Ok(self.core.downloads.pause(&task_id)))
+    }
+
+    /// Goes on with a paused or failed download, its address asked for again.
+    pub async fn resume_download(this: Instance<Self>, task_id: String) -> String {
+        Self::run(this, |core| async move {
+            let Some(task) = core.downloads.list().into_iter().find(|t| t.id == task_id) else { return Ok(false) };
+            let (torrent, open) = core.clone().to_download(task.platform, task.item_id, task.episode_id).await?;
+            Ok(core.downloads.resume(&task_id, torrent, open))
         })
         .await
     }
@@ -1107,12 +1221,12 @@ impl FluxEngine {
         answer(set.and_then(|()| self.core.auth.set_setting("download_dir", &dir)))
     }
 
-    /// Stops a running download.
+    /// Stops a running or paused download and deletes what there is of it.
     pub fn cancel_download(&self, task_id: String) -> String {
         answer(Ok(self.core.downloads.cancel(&task_id)))
     }
 
-    /// Takes an ended download off the list; its file stays.
+    /// Takes an ended or paused download off the list; its file stays, a partial one goes.
     pub fn remove_download(&self, task_id: String) {
         self.core.downloads.remove(&task_id);
     }
@@ -1162,9 +1276,7 @@ impl FluxEngine {
                 return Err(FluxError::InvalidArgument("请先配置 Whisper 语音识别接口地址".to_string()));
             }
             let tmp = std::env::temp_dir().join(format!("flux_asr_{}.mp3", now_secs()));
-            flux_stream::probe::extract_speech_audio(&url, &tmp).await?;
-            let bytes = std::fs::read(&tmp).map_err(|e| FluxError::Internal(e.to_string()))?;
-            let _ = std::fs::remove_file(&tmp);
+            let bytes = taken(&tmp, flux_stream::probe::extract_speech_audio(&url, &tmp).await)?;
 
             let boundary = format!("----FluxBoundary{}", now_secs());
             let mut body: Vec<u8> = Vec::with_capacity(bytes.len() + 1024);
@@ -1255,6 +1367,15 @@ impl FluxEngine {
     pub async fn lan_web_start(this: Instance<Self>, port: u32, pin: String) -> String {
         Self::run(this, |core| async move {
             let port = u16::try_from(port).unwrap_or(18999);
+            if core.tunnel.status().running {
+                if !lan_web::is_strong(&pin) {
+                    return Err(FluxError::InvalidArgument("公网隧道还开着，PIN 码至少要 6 位。请换一个 PIN 码，或先停止公网隧道".to_string()));
+                }
+                // It leads to the port there was.
+                if core.lan_web.tunnel_port().ok() != Some(port) {
+                    core.tunnel.stop();
+                }
+            }
             core.lan_web.start(core.clone(), port, pin).await
         })
         .await
@@ -1281,7 +1402,12 @@ impl FluxEngine {
 
     /// Discovers DLNA MediaRenderers on the local network.
     pub async fn dlna_discover(this: Instance<Self>) -> String {
-        Self::run(this, |core| async move { dlna::discover(&core.router).await }).await
+        Self::run(this, |core| async move {
+            let found = dlna::discover(&core.router).await?;
+            core.lan_web.remember_televisions(&found);
+            Ok(found)
+        })
+        .await
     }
 
     /// Casts a media URL to a DLNA device's AVTransport control URL.
@@ -1409,27 +1535,6 @@ impl FluxEngine {
         .await
     }
 
-    /// Probes a URL's HTTP TTFT latency in ms for smart source racing.
-    pub async fn probe_url_ttft(this: Instance<Self>, url: String) -> String {
-        Self::run(this, |core| async move {
-            Ok(tools::probe_url_ttft(&core.router, &url).await)
-        })
-        .await
-    }
-
-    /// Visual Rule Playground: tests a CSS selector, Regex, or JSON dot-path against a live URL.
-    pub async fn test_rule_selector(
-        this: Instance<Self>,
-        url: String,
-        mode: String,
-        expr: String,
-    ) -> String {
-        Self::run(this, |core| async move {
-            tools::test_rule_selector(&core.router, &url, &mode, &expr).await
-        })
-        .await
-    }
-
     /// Exports a GIF or MP4 clip from a media URL using ffmpeg.
     pub async fn export_clip(
         this: Instance<Self>,
@@ -1489,7 +1594,8 @@ impl FluxEngine {
         .await
     }
 
-    /// Updates the desktop player's live playback & subtitle state for the mobile remote/companion screen.
+    /// Updates the desktop player's live playback & subtitle state for the mobile remote/companion screen;
+    /// `null` once nothing plays.
     pub fn remote_update_now_playing(&self, state_json: String) -> String {
         let v: serde_json::Value = serde_json::from_str(&state_json).unwrap_or_default();
         self.core.lan_web.set_now_playing(v);
@@ -1511,9 +1617,7 @@ impl FluxEngine {
     /// Starts a public HTTPS tunnel (`"cloudflared"` or `"tailscale"`) forwarding to the LAN Web server.
     pub async fn tunnel_start(this: Instance<Self>, provider: String) -> String {
         Self::run(this, |core| async move {
-            let lan = core.lan_web.status();
-            let port = if lan.running { lan.port } else { 18999 };
-            core.tunnel.start(&provider, port).await
+            core.tunnel.start(&provider, core.lan_web.tunnel_port()?).await
         })
         .await
     }
@@ -1734,6 +1838,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_backup_takes_nobody_back_in_an_anime() {
+        let here = r#"{"1":{"n":5,"done":false},"2":{"n":3,"done":false},"3":{"n":9,"done":true}}"#;
+        let brought = r#"{"1":{"n":2,"done":true},"2":{"n":3,"done":true},"4":{"n":1,"done":false}}"#;
+        let both: serde_json::Value = serde_json::from_str(&further(here, brought)).unwrap();
+        assert_eq!((&both["1"]["n"], &both["2"]["done"], &both["3"]["n"], &both["4"]["n"]), (&5.into(), &true.into(), &9.into(), &1.into()));
+        assert_eq!(further("", ""), "{}");
+    }
+
+    #[test]
     fn engine_keeps_login_and_library_in_its_directory() {
         let dir = std::env::temp_dir().join(format!("flux_engine_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1761,6 +1874,91 @@ mod tests {
         assert!(filters("[]").is_err() && filters("").unwrap().is_empty());
         engine.set_login("douyin".into(), String::new());
         assert!(engine.has_login("douyin".into()).contains("\"data\":false"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_temporary_file_goes_also_after_a_failure() {
+        let file = std::env::temp_dir().join(format!("flux_taken_{}", std::process::id()));
+        for written in [Ok(()), Err(FluxError::ParseError("x".into()))] {
+            std::fs::write(&file, "ab").unwrap();
+            let worked = written.is_ok();
+            assert_eq!(taken(&file, written).is_ok_and(|b| b == b"ab"), worked);
+            assert!(!file.exists());
+        }
+    }
+
+    fn engine_in(name: &str) -> (PathBuf, FluxEngine) {
+        let dir = std::env::temp_dir().join(format!("flux_engine_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = FluxEngine::new(dir.display().to_string());
+        engine.set_download_dir(dir.join("films").display().to_string());
+        (dir, engine)
+    }
+
+    #[test]
+    fn a_broken_data_file_is_told() {
+        let (dir, engine) = engine_in("broken");
+        assert!(engine.storage_warning().contains("\"data\":null"));
+        drop(engine);
+        std::fs::write(dir.join("fluxplay_state.json"), "{broken").unwrap();
+        assert!(FluxEngine::new(dir.display().to_string()).storage_warning().contains("数据文件损坏"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_playlist_goes_by_the_users_proxy() {
+        let (dir, engine) = engine_in("proxied");
+        let core = engine.core.clone();
+        let play = |policy| {
+            let source = PlayableSource { mime_type: "application/vnd.apple.mpegurl".into(), ..PlayableSource::page("https://video.example/a.m3u8".into(), policy) };
+            engine.rt.block_on(core.play(source)).unwrap().url
+        };
+        // Without one the system's own may still lead there.
+        assert_eq!(play(RoutePolicy::Proxy), "https://video.example/a.m3u8");
+        core.router.set_overseas_proxy(Some(ProxyConfig { url: "http://127.0.0.1:9".into() })).unwrap();
+        assert!(play(RoutePolicy::Proxy).starts_with("http://127.0.0.1:"));
+        assert_eq!(play(RoutePolicy::Direct), "https://video.example/a.m3u8");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_best_open_quality_is_downloaded() {
+        let source = |given: &str, all: &[(&str, bool)]| PlayableSource {
+            quality_label: given.into(),
+            qualities: all.iter().map(|(l, locked)| QualityOption { id: format!("id {l}"), label: l.to_string(), locked: *locked }).collect(),
+            ..PlayableSource::page(String::new(), RoutePolicy::Direct)
+        };
+        let better = |given, all| better_quality(&source(given, all));
+        assert_eq!(better("标清", &[("标清", false), ("高清", false), ("原画", true)]).as_deref(), Some("id 高清"));
+        assert_eq!(better("高清 720P", &[("高清 720P", false), ("超清 1080P", false)]).as_deref(), Some("id 超清 1080P"));
+        assert_eq!(better("1080P 高清", &[("4K 超清", true), ("1080P 高清", false), ("720P", false)]), None);
+        assert_eq!(better("4K 超清", &[("1080P 60帧", false), ("4K 超清", false)]), None);
+        assert_eq!(better("360P", &[("720P 网页", false), ("360P", false)]), None);
+        assert_eq!(better("720P", &[("720P", false), ("VIP 1080P", false)]).as_deref(), Some("id VIP 1080P"));
+        assert_eq!(better("", &[]), None);
+    }
+
+    #[test]
+    fn a_download_is_opened_as_what_it_is_and_closed_after() {
+        let (dir, engine) = engine_in("open");
+        let core = engine.core.clone();
+        let of = |is_audio: bool| flux_core::DashTrack { urls: vec!["http://127.0.0.1:9/x".into()], is_audio, codecs: "hev1.1".into(), bandwidth: 1, width: 1, height: 1, fps: 1, init: (0, 1), index: (1, 2) };
+        let file = PlayableSource { mime_type: "video/mp4".into(), ..PlayableSource::page("http://127.0.0.1:9/a".into(), RoutePolicy::Direct) };
+        let tracks = PlayableSource { tracks: vec![of(false), of(true)], ..file.clone() };
+        let list = PlayableSource { mime_type: "application/vnd.apple.mpegurl".into(), ..file.clone() };
+        let open = |source| engine.rt.block_on(core.clone().open_download(source)).unwrap();
+        assert!(matches!(open(file).what, Files::One(_)));
+        assert!(matches!(open(list).what, Files::Playlist { .. }));
+        let opened = open(tracks);
+        let Files::Tracks { picture, sound, hevc } = opened.what else { panic!("apart") };
+        assert!(hevc && picture != sound);
+        (opened.done)();
+        for url in [picture, sound] {
+            let got = engine.rt.block_on(core.router.get_bytes_range(RoutePolicy::Direct, &url, 0, None, &Default::default(), Duration::from_secs(5))).unwrap();
+            assert_eq!(got.status, 404);
+        }
+        assert!(engine.pause_download("none".into()).contains("\"data\":false"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

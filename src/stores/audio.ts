@@ -2,7 +2,7 @@ import { AudioPlayer, MediaSession, signal, untracked } from "nsh";
 import { api, message, type Album, type Track } from "../bridge/engine";
 import { say, save, saved } from "./app";
 import { lastSeen, record } from "./library";
-import { onSilence, takeSound } from "./sound";
+import { onSilence, pauseAll, takeSound } from "./sound";
 
 export const AUDIO_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
 export const SLEEP_CHOICES = [
@@ -87,8 +87,11 @@ export async function playTrack(of: AlbumRef, list: Track[], index: number, inPa
 }
 
 function fail(text: string) {
+  savePosition();
+  // Its address may have expired: the next press asks for a new one.
+  run++;
+  stopPlayer();
   loading.set(false);
-  playing.set(false);
   say(`播放失败：${text}`);
 }
 
@@ -174,7 +177,8 @@ export function toggleAudio() {
   else {
     takeSound("audio");
     playing.set(true);
-    player.play().catch((e) => fail(message(e)));
+    const now = player;
+    now.play().catch((e) => now === player && fail(message(e)));
     setSession("playing");
   }
 }
@@ -213,7 +217,8 @@ export function setSleep(value: string) {
   const minutes = Number(value);
   if (minutes > 0) {
     sleepTimer = setTimeout(() => {
-      pauseAudio();
+      // The user may have gone on to a video since.
+      pauseAll();
       sleep.set("0");
       say("定时已到，已暂停播放");
     }, minutes * 60_000);

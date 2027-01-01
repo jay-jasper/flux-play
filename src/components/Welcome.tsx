@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { SCREEN_TITLES, type Screen } from "../stores/app";
+import { hotkeyName } from "../stores/office";
 import { CHOICES, choose, chosen, endWelcome } from "../stores/welcome";
 import { glass, lit, unlit } from "../ui/glass";
 import { Icon, TextButton } from "../ui/kit";
@@ -30,7 +31,7 @@ export function Welcome() {
       <View testID="welcome" style={{ ...glass("sheet"), width: 680, maxWidth: "100%", borderRadius: 28, padding: 28, gap: 20 }}>
         <View style={{ gap: 6 }}>
           <Text class="text-[22px] font-bold text-foreground">平时常看哪些？</Text>
-          <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>选中的放进侧栏，其他的先收起来。收起来的仍能用 ⌘K 打开，以后在设置的“外观”里随时能改。</Text>
+          <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>{`选中的放进侧栏，其他的先收起来。收起来的仍能用 ${hotkeyName("mod+k")} 打开，以后在「设置 → 通用 → 侧栏里显示哪些」里随时能改。`}</Text>
         </View>
         <View class="flex-row flex-wrap" style={{ gap: 8 }}>{CHOICES.map((s) => <Choice of={s} />)}</View>
         <View class="flex-row items-center justify-end" style={{ gap: 8 }}>

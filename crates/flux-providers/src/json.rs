@@ -1,5 +1,6 @@
 //! Reads the loosely typed JSON of the platforms: numbers sent as text, absent and empty fields.
 
+use flux_core::{FluxError, FluxResult};
 use serde_json::Value;
 
 /// The text at `pointer`, a number as its digits; empty when there is none.
@@ -67,6 +68,16 @@ pub fn embedded(page: &str, marker: &str) -> Option<Value> {
     serde_json::Deserializer::from_str(rest).into_iter::<Value>().next()?.ok()
 }
 
+/// The answer of `who`, or its refusal: a `code` other than `fine`. One without a code is taken as it is.
+pub fn accepted(json: Value, code: &str, fine: i64, who: &str) -> FluxResult<Value> {
+    let Ok(told) = text(&json, code).parse::<i64>() else { return Ok(json) };
+    if told == fine {
+        return Ok(json);
+    }
+    let why = first_text(&json, &["/message", "/msg", "/errorMsg"]);
+    Err(FluxError::Network(if why.is_empty() { format!("{who}拒绝了请求（{told}）") } else { format!("{who}：{why}（{told}）") }))
+}
+
 /// Encodes `text` for a query.
 pub fn encode(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
@@ -98,6 +109,9 @@ mod tests {
         assert_eq!(count("1,234 views"), 1234);
         assert_eq!(count("3.4M次观看"), 3_400_000);
         assert_eq!(count("无"), 0);
+        let refused = accepted(serde_json::json!({ "ret": 401, "msg": "慢点" }), "/ret", 200, "喜马拉雅").unwrap_err();
+        assert_eq!(refused.to_string(), "网络错误：喜马拉雅：慢点（401）");
+        assert!(accepted(serde_json::json!({ "code": "0" }), "/code", 0, "x").is_ok());
         assert_eq!(embedded("<script>_D = {\"k\":1};x()", "_D"), Some(serde_json::json!({ "k": 1 })));
     }
 }

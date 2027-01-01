@@ -36,7 +36,7 @@ async fn main() -> FluxResult<()> {
         let found = rules.preview(&arg(1)).await?;
         println!("{:?}", found);
         rules.add(&found.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>())?;
-        for item in rules.search(&arg(2)).await.iter().take(4) {
+        for item in rules.search(&arg(2)).await.into_iter().flatten().flatten().take(4) {
             let episodes = rules.episodes(&item.id).await;
             println!("{} | {} | {:?}", item.id, item.title, episodes.as_ref().map(|e| e.iter().take(2).map(|e| e.title.clone()).collect::<Vec<_>>()));
             let first = episodes.ok().and_then(|e| e.first().map(|e| e.id.clone()));
@@ -123,7 +123,7 @@ async fn main() -> FluxResult<()> {
                 println!("{} | {} | {} | {} | {} | {}", r.room_id, r.title, r.streamer, r.viewer_count, r.category, r.cover_url);
             }
         } else if arg(1) == "room" {
-            println!("{:#?}", live.resolve_live_stream(sub, &arg(2)).await?);
+            println!("{:#?}", live.resolve_live_stream(sub, &arg(2), &arg(3)).await?);
         } else {
             tell(live.list_filters(sub, &arg(2)).await?);
             println!("{:?}", live.list_categories(sub).await?.iter().map(|c| format!("{}={}", c.id, c.name)).collect::<Vec<_>>());

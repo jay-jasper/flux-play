@@ -212,4 +212,21 @@ mod tests {
         assert_eq!(videos_in(page), ["https://c.example/a/index.m3u8?k=1", "https://c.example/b.mp4", "https://c.example/c.mp4&x=1"].iter().filter(|u| is_video(u)).copied().collect::<Vec<_>>());
         assert_eq!(["第03集", "12", "EP 5", "1080P", "全集", "S2 E3"].map(number_in), [Some(3), Some(12), Some(5), None, None, None]);
     }
+
+    #[test]
+    fn deep_rules_and_pages_do_not_end_the_app() {
+        let n = 60_000;
+        let _ = css(&format!("{}a{}", ":not(".repeat(n), ")".repeat(n)));
+        let _ = css(&format!("{}a{}", ":is(".repeat(n), ")".repeat(n)));
+        let _ = css(&format!("{}a{}", ":has(".repeat(n), ")".repeat(n)));
+        let _ = css(&"a > ".repeat(n));
+        let _ = css(&"[".repeat(n));
+        assert!(fancy_regex::Regex::new(&format!("{}a{}", "(".repeat(n), ")".repeat(n))).is_err());
+        assert!(serde_json::from_str::<Value>(&"[".repeat(n)).is_err());
+        assert!(json_path(&json!([]), &format!("${}", "[".repeat(n))).is_err());
+        let page = scraper::Html::parse_document(&"<div>".repeat(1_500));
+        assert_eq!(text_of(page.root_element()), "");
+        assert!(page.root_element().html().len() > 8_000);
+        assert!(page.select(&css("div div > div:not(:has(a))").unwrap()).next().is_some());
+    }
 }

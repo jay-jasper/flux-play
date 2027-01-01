@@ -123,7 +123,7 @@ impl MediaProvider for TikTokProvider {
             supports_danmaku: false,
             supports_subtitles: false,
             supports_download: false,
-            supports_login: false,
+            supports_login: true,
             route_policy: Some(RoutePolicy::Proxy),
         }
     }

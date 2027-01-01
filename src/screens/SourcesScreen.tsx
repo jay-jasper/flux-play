@@ -12,6 +12,7 @@ import { RuleDebugger } from "../components/RuleDebugger";
 import { loadRules, removeAllRules, rules, setRules } from "../stores/rules";
 import { glass } from "../ui/glass";
 import { BOTTOM, BelowHeader, CardGrid, Header, Icon, IconButton, Loading, Notice, SearchBox, SecretField, Tabs, TextButton, Slot, roomLeft, roomRight, underHeader } from "../ui/kit";
+import { Sure } from "./settings/parts";
 
 type Kind = "rules" | "tvbox" | "m3u" | "webdav" | "server";
 const KINDS: { value: Kind; title: string; hint: string }[] = [
@@ -33,7 +34,7 @@ const M3U = "m3u:";
 const DAV = "dav:";
 const SERVER = "jf";
 const RULES = "rules:";
-/** The kind the form begins with. */
+/** The kind the form shows, also when it is open already. */
 const wanted = signal<Kind>("server");
 /** Leads to where rules are added and kept. */
 export function openRules() {
@@ -113,7 +114,7 @@ function RuleList() {
 }
 
 function AddForm() {
-  const kind = signal<Kind>(untracked(wanted));
+  const kind = wanted;
   const url = signal("");
   const user = signal("");
   const password = signal("");
@@ -201,7 +202,7 @@ function AddForm() {
           <Text class="flex-1 text-[13px] text-muted-foreground">
             {kind() === "rules" ? `已添加 ${rules().length} 个，同名的会更新，其余保留。` : kind() === "server" ? `已连接 ${server()}，连接新的会替换它。` : kind() === "m3u" ? `现有 ${channels()} 个频道，添加新的会替换它。` : kind() === "tvbox" ? `现有 ${sites().length} 个站点，添加新的会替换它。` : "已连接一个网盘，添加新的会替换它。"}
           </Text>
-          <TextButton kind="danger" label={kind() === "rules" ? "全部移除" : "移除"} onPress={() => remove(kind())} />
+          <Sure label={kind() === "rules" ? "全部移除" : "移除"} confirm={kind() === "rules" ? "确认全部移除" : "确认移除"} onPress={() => remove(kind())} />
         </View>
       ) : null}
     </View>

@@ -192,5 +192,7 @@ test("a torrent tells how it comes along", () => {
 test("an export says how many keys are in it", async () => {
   const { tokensIn } = await import("../src/stores/rules");
   expect(tokensIn(JSON.stringify({ rules: [{ rule: { token: "a" } }, { rule: { token: "" } }, { rule: {} }] }))).toBe(1);
+  // Keys in an address and logins count as well.
+  expect(tokensIn(JSON.stringify({ rules: [{ from: "https://idx.example/api?apikey=k1" }, { rule: { url: "https://addon.example/realdebrid=abc/manifest.json" } }, { rule: { searchURL: "https://a.example/s?key=@keyword" } }] }))).toBe(2);
   expect(tokensIn("{}")).toBe(0);
 });

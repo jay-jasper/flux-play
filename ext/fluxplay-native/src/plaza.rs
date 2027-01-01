@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flux_core::{FluxError, FluxResult, RoutePolicy};
 use flux_net::{NetworkRouter, RequestOptions};
-use quick_xml::Reader;
+use flux_providers::xml;
 use quick_xml::events::{BytesStart, Event};
 use scraper::{Html, Selector};
 use serde::Serialize;
@@ -610,14 +610,14 @@ struct Entry {
     date: String,
 }
 
-fn feed_entries(xml: &str, address: &str) -> FluxResult<Vec<HotTopic>> {
+fn feed_entries(text: &str, address: &str) -> FluxResult<Vec<HotTopic>> {
     let wrong = |e: String| FluxError::ParseError(format!("订阅内容读不出来：{e}"));
     let attribute = |tag: &BytesStart, name: &str| {
         let found = tag.attributes().flatten().find(|a| a.key.as_ref() == name.as_bytes());
-        found.and_then(|a| a.unescape_value().ok()).map(|v| v.into_owned())
+        found.and_then(|a| xml::value(&a))
     };
     let base = url::Url::parse(address).ok();
-    let mut reader = Reader::from_str(xml.trim_start_matches('\u{feff}').trim_start());
+    let mut reader = xml::reader(text.trim_start_matches('\u{feff}').trim_start());
     reader.config_mut().check_end_names = false;
     let mut out: Vec<HotTopic> = vec![];
     let mut entry: Option<Entry> = None;
@@ -625,7 +625,6 @@ fn feed_entries(xml: &str, address: &str) -> FluxResult<Vec<HotTopic>> {
     let mut inside: Vec<String> = vec![];
     while out.len() < 30 {
         let event = reader.read_event().map_err(|e| wrong(e.to_string()))?;
-        let mut said = String::new();
         match &event {
             Event::Start(tag) | Event::Empty(tag) => {
                 let name = String::from_utf8_lossy(tag.name().as_ref()).to_ascii_lowercase();
@@ -647,8 +646,6 @@ fn feed_entries(xml: &str, address: &str) -> FluxResult<Vec<HotTopic>> {
                 }
                 continue;
             }
-            Event::Text(t) => said.push_str(&t.unescape().map_or_else(|_| String::from_utf8_lossy(t).into_owned(), |t| t.into_owned())),
-            Event::CData(t) => said.push_str(&String::from_utf8_lossy(t)),
             Event::End(tag) => {
                 let name = String::from_utf8_lossy(tag.name().as_ref()).to_ascii_lowercase();
                 if name == "item" || name == "entry" {
@@ -675,13 +672,13 @@ fn feed_entries(xml: &str, address: &str) -> FluxResult<Vec<HotTopic>> {
                 continue;
             }
             Event::Eof => break,
-            _ => continue,
+            _ => {}
         }
-        let (Some(now), [name]) = (&mut entry, inside.as_slice()) else { continue };
+        let (Some(said), Some(now), [name]) = (xml::said(&event), &mut entry, inside.as_slice()) else { continue };
         match name.as_str() {
             "title" => now.title.push_str(&said),
             "link" => now.link.push_str(&said),
-            "guid" if said.trim().starts_with("http") => now.guid.push_str(&said),
+            "guid" if !now.guid.is_empty() || said.trim().starts_with("http") => now.guid.push_str(&said),
             "pubdate" | "updated" | "published" | "dc:date" if now.date.is_empty() => now.date = said,
             _ => {}
         }

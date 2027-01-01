@@ -5,6 +5,7 @@ import { askLineQuestion, evaluateShadowing, explainSubtitle, summarizeVideoSubt
 import { save, saved, say } from "../stores/app";
 import * as player from "../stores/player";
 import * as study from "../stores/study";
+import { AiError } from "./AiHelp";
 import { ShadowRecorder } from "./ShadowRecorder";
 import { FIELD, Spinner, Tabs, TextButton } from "../ui/kit";
 import { transcribe, transcribing } from "../stores/asr";
@@ -29,6 +30,7 @@ export function StudyPanel() {
   const dictChecked = signal<{ ok: boolean; score: number; expected: string; coach?: string } | null>(null);
   const vidSummary = signal<VideoSummary | null>(null);
   const sumBusy = signal(false);
+  const sumErr = signal("");
   const obsidianVault = signal(saved("obsidian_vault_dir") || "");
 
   function exportSummaryToObsidian() {
@@ -62,11 +64,12 @@ export function StudyPanel() {
     const all = untracked(player.cues);
     if (all.length === 0) return say("当前视频没有字幕，请先载入字幕，或用 Whisper 听写");
     sumBusy.set(true);
+    sumErr.set("");
     try {
       const res = await summarizeVideoSubtitles(untracked(player.item)?.title ?? "", all);
       vidSummary.set(res);
     } catch (e) {
-      say(`AI 总结失败：${message(e)}`);
+      sumErr.set(`没有总结成功：${message(e)}`);
     } finally {
       sumBusy.set(false);
     }
@@ -263,6 +266,7 @@ export function StudyPanel() {
                 自动提炼当前视频字幕的核心要点，并生成可点击空降的章节目录，适合 B 站课程、YouTube 教程与长播客。
               </Text>
               <TextButton kind="primary" label={sumBusy() ? "AI 正在提炼…" : "一键生成总结与章节"} disabled={sumBusy()} onPress={() => void generateSummary()} />
+              {sumErr() ? <AiError text={sumErr()} /> : null}
             </View>
             {vidSummary() ? (
               <View style={{ gap: 10 }}>
@@ -293,6 +297,7 @@ export function StudyPanel() {
                     <Text class="text-[13px] font-semibold text-foreground">空降章节（点击跳转）</Text>
                     {vidSummary()!.chapters.map((ch, i) => (
                       <Button
+                        accessibilityLabel={`跳到 ${clock(ch.time_sec)} ${ch.title}`}
                         onPress={() => player.seek(ch.time_sec)}
                         class="rounded-xl hover:bg-accent"
                         style={{ padding: 8, alignItems: "flex-start", gap: 2 }}
@@ -412,7 +417,7 @@ export function StudyPanel() {
                   <Text class="text-[12px] text-muted-foreground">AI 正在结合剧情拆解台词…</Text>
                 </View>
               ) : err() ? (
-                <Text class="text-[12px] text-destructive">{err()}</Text>
+                <AiError text={err()} />
               ) : exp() ? (
                 <Scroll style={{ maxHeight: 250 }} contentStyle={{ gap: 8 }}>
                   <View class="bg-muted rounded-2xl" style={{ padding: 12, gap: 6 }}>
@@ -462,8 +467,8 @@ export function StudyPanel() {
                         style={{ gap: 2 }}
                       >
                         <View class="flex-row items-center" style={{ gap: 6 }}>
-                          <Text class="text-[10px] text-muted-foreground tabular-nums">{clock(c().start_ms / 1000)}</Text>
-                          {savedHits().length > 0 ? <Text class="text-[10px] text-primary">{`已收藏：${savedHits().join(" · ")}`}</Text> : null}
+                          <Text class="text-[11px] text-muted-foreground tabular-nums">{clock(c().start_ms / 1000)}</Text>
+                          {savedHits().length > 0 ? <Text class="text-[11px] text-primary">{`已收藏：${savedHits().join(" · ")}`}</Text> : null}
                         </View>
                         <Text class="text-[12px] text-foreground line-clamp-2">{c().text}</Text>
                         {zh() ? <Text class="text-[11px] text-muted-foreground line-clamp-1">{zh()}</Text> : null}

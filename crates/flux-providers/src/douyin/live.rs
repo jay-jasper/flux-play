@@ -8,7 +8,7 @@ use flux_net::{NetworkRouter, RequestOptions, DEFAULT_UA};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{abogus, register_ttwid};
+use super::{abogus, VISITORS, register_ttwid};
 use crate::json::{encode, first_text, list, number, text};
 
 /// `partition_type` of each id; empty for what the site recommends.
@@ -50,7 +50,7 @@ impl DouyinLive {
     async fn ttwid(&self, refused: Option<&str>) -> Option<String> {
         let mut known = self.ttwid.lock().await;
         if known.is_none() || known.as_deref() == refused {
-            *known = register_ttwid(&self.router).await;
+            *known = register_ttwid(&self.router, VISITORS).await;
         }
         known.clone()
     }
@@ -94,12 +94,13 @@ impl DouyinLive {
         Ok(parse_rooms(&json))
     }
 
-    pub async fn stream(&self, room_id: &str) -> FluxResult<LiveStreamSource> {
+    /// `quality`: one of those a room has, empty for the best.
+    pub async fn stream(&self, room_id: &str, quality: &str) -> FluxResult<LiveStreamSource> {
         let query = format!(
             "enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0&web_rid={}",
             encode(room_id)
         );
-        parse_stream(room_id, &self.get("/webcast/room/web/enter/", &query, room_id).await?)
+        parse_stream(room_id, quality, &self.get("/webcast/room/web/enter/", &query, room_id).await?)
     }
 }
 
@@ -125,7 +126,7 @@ fn parse_room(room: &Value, web_rid: &str) -> Option<LiveRoom> {
     })
 }
 
-fn parse_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamSource> {
+fn parse_stream(room_id: &str, quality: &str, json: &Value) -> FluxResult<LiveStreamSource> {
     let room = json.pointer("/data/data/0").unwrap_or(&Value::Null);
     if number(room, "/status") != 2 {
         return Err(FluxError::NotFound("主播已下播".to_string()));
@@ -146,6 +147,13 @@ fn parse_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamSource> {
     }
     lines.push(("高清", text(room, "/stream_url/hls_pull_url")));
     lines.retain(|(_, url)| !url.is_empty());
+    let mut qualities: Vec<QualityOption> = vec![];
+    for label in ["原画", "蓝光", "超清", "高清", "标清"].into_iter().filter(|q| lines.iter().any(|(l, _)| l == q)) {
+        qualities.push(QualityOption { id: label.to_string(), label: label.to_string(), locked: false });
+    }
+    if lines.iter().any(|(label, _)| *label == quality) {
+        lines.retain(|(label, _)| *label == quality);
+    }
     let Some((label, _)) = lines.first() else {
         return Err(FluxError::NotFound("这个直播间只能在抖音 App 里看".to_string()));
     };
@@ -153,6 +161,7 @@ fn parse_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamSource> {
         room_id: room_id.to_string(),
         sub_platform: LiveSubPlatform::Douyin,
         quality_label: label.to_string(),
+        qualities,
         stream_urls: lines.into_iter().map(|(_, url)| url.replacen("http://", "https://", 1)).collect(),
         headers: HashMap::new(),
         danmaku_ws_url: None,
@@ -176,10 +185,13 @@ mod tests {
             "hls_pull_url_map": { "HD1": "http://old" },
             "live_core_sdk_data": { "pull_data": { "stream_data": inner.to_string() } }
         }}]}});
-        let live = parse_stream("123", &json).expect("live");
+        let live = parse_stream("123", "", &json).expect("live");
         assert_eq!(live.stream_urls, ["https://o", "https://hd", "https://old"]);
         assert_eq!(live.quality_label, "原画");
+        assert_eq!(live.qualities.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["原画", "超清"]);
+        let chosen = parse_stream("123", "超清", &json).expect("live");
+        assert_eq!((chosen.stream_urls, chosen.quality_label.as_str()), (vec!["https://hd".to_string(), "https://old".to_string()], "超清"));
         json["data"]["data"][0]["status"] = 4.into();
-        assert!(parse_stream("123", &json).is_err());
+        assert!(parse_stream("123", "", &json).is_err());
     }
 }

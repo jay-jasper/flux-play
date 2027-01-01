@@ -106,10 +106,33 @@ export function loadDownloads() {
   }
 }
 
-export async function download(platform: string, id: string, episode: string, title: string) {
+/** Whether it is on the list now. */
+export async function download(platform: string, id: string, episode: string, title: string): Promise<boolean> {
   try {
     await api.download(platform, id, episode, title);
     say("已加入下载");
+    return true;
+  } catch (e) {
+    say(message(e));
+    return false;
+  } finally {
+    loadDownloads();
+  }
+}
+
+export function pauseDownload(id: string) {
+  try {
+    api.pauseDownload(id);
+  } catch (e) {
+    say(message(e));
+  }
+  loadDownloads();
+}
+
+/** Goes on with a paused one, or a failed one; one that can't go on stays on the list. */
+export async function resumeDownload(id: string) {
+  try {
+    await api.resumeDownload(id);
   } catch (e) {
     say(message(e));
   }
@@ -126,13 +149,14 @@ export function removeDownload(id: string) {
   loadDownloads();
 }
 
-/** Takes every download that ended off the list; the files stay. */
+/** Takes every download that ended off the list; the files stay. A paused one has not ended. */
 export function clearDownloads() {
-  for (const t of untracked(downloads)) if (!isActive(t)) api.removeDownload(t.id);
+  for (const t of untracked(downloads)) if (!isActive(t) && t.status !== "paused") api.removeDownload(t.id);
   loadDownloads();
 }
 
-export function retryDownload(t: DownloadTask) {
-  api.removeDownload(t.id);
-  void download(t.platform, t.item_id, t.episode_id, t.title);
+export async function retryDownload(t: DownloadTask) {
+  if (t.status !== "cancelled") return resumeDownload(t.id);
+  // Nothing is left of it: it starts anew, and stays on the list where that fails.
+  if (await download(t.platform, t.item_id, t.episode_id, t.title)) removeDownload(t.id);
 }

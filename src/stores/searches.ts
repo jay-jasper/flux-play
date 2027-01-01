@@ -35,5 +35,5 @@ export const forgetSearches = (where: string) => keep(where, []);
 
 /** Forgets what was searched everywhere. */
 export function forgetAllSearches() {
-  for (const where of [...Object.keys(PLATFORM_NAMES), "live", "home"]) forgetSearches(where);
+  for (const where of [...Object.keys(PLATFORM_NAMES), "live", "home", "wallpaper", "radio"]) forgetSearches(where);
 }

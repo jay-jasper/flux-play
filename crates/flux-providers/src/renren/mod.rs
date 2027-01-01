@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, OnceCell};
 use crate::accounts::{Profile, Site, renren_profile};
 use crate::bilibili::mine::MINE;
 use crate::json::{encode, first_text, list, now_ms, number, plain, random, text};
+use crate::kept::Kept;
 
 const API: [&str; 2] = ["https://api.yichengwlkj.com", "https://api.rrmj.plus"];
 const DANMAKU: [&str; 2] = ["https://static-dm.yichengwlkj.com", "https://static-dm.lequkeji.com"];
@@ -40,7 +41,7 @@ pub struct RenrenProvider {
     next_play: Mutex<Instant>,
     /// The page of a drama has its details, episodes and first stream: loaded once for all of them,
     /// for each account.
-    pages: Mutex<HashMap<String, (Instant, Arc<Value>)>>,
+    pages: Kept<Value>,
     filters: OnceCell<Value>,
 }
 
@@ -59,7 +60,7 @@ impl RenrenProvider {
                 b & 0xFFFF_FFFF_FFFF
             ),
             next_play: Mutex::new(Instant::now()),
-            pages: Mutex::default(),
+            pages: Kept::new(PAGE_AGE, 64),
             filters: OnceCell::new(),
         }
     }
@@ -89,10 +90,7 @@ impl RenrenProvider {
         } else {
             self.call_as(&token, "/user/history/list", &[("pageNum", &*number), ("pageSize", &*rows)], None).await
         };
-        let json = json.map_err(|e| match e {
-            FluxError::AuthRequired(_) => FluxError::AuthRequired("人人视频的登录过期了，请重新登录".to_string()),
-            e => e,
-        })?;
+        let json = json.map_err(expired)?;
         Ok(parse_mine(&json, page))
     }
 
@@ -101,7 +99,8 @@ impl RenrenProvider {
     async fn call(&self, path: &str, query: &[(&str, &str)], body: Option<Value>) -> FluxResult<Value> {
         let token = self.token();
         match self.call_as(&token, path, query, body.clone()).await {
-            Err(FluxError::AuthRequired(_)) if !token.is_empty() => self.call_as("", path, query, body).await,
+            // What a visitor is not shown either needs the account again.
+            Err(FluxError::AuthRequired(_)) if !token.is_empty() => self.call_as("", path, query, body).await.map_err(expired),
             answer => answer,
         }
     }
@@ -172,26 +171,36 @@ impl RenrenProvider {
     }
 
     async fn page(&self, id: &str) -> FluxResult<Arc<Value>> {
-        let key = format!("{}\n{id}", self.token());
-        // Held while loading: who asks meanwhile gets the same page.
-        let mut pages = self.pages.lock().await;
-        pages.retain(|_, (at, _)| at.elapsed() < PAGE_AGE);
-        if let Some((_, page)) = pages.get(&key) {
-            return Ok(page.clone());
-        }
-        self.play_slot().await;
-        let query = [
-            ("dramaId", id),
-            ("hsdrOpen", "0"),
-            ("isAgeLimit", "0"),
-            ("hevcOpen", "0"),
-            ("quality", "AI4K"),
-            ("tria4k", "0"),
-        ];
-        let page = Arc::new(self.call("/m-station/drama/page", &query, None).await?);
-        pages.insert(key, (Instant::now(), page.clone()));
-        Ok(page)
+        let load = async {
+            self.play_slot().await;
+            let query = [
+                ("dramaId", id),
+                ("hsdrOpen", "0"),
+                ("isAgeLimit", "0"),
+                ("hevcOpen", "0"),
+                ("quality", "AI4K"),
+                ("tria4k", "0"),
+            ];
+            self.call("/m-station/drama/page", &query, None).await
+        };
+        self.pages.get(&format!("{}\n{id}", self.token()), load).await
     }
+}
+
+/// A demand to sign in, where somebody is.
+fn expired(e: FluxError) -> FluxError {
+    match e {
+        FluxError::AuthRequired(_) => FluxError::AuthRequired("人人视频的登录过期了，请重新登录".to_string()),
+        e => e,
+    }
+}
+
+/// A page of the filtered dramas. One that cannot be read still counts as one of the page.
+fn parse_found(json: &Value, page: u64) -> FeedPage {
+    let all = list(json, "/data");
+    let total = number(json, "/recordsTotal");
+    let has_more = all.len() as u64 >= ROWS && (total == 0 || page * ROWS < total);
+    FeedPage { items: all.iter().filter_map(parse_drama).collect(), next_cursor: has_more.then(|| (page + 1).to_string()), has_more }
 }
 
 #[async_trait]
@@ -232,10 +241,7 @@ impl MediaProvider for RenrenProvider {
             body[key] = Value::String(value);
         }
         let json = self.call("/m-station/drama/drama_filter_search", &[], Some(body)).await?;
-        let items: Vec<MediaItem> = list(&json, "/data").iter().filter_map(parse_drama).collect();
-        let total = number(&json, "/recordsTotal");
-        let has_more = items.len() as u64 >= ROWS && (total == 0 || page * ROWS < total);
-        Ok(FeedPage { items, next_cursor: has_more.then(|| (page + 1).to_string()), has_more })
+        Ok(parse_found(&json, page))
     }
 
     async fn search(&self, req: SearchRequest) -> FluxResult<FeedPage> {
@@ -653,5 +659,14 @@ mod tests {
             { "qualityCode": "HD", "canPlay": false, "canShowLogin": true }
         ]}});
         assert!(matches!(parse_playback(&json), Err(FluxError::AuthRequired(_))));
+    }
+
+    #[test]
+    fn a_drama_that_cannot_be_read_does_not_end_the_list() {
+        let mut all = vec![serde_json::json!({ "dramaId": 1, "title": "剧" }); ROWS as usize - 1];
+        all.push(serde_json::json!({}));
+        let page = parse_found(&serde_json::json!({ "data": all, "recordsTotal": 90 }), 1);
+        assert!(page.items.len() < ROWS as usize);
+        assert_eq!(page.next_cursor.as_deref(), Some("2"));
     }
 }

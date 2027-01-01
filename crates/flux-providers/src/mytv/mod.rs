@@ -3,7 +3,7 @@ mod server;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use flux_auth::LocalAuthStore;
@@ -11,6 +11,7 @@ use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::{Mutex, Semaphore};
 
 use crate::json::{encode, list, text};
 pub use rules::{Preview, RULE, RuleInfo, Rules, TORRENT};
@@ -48,12 +49,19 @@ pub struct MyTvProvider {
     auth: Arc<LocalAuthStore>,
     server: MediaServer,
     rules: Rules,
-    /// The saved sources were loaded, or tried.
-    restored: tokio::sync::OnceCell<()>,
+    /// When loading the saved subscription and playlist failed last, and why.
+    failed: [Mutex<Option<(Instant, FluxError)>>; 2],
 }
 
 const SUBSCRIPTION_SETTING: &str = "mytv_subscription_url";
 const M3U_SETTING: &str = "mytv_m3u_url";
+/// A saved source may take so long to load, and after a failure is left alone for a while.
+const LOADING: Duration = Duration::from_secs(12);
+const REST: Duration = Duration::from_secs(20);
+/// A search waits so long for the sites of the subscription, for each and for all of them.
+const SITE: Duration = Duration::from_secs(6);
+const SITES: Duration = Duration::from_secs(14);
+const SITES_AT_ONCE: usize = 16;
 
 impl MyTvProvider {
     pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
@@ -64,7 +72,7 @@ impl MyTvProvider {
             sites: RwLock::new(vec![]),
             channels: RwLock::new(vec![]),
             auth,
-            restored: tokio::sync::OnceCell::new(),
+            failed: Default::default(),
         }
     }
 
@@ -77,15 +85,8 @@ impl MyTvProvider {
     }
 
     pub async fn load_subscription(&self, url: &str) -> FluxResult<usize> {
-        let text = self
-            .router
-            .get_text(RoutePolicy::Direct, url, &RequestOptions::default())
-            .await?;
-        let parsed = parse_tvbox_subscription(&text)?;
+        let parsed = self.sites_at(url).await?;
         let count = parsed.len();
-        if count == 0 {
-            return Err(FluxError::ParseError("订阅里没有站点".to_string()));
-        }
         if let Ok(mut g) = self.sites.write() {
             *g = parsed;
         }
@@ -93,21 +94,32 @@ impl MyTvProvider {
         Ok(count)
     }
 
-    pub async fn load_m3u(&self, url: &str) -> FluxResult<usize> {
+    async fn sites_at(&self, url: &str) -> FluxResult<Vec<TvBoxSite>> {
         let text = self
             .router
             .get_text(RoutePolicy::Direct, url, &RequestOptions::default())
             .await?;
-        let parsed = parse_m3u_playlist(&text);
+        let parsed = parse_tvbox_subscription(&text)?;
+        if parsed.is_empty() { Err(FluxError::ParseError("订阅里没有站点".to_string())) } else { Ok(parsed) }
+    }
+
+    pub async fn load_m3u(&self, url: &str) -> FluxResult<usize> {
+        let parsed = self.channels_at(url).await?;
         let count = parsed.len();
-        if count == 0 {
-            return Err(FluxError::ParseError("这个地址里没有频道".to_string()));
-        }
         if let Ok(mut g) = self.channels.write() {
             *g = parsed;
         }
         self.auth.set_setting(M3U_SETTING, url)?;
         Ok(count)
+    }
+
+    async fn channels_at(&self, url: &str) -> FluxResult<Vec<M3uChannel>> {
+        let text = self
+            .router
+            .get_text(RoutePolicy::Direct, url, &RequestOptions::default())
+            .await?;
+        let parsed = parse_m3u_playlist(&text);
+        if parsed.is_empty() { Err(FluxError::ParseError("这个地址里没有频道".to_string())) } else { Ok(parsed) }
     }
 
     /// The sites of the subscription this app can query: plain JSON interfaces.
@@ -121,18 +133,44 @@ impl MyTvProvider {
         self.channels.read().map(|g| g.len()).unwrap_or(0)
     }
 
-    /// Loads the sources saved by an earlier run, once.
+    /// Loads the sources saved by an earlier run, where that is still to be done.
     pub async fn restore(&self) {
-        self.restored
-            .get_or_init(|| async {
-                if let Some(url) = self.auth.get_setting(SUBSCRIPTION_SETTING) {
-                    let _ = self.load_subscription(&url).await;
+        let _ = tokio::join!(self.restored(false), self.restored(true));
+    }
+
+    /// As `restore`, for the playlist (`m3u`) or the subscription alone: why it is not there.
+    async fn restored(&self, m3u: bool) -> FluxResult<()> {
+        let setting = if m3u { M3U_SETTING } else { SUBSCRIPTION_SETTING };
+        let saved = || self.auth.get_setting(setting).filter(|u| !u.is_empty());
+        let missing = || if m3u { self.channel_count() == 0 } else { self.sites.read().is_ok_and(|g| g.is_empty()) };
+        if !missing() || saved().is_none() {
+            return Ok(());
+        }
+        let mut failed = self.failed[usize::from(m3u)].lock().await;
+        let Some(url) = saved().filter(|_| missing()) else { return Ok(()) };
+        if let Some((_, e)) = failed.as_ref().filter(|(at, _)| at.elapsed() < REST) {
+            return Err(e.clone());
+        }
+        // It may have been replaced or forgotten while it loaded.
+        let current = || saved().as_ref() == Some(&url) && missing();
+        let load = async {
+            if m3u {
+                let all = self.channels_at(&url).await?;
+                if let Some(mut g) = current().then(|| self.channels.write().ok()).flatten() {
+                    *g = all;
                 }
-                if let Some(url) = self.auth.get_setting(M3U_SETTING) {
-                    let _ = self.load_m3u(&url).await;
+            } else {
+                let all = self.sites_at(&url).await?;
+                if let Some(mut g) = current().then(|| self.sites.write().ok()).flatten() {
+                    *g = all;
                 }
-            })
-            .await;
+            }
+            Ok(())
+        };
+        let late = |_| FluxError::NetworkTimeout(format!("{}没有回应", if m3u { "直播列表" } else { "影视订阅" }));
+        let done = tokio::time::timeout(LOADING, load).await.map_err(late).and_then(|r| r);
+        *failed = done.clone().err().map(|e| (Instant::now(), e));
+        done
     }
 
     /// Forgets the playlist (`m3u`) or the subscription.
@@ -152,6 +190,7 @@ impl MyTvProvider {
     }
 
     async fn ask_site(&self, key: &str, params: &str) -> FluxResult<Value> {
+        self.restored(false).await?;
         let site = self
             .list_sites()
             .into_iter()
@@ -216,7 +255,7 @@ impl MediaProvider for MyTvProvider {
             supports_episodes: true,
             supports_comments: false,
             supports_danmaku: false,
-            supports_subtitles: false,
+            supports_subtitles: true,
             supports_download: true,
             supports_login: false,
             route_policy: Some(RoutePolicy::Direct),
@@ -227,7 +266,6 @@ impl MediaProvider for MyTvProvider {
         if req.channel.as_deref() == Some(SERVER_CHANNEL) {
             return self.server.feed(&req.filters, req.cursor).await;
         }
-        self.restore().await;
         if let Some(key) = req.channel.filter(|c| !c.is_empty()) {
             let page = req.cursor.and_then(|c| c.parse().ok()).unwrap_or(1);
             let kind = chosen(&req.filters, "kind", "");
@@ -235,6 +273,7 @@ impl MediaProvider for MyTvProvider {
             let json = self.query_site(&key, &format!("pg={page}{kind}")).await?;
             return Ok(parse_cms_list(&key, page, &json));
         }
+        self.restored(true).await?;
         let channels = self.channels.read().map(|g| g.clone()).unwrap_or_default();
         let group = chosen(&req.filters, "group", "");
         let items = channels
@@ -269,6 +308,7 @@ impl MediaProvider for MyTvProvider {
             "search" => return Ok(vec![]),
             SERVER_CHANNEL => return self.server.filters().await,
             "" => {
+                let _ = self.restored(true).await;
                 let channels = self.channels.read().map(|g| g.clone()).unwrap_or_default();
                 let mut seen = std::collections::HashSet::new();
                 let groups = channels.into_iter().map(|c| c.group).filter(|g| !g.is_empty() && seen.insert(g.clone()));
@@ -284,35 +324,40 @@ impl MediaProvider for MyTvProvider {
     }
 
     async fn search(&self, req: SearchRequest) -> FluxResult<FeedPage> {
-        let q = req.query.to_ascii_lowercase();
-        let feed = self.fetch_feed(FeedRequest::default()).await?;
-        let word = url::form_urlencoded::byte_serialize(req.query.as_bytes()).collect::<String>();
-        let mut found = Vec::new();
-        // One slow or dead site must not hold back the others.
-        let sites = self.list_sites();
-        let params = format!("wd={word}");
-        let searches = sites.iter().take(12).map(|site| async {
-            let ask = self.query_site(&site.key, &params);
-            match tokio::time::timeout(Duration::from_secs(6), ask).await {
-                Ok(Ok(json)) => parse_cms_list(&site.key, 1, &json).items,
-                _ => vec![],
-            }
-        });
-        let own = async {
-            let ask = self.server.search(&req.query);
-            tokio::time::timeout(Duration::from_secs(8), ask).await.ok().and_then(Result::ok).unwrap_or_default()
+        let q = req.query.to_lowercase();
+        // One slow or dead source must not hold back the others.
+        let list = async {
+            let mut page = tokio::time::timeout(SITE, self.fetch_feed(FeedRequest::default())).await.map_err(late)??;
+            page.items.retain(|i| i.title.to_lowercase().contains(&q));
+            Ok(page.items)
         };
-        let by_rules = self.rules.search(&req.query);
-        let (own, others, ruled) = futures_util::future::join3(own, futures_util::future::join_all(searches), by_rules).await;
-        for items in std::iter::once(own).chain(others).chain([ruled]) {
-            found.extend(items);
-        }
-        let items = feed
-            .items
-            .into_iter()
-            .filter(|i| i.title.to_ascii_lowercase().contains(&q))
-            .chain(found)
-            .collect();
+        // Without a playlist there is none to answer.
+        let list = async { Some(list.await).filter(|found| found.is_err() || self.channel_count() > 0) };
+        let params = format!("wd={}", encode(&req.query));
+        let sites = async {
+            let until = tokio::time::Instant::now() + SITES;
+            if let Err(e) = tokio::time::timeout(SITE, self.restored(false)).await.map_err(late).and_then(|r| r) {
+                return vec![Err(e)];
+            }
+            let gate = Semaphore::new(SITES_AT_ONCE);
+            let all = self.list_sites();
+            let asks = all.iter().map(|site| async {
+                let ask = async {
+                    let _turn = gate.acquire().await;
+                    tokio::time::timeout(SITE, self.query_site(&site.key, &params)).await.map_err(late)?
+                };
+                let json = tokio::time::timeout_at(until, ask).await.map_err(late)??;
+                Ok(parse_cms_list(&site.key, 1, &json).items)
+            });
+            futures_util::future::join_all(asks).await
+        };
+        let own = async {
+            // Without a server there is none to answer.
+            self.server.name()?;
+            Some(tokio::time::timeout(Duration::from_secs(8), self.server.search(&req.query)).await.map_err(late).and_then(|r| r))
+        };
+        let (list, own, sites, ruled) = tokio::join!(list, own, sites, self.rules.search(&req.query));
+        let items = all_found(list.into_iter().chain(own).chain(sites).chain(ruled))?;
         Ok(FeedPage {
             items,
             next_cursor: None,
@@ -424,6 +469,20 @@ impl MediaProvider for MyTvProvider {
     }
 }
 
+fn late(_: tokio::time::error::Elapsed) -> FluxError {
+    FluxError::NetworkTimeout("没有回应".to_string())
+}
+
+/// What the sources found. Only when all of them failed, and there are any, is that the answer.
+fn all_found(answers: impl Iterator<Item = FluxResult<Vec<MediaItem>>>) -> FluxResult<Vec<MediaItem>> {
+    let (found, failed): (Vec<_>, Vec<_>) = answers.partition(Result::is_ok);
+    match failed.into_iter().find_map(Result::err).filter(|_| found.is_empty()) {
+        None => Ok(found.into_iter().flatten().flatten().collect()),
+        Some(FluxError::AuthRequired(why)) => Err(FluxError::NotFound(format!("片源都没有回应，可以稍后再试（{why}）"))),
+        Some(e) => Err(FluxError::NotFound(format!("片源都没有回应，可以稍后再试（{e}）"))),
+    }
+}
+
 fn percent_decode(text: &str) -> String {
     // `form_urlencoded` also turns `+` into a space, which a path does not mean.
     let pairs = text.replace('+', "%2B").replace('&', "%26").replace('=', "%3D");
@@ -530,7 +589,13 @@ pub fn parse_m3u_playlist(raw: &str) -> Vec<M3uChannel> {
         if let Some(rest) = trimmed.strip_prefix("#EXTINF:") {
             let group = extract_m3u_attr(rest, "group-title").unwrap_or_else(|| "默认分组".to_string());
             let logo = extract_m3u_attr(rest, "tvg-logo").unwrap_or_default();
-            let name = rest.rsplit_once(',').map(|(_, n)| n.trim()).unwrap_or("频道").to_string();
+            // Commas stand in the quoted values too, and in names.
+            let mut quoted = false;
+            let comma = rest.find(|c: char| {
+                quoted ^= c == '"';
+                c == ',' && !quoted
+            });
+            let name = comma.or(rest.rfind(',')).map_or("频道", |at| rest[at + 1..].trim()).to_string();
             pending = Some((name, group, logo));
         } else if !trimmed.starts_with('#') {
             if let Some((name, group, logo)) = pending.take() {
@@ -562,7 +627,8 @@ pub fn parse_webdav_propfind_xml(xml: &str) -> Vec<WebDavEntry> {
         let Some(gt) = after.find('>') else { break };
         let body = &after[gt + 1..];
         let Some(end) = body.find("</") else { break };
-        let href = body[..end].trim().to_string();
+        let href = body[..end].trim();
+        let href = quick_xml::escape::unescape(href).map_or_else(|_| href.to_string(), |h| h.into_owned());
         let is_dir = href.ends_with('/');
         let name = href
             .trim_end_matches('/')
@@ -622,5 +688,56 @@ mod tests {
         assert_eq!(page.next_cursor.as_deref(), Some("2"));
         let eps = parse_cms_episodes(&json["list"][0]);
         assert_eq!((eps.len(), eps[1].id.as_str()), (2, "https://x/2.m3u8"));
+    }
+
+    #[test]
+    fn names_with_commas_and_addresses_with_entities() {
+        let list = "#EXTINF:-1 tvg-name=\"a,b\" group-title=\"新闻,体育\",CCTV-5, 高清\nhttp://a.example/1\n#EXTINF:-1,无\nhttp://a.example/2\n";
+        let names: Vec<_> = parse_m3u_playlist(list).into_iter().map(|c| (c.name, c.group)).collect();
+        assert_eq!(names, [("CCTV-5, 高清".to_string(), "新闻,体育".to_string()), ("无".to_string(), "默认分组".to_string())]);
+        let dav = parse_webdav_propfind_xml("<D:href>/a/Tom%20&amp;%20Jerry.mkv</D:href><D:href>/a/R&D.mkv</D:href>");
+        assert_eq!(dav.iter().map(|e| e.href.as_str()).collect::<Vec<_>>(), ["/a/Tom%20&%20Jerry.mkv", "/a/R&D.mkv"]);
+    }
+
+    fn provider(subscription: &str) -> MyTvProvider {
+        let auth = Arc::new(LocalAuthStore::in_memory());
+        auth.set_setting(SUBSCRIPTION_SETTING, subscription).unwrap();
+        MyTvProvider::new(Arc::new(NetworkRouter::new(None).unwrap()), auth)
+    }
+    fn words() -> SearchRequest {
+        SearchRequest { query: "影片".to_string(), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_saved_source_that_fails_holds_nothing_up_and_comes_later() {
+        static UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let at = crate::testing::site(|path, got| {
+            let host = got.lines().find_map(|l| l.to_lowercase().strip_prefix("host: ").map(str::to_string))?;
+            match path.split('?').next()? {
+                "/tv.json" if UP.load(std::sync::atomic::Ordering::Relaxed) => Some(format!(r#"{{"sites":[{{"key":"a","name":"A","type":1,"api":"http://{host}/api"}},{{"key":"b","name":"B","type":1,"api":"http://{host}/gone"}}]}}"#)),
+                "/api" => Some(r#"{"list":[{"vod_id":1,"vod_name":"影片"}]}"#.to_string()),
+                _ => None,
+            }
+        })
+        .await;
+        let tv = provider(&format!("{at}/tv.json"));
+        // Nothing else is there to answer, so why it failed is said; and it is not asked again at once.
+        assert!(tv.search(words()).await.unwrap_err().to_string().contains("片源都没有回应"));
+        UP.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(tv.search(words()).await.is_err());
+        *tv.failed[0].lock().await = None;
+        // One site of two that fails is no failure.
+        assert_eq!(tv.search(words()).await.unwrap().items.len(), 1);
+        assert!(tv.auth.get_setting(SUBSCRIPTION_SETTING).unwrap().starts_with("http"));
+        // With nothing set up there is nothing to fail.
+        assert!(provider("").search(words()).await.unwrap().items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn all_sites_of_a_subscription_are_searched() {
+        let at = crate::testing::site(|path, _| path.starts_with("/api").then(|| r#"{"list":[{"vod_id":1,"vod_name":"影片"}]}"#.to_string())).await;
+        let tv = provider("");
+        *tv.sites.write().unwrap() = (0..30).map(|n| TvBoxSite { key: n.to_string(), name: n.to_string(), api: format!("{at}/api"), site_type: 1 }).collect();
+        assert_eq!(tv.search(words()).await.unwrap().items.len(), 30);
     }
 }

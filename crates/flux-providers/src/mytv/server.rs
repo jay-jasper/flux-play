@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flux_auth::{LocalAuthStore, SecretStore};
 use flux_core::*;
-use flux_net::{NetworkRouter, RequestOptions};
+use flux_net::{HttpResponse, NetworkRouter, RequestOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -137,6 +137,15 @@ fn parse_playback(url: &str, token: &str, id: &str, json: &Value) -> FluxResult<
     })
 }
 
+fn told(answer: HttpResponse) -> FluxResult<Value> {
+    match answer.status {
+        200..=299 => serde_json::from_slice(&answer.body).map_err(|e| FluxError::ParseError(e.to_string())),
+        401 => Err(FluxError::AuthRequired("媒体服务器的登录过期了，请重新连接".to_string())),
+        404 => Err(FluxError::NotFound("媒体服务器上没有这个内容".to_string())),
+        code => Err(FluxError::Network(format!("媒体服务器返回 HTTP {code}"))),
+    }
+}
+
 impl MediaServer {
     pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
         Self { router, auth }
@@ -183,13 +192,7 @@ impl MediaServer {
     }
 
     async fn get(&self, login: &Login, path: &str) -> FluxResult<Value> {
-        let answer = self.router.get_response(RoutePolicy::Direct, &format!("{}{path}", login.url), &options(&login.device, &login.token)).await?;
-        match answer.status {
-            200..=299 => serde_json::from_slice(&answer.body).map_err(|e| FluxError::ParseError(e.to_string())),
-            401 => Err(FluxError::AuthRequired("媒体服务器的登录失效了，请重新连接".to_string())),
-            404 => Err(FluxError::NotFound("媒体服务器上没有这个内容".to_string())),
-            code => Err(FluxError::Network(format!("媒体服务器返回 HTTP {code}"))),
-        }
+        told(self.router.get_response(RoutePolicy::Direct, &format!("{}{path}", login.url), &options(&login.device, &login.token)).await?)
     }
 
     pub async fn feed(&self, filters: &Filters, cursor: Option<String>) -> FluxResult<FeedPage> {
@@ -274,8 +277,7 @@ impl MediaServer {
             None => self.episodes(&req.item_id).await?.into_iter().next().map(|e| e.id).ok_or_else(|| FluxError::NotFound("这部剧还没有剧集".to_string()))?,
         };
         let url = format!("{}/Items/{}/PlaybackInfo?UserId={}", login.url, encode(&id), login.user);
-        let answer = self.router.post_json(RoutePolicy::Direct, &url, &profile(), &options(&login.device, &login.token)).await?;
-        let json: Value = serde_json::from_slice(&answer.body).map_err(|_| FluxError::Network(format!("媒体服务器返回 HTTP {}", answer.status)))?;
+        let json = told(self.router.post_json(RoutePolicy::Direct, &url, &profile(), &options(&login.device, &login.token)).await?)?;
         parse_playback(&login.url, &login.token, &id, &json)
     }
 }

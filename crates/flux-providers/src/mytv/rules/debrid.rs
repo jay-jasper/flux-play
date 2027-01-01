@@ -39,6 +39,10 @@ fn with_token(token: &str) -> RequestOptions {
 /// An answer in JSON. What is said of failures names no address: it may hold the token.
 fn told(got: FluxResult<HttpResponse>, who: &str) -> FluxResult<Value> {
     let got = got.map_err(|_| nothing(&format!("{who} 没有回应")))?;
+    // Who pays for a service does not want its torrents loaded by this computer instead.
+    if got.status == 401 || got.status == 403 {
+        return Err(FluxError::InvalidArgument(format!("{who} 不认这个令牌，请在设置的片源里更新或清空它")));
+    }
     if got.status >= 400 {
         return Err(nothing(&format!("{who} 拒绝了请求（HTTP {}）", got.status)));
     }
@@ -63,8 +67,8 @@ fn files_of(all: &[Value], names: &[&str], size: &str) -> Vec<(String, String, u
 }
 
 impl Services {
-    /// A direct link to the video of a torrent, where the user has a service that has it already.
-    pub async fn find(&self, router: &NetworkRouter, auth: &LocalAuthStore, link: &str) -> Option<String> {
+    /// A direct link to the video of a torrent, or why the user's services have none. `None` without a service.
+    pub async fn find(&self, router: &NetworkRouter, auth: &LocalAuthStore, link: &str) -> Option<FluxResult<String>> {
         let token = |key: &str| auth.get_setting(key).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let (rd, tb) = (token(RD_TOKEN_KEY), token(TB_TOKEN_KEY));
         if rd.is_none() && tb.is_none() {
@@ -77,17 +81,23 @@ impl Services {
             let file = router.get_response(RoutePolicy::Direct, link.split("#so=").next()?, &super::options(HashMap::new())).await.ok()?;
             flux_stream::magnet_of(&file.body)?
         };
+        let late = |who: &'static str| move |_| nothing(&format!("{who} 没有回应"));
+        let mut failed = None;
         if let Some(token) = rd {
-            if let Ok(Ok(url)) = tokio::time::timeout(PATIENCE, self.real_debrid(router, &token, &magnet, wanted)).await {
-                return Some(url);
+            match tokio::time::timeout(PATIENCE, self.real_debrid(router, &token, &magnet, wanted)).await.map_err(late("Real-Debrid")).and_then(|r| r) {
+                Ok(url) => return Some(Ok(url)),
+                Err(e) => failed = Some(e),
             }
         }
         if let Some(token) = tb {
-            if let Ok(Ok(url)) = tokio::time::timeout(PATIENCE, self.torbox(router, &token, &magnet, wanted)).await {
-                return Some(url);
+            match tokio::time::timeout(PATIENCE, self.torbox(router, &token, &magnet, wanted)).await.map_err(late("TorBox")).and_then(|r| r) {
+                Ok(url) => return Some(Ok(url)),
+                // A refused token is what the user can mend.
+                Err(e) if !matches!(failed, Some(FluxError::InvalidArgument(_))) => failed = Some(e),
+                Err(_) => {}
             }
         }
-        None
+        failed.map(Err)
     }
 
     async fn real_debrid(&self, router: &NetworkRouter, token: &str, magnet: &str, wanted: Option<usize>) -> FluxResult<String> {

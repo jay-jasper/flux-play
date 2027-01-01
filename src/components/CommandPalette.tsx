@@ -6,7 +6,7 @@ import { SCREEN_TITLES, go, hideNow, saved, say, setAppearance, shortcutsOpen, t
 import { spinBlindBox } from "../stores/blindbox";
 import { homeWords } from "../stores/home";
 import { chooseFiles, chooseFolder } from "../stores/local";
-import { toggleDisguise, toggleOfficeMode } from "../stores/office";
+import { HOTKEYS, hotkeyName, toggleDisguise, toggleOfficeMode } from "../stores/office";
 import * as player from "../stores/player";
 import { addToPlaylist, createPlaylist, playPlaylist, playlists } from "../stores/playlists";
 import * as study from "../stores/study";
@@ -88,21 +88,25 @@ function actions(): Item[] {
           ...playlists().map((l) => act(`add-${l.id}`, `加入片单：${l.name}`, "list", () => addToPlaylist(l.id, it), "收藏 列表")),
         ]
       : []),
-    act("open", "打开本地视频", "file", () => void chooseFiles(), "文件", "⌘O"),
+    act("open", "打开本地视频", "file", () => void chooseFiles(), "文件", hotkeyName("mod+o")),
     act("folder", "添加视频文件夹", "folder", () => void chooseFolder(), "本地 目录"),
     act("guide", "使用说明", "help", openUserGuide, "帮助 教程 新手"),
-    act("keys", "快捷键", "keyboard", () => shortcutsOpen.set(true), "键盘", "⌘/"),
+    act("keys", "快捷键", "keyboard", () => shortcutsOpen.set(true), "键盘", hotkeyName("mod+/")),
     act("dark", "换成深色", "settings", () => setAppearance("dark"), "外观 夜间 主题"),
     act("light", "换成浅色", "settings", () => setAppearance("light"), "外观 白天 主题"),
-    act("disguise", "伪装成工作界面", "lock", toggleDisguise, "老板键 隐藏", "⌃⌥W"),
-    act("hide", "静音并收起窗口", "lock", hideNow, "老板键 隐藏 最小化", "⌘⇧H"),
-    act("office", "办公隐私模式", "lock", toggleOfficeMode, "隐身", "⌃⌥O"),
+    act("disguise", "伪装成工作界面", "lock", toggleDisguise, "老板键 隐藏", hotkeyName(HOTKEYS.disguise)),
+    act("hide", "静音并收起窗口", "lock", hideNow, "老板键 隐藏 最小化", hotkeyName("mod+shift+h")),
+    act("office", "办公隐私模式", "lock", toggleOfficeMode, "隐身", hotkeyName(HOTKEYS.office)),
     act(
       "lan",
       "打开手机访问",
       "phone",
       () => {
-        const told = (st: { url: string }) => say(`手机浏览器打开 ${st.url}`);
+        // The address and its PIN stand there; a video that plays is not left for it.
+        const told = (st: { url: string; has_pin: boolean }) => {
+          if (!player.item() || player.pip()) openSettings("network", "局域网 Web 访问");
+          say(`手机浏览器打开 ${st.url}${st.has_pin ? "" : "。没有设 PIN，同一网络里的人都能打开"}`);
+        };
         const now = api.lanWebStatus();
         if (now.running) return told(now);
         void api.lanWebStart(Number(saved("lan_web_port")) || 18999, saved("lan_web_pin") || "").then(told).catch(fail);

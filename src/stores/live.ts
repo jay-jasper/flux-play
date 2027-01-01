@@ -1,5 +1,6 @@
 import { computed, signal, untracked } from "nsh";
-import { api, message, type DanmakuItem, type LiveRoom } from "../bridge/engine";
+import { api, message, type DanmakuItem, type LiveRoom, type Quality } from "../bridge/engine";
+import { SIGN_INS, signIn, signedIn } from "./accounts";
 import { save, say, saved } from "./app";
 import { record } from "./library";
 import { onSilence, takeSound } from "./sound";
@@ -14,6 +15,9 @@ export interface Cell {
   room: RoomRef;
   url: string;
   quality: string;
+  qualities: Quality[];
+  /** The id of the quality the user chose; empty for the best. */
+  wanted: string;
   error: string;
   /** How many lines broke, without one that played for a while since. */
   broke: number;
@@ -30,10 +34,10 @@ export const stageOpen = signal(false);
 export const heard = signal("");
 export const livePaused = signal(false);
 export const liveVolume = signal(1);
-export function setLiveVolume(to: number) {
+export function setLiveVolume(to: number, keep = save) {
   const v = Math.min(1, Math.max(0, to));
   liveVolume.set(v);
-  if (v > 0) save("live_volume", v.toFixed(2));
+  if (v > 0) keep("live_volume", v.toFixed(2));
 }
 const keptVolume = () => {
   const v = Number(saved("live_volume") || "1");
@@ -47,7 +51,7 @@ export function openRoom(room: RoomRef) {
   if (list.length === 0) liveVolume.set(keptVolume());
   if (!list.some((c) => c.key === key)) {
     if (list.length >= MAX_CELLS) return say(`最多同时看 ${MAX_CELLS} 个直播间`);
-    cells.set([...list, { key, room, url: "", quality: "", error: "", broke: 0, since: 0 }]);
+    cells.set([...list, { key, room, url: "", quality: "", qualities: [], wanted: "", error: "", broke: 0, since: 0 }]);
     void resolve(key, room);
   }
   heard.set(key);
@@ -60,11 +64,17 @@ function patch(key: string, change: Partial<Cell>) {
   cells.update((list) => list.map((c) => (c.key === key ? { ...c, ...change } : c)));
 }
 
+const cellOf = (key: string) => untracked(cells).find((c) => c.key === key);
+
 async function resolve(key: string, room: RoomRef, broke = 0) {
   patch(key, { url: "", error: "", broke });
+  const wanted = cellOf(key)?.wanted ?? "";
+  // Another quality was chosen since: its own answer comes.
+  const old = () => cellOf(key)?.wanted !== wanted;
   try {
-    const p = await api.liveResolve(room.sub_platform, room.room_id, broke);
-    patch(key, { url: p.url, quality: p.quality_label, since: Date.now() });
+    const p = await api.liveResolve(room.sub_platform, room.room_id, broke, wanted);
+    if (old()) return;
+    patch(key, { url: p.url, quality: p.quality_label, qualities: p.qualities, since: Date.now() });
     if (broke > 0) return;
     record({
       platform: "mylive",
@@ -76,13 +86,27 @@ async function resolve(key: string, room: RoomRef, broke = 0) {
       duration_ms: 0,
     });
   } catch (e) {
-    patch(key, { error: broke > 0 ? NO_LINE : message(e) });
+    if (!old()) patch(key, { error: broke > 0 ? NO_LINE : message(e) });
   }
+}
+
+const onStage = computed(() => cells().find((c) => c.key === heard()));
+/** Of the room that is heard. */
+export const liveQualities = () => onStage()?.qualities ?? [];
+/** The id of the chosen one; empty for the best. */
+export const liveQuality = () => onStage()?.wanted ?? "";
+export function setLiveQuality(id: string) {
+  const cell = untracked(onStage);
+  if (!cell || cell.wanted === id) return;
+  const site = cell.room.sub_platform;
+  if (cell.qualities.find((q) => q.id === id)?.locked) return site in SIGN_INS && !untracked(() => signedIn(site)) ? void signIn(site) : say("这个清晰度在这里看不了，换一个试试");
+  patch(cell.key, { wanted: id });
+  void resolve(cell.key, cell.room);
 }
 
 /** Stream addresses expire: a retry asks for a new one. */
 export function retryRoom(key: string) {
-  const cell = untracked(cells).find((c) => c.key === key);
+  const cell = cellOf(key);
   if (cell) void resolve(key, cell.room);
 }
 
@@ -91,7 +115,7 @@ const NO_LINE = "这个直播间的几条线路都放不了，可能已经下播
 const LINES = 5;
 /** A line broke: on to the next, or again to the first when this one had played for a while. */
 export function failRoom(key: string, text: string) {
-  const cell = untracked(cells).find((c) => c.key === key);
+  const cell = cellOf(key);
   if (!cell) return;
   const broke = Date.now() - cell.since > 60_000 ? 0 : cell.broke + 1;
   if (broke < LINES) return void resolve(key, cell.room, broke);

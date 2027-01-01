@@ -7,9 +7,12 @@ import { save, saved, say } from "../stores/app";
 import { openVideo } from "../stores/player";
 import * as study from "../stores/study";
 import { playClip, speak, speaking, stopVoice } from "../stores/voice";
+import { AiError, VoiceInput } from "../components/AiHelp";
 import { glass } from "../ui/glass";
 import { Column, FIELD, Header, Icon, Tabs, TextButton, roomLeft, roomRight } from "../ui/kit";
+import { screenKeys } from "../ui/keys";
 import { fileUrl } from "../utils/format";
+import { Sure } from "./settings/parts";
 
 type Mode = "review" | "deck" | "roleplay" | "report" | "quiz";
 
@@ -51,19 +54,23 @@ export function CardSound(p: { card: StudyCard }) {
   );
 }
 
+const CHOICES: [study.Known, string][] = [[0, "重来"], [3, "困难"], [4, "良好"], [5, "简单"]];
+function judge(card: StudyCard, known: study.Known) {
+  stopVoice();
+  study.reviewCard(card.id, known);
+}
+
 /** How well it was known, and when it comes again for each answer. */
 export function Answers(p: { card: StudyCard; onDone: () => void }) {
-  const choices: [study.Known, string][] = [[0, "重来"], [3, "困难"], [4, "良好"], [5, "简单"]];
   return (
     <View class="flex-row flex-wrap" style={{ gap: 8, marginTop: 10 }}>
-      {choices.map(([known, title]) => (
+      {CHOICES.map(([known, title]) => (
         <TextButton
           kind={known === 4 ? "primary" : undefined}
           label={title}
           shown={`${title}（${study.comesBack(p.card, known)}）`}
           onPress={() => {
-            stopVoice();
-            study.reviewCard(p.card.id, known);
+            judge(p.card, known);
             p.onDone();
           }}
         />
@@ -101,6 +108,9 @@ export function StudyScreen() {
   const rpMsgs = signal<ChatTurn[]>([]);
   const rpInput = signal("");
   const rpBusy = signal(false);
+  const rpError = signal("");
+  /** What was said and not typed is answered aloud. */
+  let spoken = false;
   const report = signal<GrowthReport | null>(null);
   const vaultDir = signal(saved("obsidian_vault_dir") || "");
   const asked = signal<Question | null>(null);
@@ -156,32 +166,41 @@ export function StudyScreen() {
   }
 
   const rpWords = () => study.cards().slice(0, 5).map((c) => c.word);
-  async function talk(history: ChatTurn[]) {
+  /** Without an answer all is as it was, the sentence too. */
+  async function talk(history: ChatTurn[], text = "") {
+    const before = untracked(rpMsgs);
+    const aloud = spoken;
+    spoken = false;
+    rpMsgs.set(history);
+    rpInput.set("");
+    rpError.set("");
     rpBusy.set(true);
     try {
       const res = await roleplayDialogue(untracked(rpWords), history.map((m) => ({ role: m.role, content: m.content })));
       rpMsgs.set([...history, { role: "assistant", content: res.reply, translation: res.translation, feedback: res.feedback }]);
+      if (aloud) void speak(res.reply);
     } catch (e) {
-      say(`AI 没有回答：${message(e)}`);
+      rpMsgs.set(before);
+      if (!untracked(rpInput)) rpInput.set(text);
+      rpError.set(`AI 没有回答：${message(e)}`);
     } finally {
       rpBusy.set(false);
     }
   }
-  function startTalk() {
-    rpMsgs.set([]);
-    void talk([]);
-  }
   function sendTalk() {
     const text = untracked(rpInput).trim();
     if (!text || untracked(rpBusy)) return;
-    rpInput.set("");
-    const history: ChatTurn[] = [...untracked(rpMsgs), { role: "user", content: text }];
-    rpMsgs.set(history);
-    void talk(history);
+    void talk([...untracked(rpMsgs), { role: "user", content: text }], text);
   }
 
   const width = () => Math.min(920, windowSize().width - roomLeft() - roomRight());
   const due = () => study.dueCards();
+  screenKeys(() => {
+    const card = due()[0];
+    if (mode() !== "review" || !card) return {};
+    const answers = CHOICES.map(([known], i) => [String(i + 1), () => (judge(card, known), flipped.set(false))]);
+    return { space: () => flipped.set(true), ...(flipped() ? Object.fromEntries(answers) : {}) };
+  });
   const filtered = () => {
     const q = filter().trim().toLowerCase();
     return q ? study.cards().filter((c) => [c.word, c.sentence, c.meaning, c.animeTitle].some((t) => t.toLowerCase().includes(q))) : study.cards();
@@ -198,7 +217,7 @@ export function StudyScreen() {
 
   const review = () => {
     const card = due()[0];
-    if (!card) return <Empty title="现在没有要复习的卡片" detail="看视频时打开播放器的「AI 学」，点一句台词就能做成卡片。到了复习时间，卡片会自己出现在这里。" />;
+    if (!card) return <Empty title="现在没有要复习的卡片" detail="看视频时点控制栏里的学士帽（AI 学习），点一句台词就能做成卡片。到了复习时间，卡片会自己出现在这里。" />;
     return (
       <View style={PANEL()}>
         <View class="flex-row items-center justify-between">
@@ -218,10 +237,12 @@ export function StudyScreen() {
             <Text class="text-[14px] text-muted-foreground" style={{ lineHeight: 22 }}>{card.translation}</Text>
             {card.grammar ? <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>{`语法：${card.grammar}`}</Text> : null}
             <Answers card={card} onDone={() => flipped.set(false)} />
+            <Text class="text-[12px] text-muted-foreground">也可以按 1 到 4</Text>
           </View>
         ) : (
-          <View class="flex-row" style={{ marginTop: 8 }}>
+          <View class="flex-row items-center" style={{ marginTop: 8, gap: 12 }}>
             <TextButton kind="primary" label="显示答案" onPress={() => flipped.set(true)} />
+            <Text class="text-[12px] text-muted-foreground">也可以按空格</Text>
           </View>
         )}
       </View>
@@ -235,19 +256,30 @@ export function StudyScreen() {
           <Text class="text-[16px] font-semibold text-foreground">AI 情景对话</Text>
           <Text class="text-[12px] text-muted-foreground">{rpWords().length > 0 ? `会用到的生词：${rpWords().join(" · ")}` : "还没有生词卡，先聊日常话题"}</Text>
         </View>
-        <TextButton kind="primary" label={rpBusy() ? "正在想" : rpMsgs().length > 0 ? "重新开始" : "开始对话"} disabled={rpBusy()} onPress={startTalk} />
+        <TextButton kind="primary" label={rpBusy() ? "正在想" : rpMsgs().length > 0 ? "重新开始" : "开始对话"} disabled={rpBusy()} onPress={() => void talk([])} />
       </View>
       <View style={{ gap: 10 }}>
         {rpMsgs().map((m) => (
           <View class={m.role === "user" ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"} style={{ padding: 12, gap: 4 }}>
-            <Text class="text-[11px] font-semibold text-muted-foreground">{m.role === "user" ? "你" : "AI 伙伴"}</Text>
+            <View class="flex-row items-center justify-between">
+              <Text class="text-[11px] font-semibold text-muted-foreground">{m.role === "user" ? "你" : "AI 伙伴"}</Text>
+              {m.role === "assistant" ? <TextButton label={speaking() === m.content ? "停止朗读" : "朗读"} onPress={() => (untracked(speaking) === m.content ? stopVoice() : void speak(m.content))} /> : null}
+            </View>
             <Text class="text-[14px] text-foreground" style={{ lineHeight: 22, userSelect: "text" }}>{m.content}</Text>
             {m.translation ? <Text class="text-[12px] text-muted-foreground">{`译：${m.translation}`}</Text> : null}
             {m.feedback ? <Text class="text-[12px] text-primary">{`点评：${m.feedback}`}</Text> : null}
           </View>
         ))}
       </View>
+      {rpError() ? <AiError text={rpError()} /> : null}
       <View class="flex-row items-center" style={{ gap: 8 }}>
+        <VoiceInput
+          disabled={rpBusy()}
+          onText={(text) => {
+            spoken = true;
+            rpInput.update((was) => [was.trim(), text].filter(Boolean).join(" "));
+          }}
+        />
         <Input class={FIELD} accessibilityLabel="输入外语回复" placeholder="用上面的生词回一句…" value={rpInput()} onChange={(e) => rpInput.set(e.value)} onSubmit={sendTalk} />
         <TextButton kind="primary" label="发送" disabled={rpBusy()} onPress={sendTalk} />
       </View>
@@ -256,7 +288,7 @@ export function StudyScreen() {
 
   const quiz = () => {
     const q = asked();
-    if (!q) return <Empty title="至少要有 2 张意思不同的生词卡" detail="看视频时用播放器的「AI 学」多攒几张，再回来玩。" />;
+    if (!q) return <Empty title="至少要有 2 张意思不同的生词卡" detail="看视频时点控制栏里的学士帽（AI 学习）多攒几张，再回来玩。" />;
     return (
       <View style={PANEL()}>
         <View class="flex-row items-center justify-between">
@@ -342,7 +374,7 @@ export function StudyScreen() {
         <TextButton label={study.ankiBusy() ? "正在同步" : "同步到 Anki"} disabled={study.ankiBusy()} onPress={() => void study.syncAllToAnki()} />
         <TextButton label="导出 TSV" onPress={() => void study.exportCardsTsv()} />
       </View>
-      <List style={{ height: Math.min(8, Math.max(1, filtered().length)) * 78 }} each={filtered()} keyExtractor={(c) => c.id} estimatedItemSize={76} contentStyle={{ gap: 8 }}>
+      <List style={{ height: Math.min(8, Math.max(1, filtered().length)) * 78 }} each={filtered()} keyExtractor={(c) => c.id} estimatedItemSize={76} contentStyle={{ gap: 8 }} empty={() => <Text class="text-[13px] text-muted-foreground text-center" style={{ paddingVertical: 28 }}>{filter().trim() ? "没有找到这样的生词" : "还没有生词卡。看视频时点控制栏里的学士帽（AI 学习）就能做"}</Text>}>
         {(c) => (
           <View class="flex-row items-center bg-muted rounded-2xl" style={{ padding: 12, gap: 12 }}>
             <View class="flex-1" style={{ minWidth: 0, gap: 2 }}>
@@ -355,7 +387,7 @@ export function StudyScreen() {
               <Text class="text-[12px] text-muted-foreground line-clamp-1">{c().sentence}</Text>
             </View>
             {c().platform && c().itemId ? <TextButton label="原片" onPress={() => jumpToSource(untracked(c))} /> : null}
-            <TextButton label={`删除 ${c().word}`} shown="删除" onPress={() => study.removeCard(untracked(c).id)} />
+            <Sure label={`删除 ${c().word}`} shown="删除" confirm="确认删除" onPress={() => study.removeCard(untracked(c).id)} />
           </View>
         )}
       </List>

@@ -148,6 +148,7 @@ export function Surface(p?: { touch?: () => JSX.Element }) {
       {player.activeSkipSegment() && !player.wholePage() && !player.pip() ? (
         <View style={{ position: "absolute", right: player.tall() && !player.clean() ? 76 : 24, bottom: player.chrome() ? 132 : 48, flexDirection: "row", gap: 8, alignItems: "center" }}>
           <Button
+            accessibilityLabel={player.activeSkipSegment()?.skip_type === "ed" ? "跳过片尾" : "跳过片头"}
             onPress={() => player.skipActiveSegment()}
             style={{
               backgroundColor: "rgba(56, 189, 248, 0.92)",
@@ -373,15 +374,17 @@ function loopWord() {
 const canDownload = () => Boolean(player.playable()) && !player.playable()!.page && player.duration() > 0;
 
 /** Copies the address at which a phone goes on with what plays. */
-async function handOff() {
+export async function handOff() {
   const it = untracked(item);
   if (!it) return;
   try {
     api.lanWebHandoff(it.platform, it.id, untracked(player.episodeId), it.title, untracked(player.position));
     let st = api.lanWebStatus();
-    if (!st.running) st = await api.lanWebStart(18999, saved("lan_web_pin") || "");
+    const on = st.running;
+    if (!on) st = await api.lanWebStart(Number(saved("lan_web_port")) || 18999, saved("lan_web_pin") || "");
     await Clipboard.writeText(`${st.url}/#handoff`);
-    say(`地址已复制，在手机浏览器里打开就接着放：${st.url}/#handoff`);
+    const open = st.has_pin ? "" : "。没有设 PIN，同一网络里的人都能打开，可到「设置 → 网络」里设";
+    say(`${on ? "" : "局域网访问已打开，"}地址已复制，在手机浏览器里打开就接着放${open}`);
   } catch (e) {
     say(message(e));
   }

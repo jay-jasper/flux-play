@@ -11,7 +11,7 @@ import { Group, NOWHERE, Row, Sure, told } from "./parts";
 
 /** Where new versions are published. */
 const REPO = "jay-jasper/fluxplay";
-const VERSION = () => appInfo().version ?? "0.2.0";
+const VERSION = () => appInfo().version ?? "0.3.0";
 
 const LEGAL: { icon: IconName; title: string; text: string }[] = [
   {
@@ -27,7 +27,7 @@ const LEGAL: { icon: IconName; title: string; text: string }[] = [
   {
     icon: "file",
     title: "开源协议",
-    text: "本项目基于 MIT License 开源。核心依赖及协议：nsh / Tokio / Axum / Serde / QuickJS / Capacitor (MIT/Apache-2.0)、librqbit / hls.js / MediaPipe (Apache-2.0)、bangumi-data (CC BY 4.0)；外部可选调用 FFmpeg (LGPL/GPL)、cloudflared、Tailscale。详情见仓库根目录 LICENSE、SECURITY.md、DISCLAIMER.md 与 THIRD_PARTY_NOTICES.md。",
+    text: "本项目基于 MIT License 开源。核心依赖及协议：nsh / Tokio / Serde / QuickJS / Capacitor (MIT/Apache-2.0)、librqbit / hls.js (Apache-2.0)、bangumi-data (CC BY 4.0)；外部可选调用 FFmpeg (LGPL/GPL)、cloudflared、Tailscale。详情见仓库根目录 LICENSE、SECURITY.md、DISCLAIMER.md 与 THIRD_PARTY_NOTICES.md。",
   },
 ];
 

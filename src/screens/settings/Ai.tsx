@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { Text, View, signal } from "nsh";
 import { Input } from "nsh/base";
 import * as ai from "../../stores/ai";
 import { go } from "../../stores/app";
@@ -11,6 +11,14 @@ const chosen = (all: ai.AiPreset[], url: string) => all.find((p) => p.baseUrl ==
 const choices = (all: ai.AiPreset[]) => all.map((p) => ({ value: p.id, title: p.name }));
 
 export function Ai() {
+  const testing = signal(false);
+  const tested = signal<{ ok: boolean; why: string } | null>(null);
+  async function test() {
+    testing.set(true);
+    tested.set(null);
+    tested.set(await ai.testAi());
+    testing.set(false);
+  }
   return (
     <>
       <Group title="AI 模型" note="用来逐句讲解字幕、翻译、总结和口语陪练。选一家，填上它的 Key；本地 Ollama 不用 Key。">
@@ -19,14 +27,16 @@ export function Ai() {
           <View class="flex-row items-center gap-2">
             <SecretField label="AI API Key" placeholder="API Key" value={ai.aiApiKey()} onChange={(v) => ai.aiApiKey.set(v)} />
             <TextButton kind="primary" label="保存 AI 配置" shown="保存" onPress={() => ai.saveAiConfig(ai.aiBaseUrl(), ai.aiApiKey(), ai.aiModel())} />
+            <TextButton label="测试 AI 配置" shown={testing() ? "正在测试" : "测试"} disabled={testing()} onPress={() => void test()} />
           </View>
+          {tested() ? <Text class={`text-[12px] ${tested()!.ok ? "text-primary" : "text-destructive"}`} style={{ lineHeight: 18 }}>{tested()!.ok ? "能用，模型已经回答了" : tested()!.why}</Text> : null}
           <View class="flex-row items-center gap-2">
             <Input class={FIELD} accessibilityLabel="AI Base URL" placeholder="接口地址，如 https://api.deepseek.com/v1" value={ai.aiBaseUrl()} onChange={(e) => ai.aiBaseUrl.set(e.value)} />
             <Input class={FIELD} accessibilityLabel="AI 模型名" placeholder="模型名，如 deepseek-chat" value={ai.aiModel()} onChange={(e) => ai.aiModel.set(e.value)} />
           </View>
         </Fields>
       </Group>
-      <Group title="语音识别" note="给没有字幕的视频听写出字幕（Whisper）。">
+      <Group title="语音识别" note="给没有字幕的视频听写出字幕，也用来在情景对话里用嘴说（Whisper）。">
         <Fields>
           <Tabs items={choices(ai.WHISPER_PRESETS)} value={chosen(ai.WHISPER_PRESETS, ai.whisperUrl())} onChange={(id) => ai.applyWhisperPreset(ai.WHISPER_PRESETS.find((p) => p.id === id)!)} />
           <View class="flex-row items-center gap-2">

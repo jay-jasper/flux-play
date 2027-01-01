@@ -45,8 +45,9 @@ function keep() {
 
 /** Opens a folder of pictures, a CBZ or a ZIP, at the page it was left. */
 export async function openComic(at: string) {
-  const mine = ++run;
+  // Closing counts as a run of its own.
   if (untracked(comicImages).length > 0) closeComic();
+  const mine = ++run;
   comicOpening.set(true);
   try {
     const found = await api.openComic(at);

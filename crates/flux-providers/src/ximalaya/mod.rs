@@ -12,7 +12,7 @@ use tokio::sync::OnceCell;
 
 use crate::accounts::signed_in;
 use crate::bilibili::mine::MINE;
-use crate::json::{encode, first_text, list, number, text};
+use crate::json::{accepted, encode, first_text, list, number, text};
 
 const SITE: &str = "https://www.ximalaya.com/";
 
@@ -38,6 +38,8 @@ impl XimalayaProvider {
 
     async fn albums(&self, url: &str) -> FluxResult<Vec<AudioAlbum>> {
         let json: Value = self.router.get_json(RoutePolicy::Direct, url, &RequestOptions::default()).await?;
+        // Some of its services say 0 where others say 200.
+        let json = if text(&json, "/ret") == "0" { json } else { accepted(json, "/ret", 200, "喜马拉雅")? };
         Ok(parse_ximalaya_albums(&json))
     }
 
@@ -61,9 +63,18 @@ impl XimalayaProvider {
         if chosen(filters, "price", "") != "free" {
             return self.albums(&url(page)).await;
         }
-        let urls: Vec<String> = (page * 5 - 4..=page * 5).map(url).collect();
-        let pages: FluxResult<Vec<_>> = join_all(urls.iter().map(|u| self.albums(u))).await.into_iter().collect();
-        Ok(pages?.into_iter().flatten().filter(|a| !a.is_paid).collect())
+        // An empty page ends the list for who asked, so where all are paid the next ones are looked through.
+        for part in page..page + 4 {
+            let urls: Vec<String> = (part * 5 - 4..=part * 5).map(&url).collect();
+            let pages: FluxResult<Vec<_>> = join_all(urls.iter().map(|u| self.albums(u))).await.into_iter().collect();
+            let pages = pages?;
+            let ended = pages.iter().any(Vec::is_empty);
+            let free: Vec<_> = pages.into_iter().flatten().filter(|a| !a.is_paid).collect();
+            if ended || !free.is_empty() {
+                return Ok(free);
+            }
+        }
+        Ok(vec![])
     }
 }
 
@@ -309,5 +320,24 @@ mod tests {
         assert_eq!((list[0].0.index, list[0].0.is_free), (21, true));
         assert_eq!(list[0].1, vec!["https://x/a.mp3"]);
         assert!(!list[1].0.is_free);
+    }
+
+    #[tokio::test]
+    async fn free_albums_are_looked_for_past_paid_ones_and_a_refusal_is_told() {
+        let at = crate::testing::site(|path, _| {
+            let page: u32 = path.strip_prefix("/?page=")?.parse().ok()?;
+            Some(match page {
+                1..=7 => serde_json::json!({ "ret": 200, "data": { "albums": [{ "albumId": page, "isPaid": page < 7 }] } }).to_string(),
+                99.. => r#"{"ret":403,"msg":"慢点"}"#.to_string(),
+                _ => r#"{"ret":200,"data":{"albums":[]}}"#.to_string(),
+            })
+        })
+        .await;
+        let site = XimalayaProvider::new(Arc::new(NetworkRouter::new(None).unwrap()), Arc::new(LocalAuthStore::in_memory()));
+        let free = Filters::from([("price".to_string(), "free".to_string())]);
+        let url = |p: u32| format!("{at}/?page={p}");
+        assert_eq!(site.pages(&free, 1, url).await.unwrap()[0].id, "7");
+        assert!(site.pages(&free, 3, url).await.unwrap().is_empty());
+        assert!(site.pages(&Filters::new(), 99, url).await.unwrap_err().to_string().contains("慢点"));
     }
 }

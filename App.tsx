@@ -1,5 +1,6 @@
 import { Text, View, mount, untracked } from "nsh";
 import { Application, Window } from "nsh/desktop";
+import { api } from "./src/bridge/engine";
 import { AudioBar, RadioBar, RadioSound } from "./src/components/AudioBar";
 import { ComicReader } from "./src/components/ComicReader";
 import { Welcome } from "./src/components/Welcome";
@@ -31,7 +32,7 @@ import { StudyScreen } from "./src/screens/StudyScreen";
 import { WallpaperScreen } from "./src/screens/WallpaperScreen";
 import { PlazaScreen } from "./src/screens/PlazaScreen";
 import { VideoScreen } from "./src/screens/VideoScreen";
-import { MIN_SIZE, onGo, phone, restoreApp, screen, shortcutsOpen, type Screen } from "./src/stores/app";
+import { MIN_SIZE, onGo, phone, restoreApp, say, screen, shortcutsOpen, type Screen } from "./src/stores/app";
 import { asking, onAccount, restoreAccounts } from "./src/stores/accounts";
 import { closeSite, site, startAnimeNewsWatcher } from "./src/stores/anime";
 import { playing as hearing, track } from "./src/stores/audio";
@@ -90,6 +91,13 @@ onAccount((platform) => {
   if (platform === "ximalaya") audioAccountChanged();
 });
 installMenus();
+try {
+  // Nothing of this session would be there the next time.
+  const lost = api.storageWarning();
+  if (lost) say(lost);
+} catch {
+  // Then there is nothing to warn of.
+}
 Application.on("openFiles", (e) => void openPaths(e.paths));
 
 // Not a component: under `nsh run` one's body runs once, and the content would never change.

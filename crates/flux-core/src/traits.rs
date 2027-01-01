@@ -44,7 +44,8 @@ pub trait LiveProvider: Send + Sync {
     async fn fetch_rooms(&self, sub: LiveSubPlatform, category: Option<String>, filters: &Filters, page: u32) -> FluxResult<Vec<LiveRoom>>;
     async fn list_filters(&self, sub: LiveSubPlatform, category: &str) -> FluxResult<Vec<FilterGroup>>;
     async fn search_rooms(&self, sub: LiveSubPlatform, query: &str, page: u32) -> FluxResult<Vec<LiveRoom>>;
-    async fn resolve_live_stream(&self, sub: LiveSubPlatform, room_id: &str) -> FluxResult<LiveStreamSource>;
+    /// `quality`: the id of one of its `qualities`, or empty for the best.
+    async fn resolve_live_stream(&self, sub: LiveSubPlatform, room_id: &str, quality: &str) -> FluxResult<LiveStreamSource>;
 }
 
 #[async_trait]
@@ -68,11 +69,4 @@ pub trait AudioProvider: Send + Sync {
     async fn suggest(&self, query: &str) -> FluxResult<Vec<String>>;
     async fn list_tracks(&self, album_id: &str, page: u32) -> FluxResult<Vec<AudioTrack>>;
     async fn resolve_audio_stream(&self, track_id: &str) -> FluxResult<AudioStreamSource>;
-}
-
-pub trait PluginHost: Send + Sync {
-    fn list_plugins(&self) -> Vec<PluginState>;
-    fn register_manifest(&self, manifest: PluginManifest) -> FluxResult<()>;
-    fn set_enabled(&self, plugin_id: &str, enabled: bool) -> FluxResult<PluginState>;
-    fn check_host_allowed(&self, plugin_id: &str, url: &str) -> FluxResult<()>;
 }

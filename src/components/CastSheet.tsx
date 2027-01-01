@@ -1,4 +1,4 @@
-import { Text, View, signal, untracked, windowSize, Scroll } from "nsh";
+import { Text, View, cleanup, signal, untracked, windowSize, Scroll } from "nsh";
 import { Button } from "nsh/base";
 import { api, message, type DlnaDevice } from "../bridge/engine";
 import { say } from "../stores/app";
@@ -58,6 +58,8 @@ const addressOf = (d: DlnaDevice) => /^https?:\/\/([^/:]+)/.exec(d.location)?.[1
 /** The televisions and projectors in the home network, of which the user chooses one: nothing plays anywhere before that. */
 export function CastSheet() {
   const close = () => castOpen.set(false);
+  // The player was left with it open: the next one starts without.
+  cleanup(close);
   return (
     <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", padding: 24, zIndex: 60 }}>
       <Button accessibilityLabel="关闭投屏" focusable={false} onPress={close} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(3,6,12,0.5)" }} />

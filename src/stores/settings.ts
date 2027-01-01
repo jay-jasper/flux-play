@@ -1,9 +1,11 @@
 import { restoreAnime } from "./anime";
 import { restoreSites } from "./sites";
 import { untracked } from "nsh";
-import { reread, restoreLook, restoreStart, setAppearance, setStartScreen } from "./app";
+import { restoreLook, restoreStart, setAppearance, setStartScreen } from "./app";
 import { restoreAi } from "./ai";
+import { restoreShield } from "./entertainment";
 import { loadDownloads, loadFavorites, loadHistory } from "./library";
+import { restorePosters } from "./local";
 import { restoreOffice } from "./office";
 import { restorePlaylists } from "./playlists";
 import { loadRules } from "./rules";
@@ -29,6 +31,8 @@ export function restoreSettings() {
   restoreAudio();
   restoreReader();
   restoreWelcome();
+  restoreShield();
+  restorePosters();
 }
 
 /** Reads all that is saved again: after a backup was read in, nothing old stays on the screen or is written back. */
@@ -45,7 +49,6 @@ export async function reloadSaved() {
   restorePlaylists();
   restoreOffice();
   restoreWallpapers();
-  reread();
   await loadRules();
 }
 

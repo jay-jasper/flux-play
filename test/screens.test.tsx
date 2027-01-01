@@ -19,6 +19,8 @@ test("study: a card is turned, answered and gone until it is due; the other page
   await has(app, "得分 0");
   await app.press("全部生词 2");
   await app.press("删除 単語1");
+  await has(app, "全部生词 2");
+  await app.press("确认删除");
   await has(app, "全部生词 1");
 });
 

@@ -15,7 +15,7 @@ flux-net = { path = "../../crates/flux-net" }
 flux-providers = { path = "../../crates/flux-providers" }
 flux-stream = { path = "../../crates/flux-stream" }
 nsh-core = "0.12.0"
-quick-xml = "0.37"
+quick-xml = "0.41"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 regex = "1"
 scraper = "0.29"

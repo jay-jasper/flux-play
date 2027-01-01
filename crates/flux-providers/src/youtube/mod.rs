@@ -1,7 +1,7 @@
 //! YouTube over InnerTube, the API of its own pages, as a visitor.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -10,7 +10,7 @@ use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 
 use crate::json::{count, encode, first_text, list, number, text};
 use crate::subtitles::language;
@@ -51,38 +51,46 @@ const NOT_SERIES: [&str; 30] = [
 ];
 const PLAYLISTS_TAB: &str = "EglwbGF5bGlzdHPyBgQKAkIA";
 const OFFICIAL_FRESH: Duration = Duration::from_secs(12 * 3600);
+/// Where some of the channels did not answer.
+const OFFICIAL_PART: Duration = Duration::from_secs(600);
 /// The tab of a channel with its videos.
 const VIDEOS_TAB: &str = "EgZ2aWRlb3PyBgQKAjoA";
 
 pub struct YouTubeProvider {
     router: Arc<NetworkRouter>,
-    visitor: OnceCell<String>,
+    api: String,
+    visitor: RwLock<Option<String>>,
+    /// Until when they are fresh, and what they are.
     official: Mutex<Option<(Instant, Vec<MediaItem>)>>,
 }
 
 impl YouTubeProvider {
     pub fn new(router: Arc<NetworkRouter>) -> Self {
-        Self { router, visitor: OnceCell::new(), official: Mutex::new(None) }
+        Self { router, api: API.to_string(), visitor: RwLock::default(), official: Mutex::new(None) }
     }
 
     async fn post(&self, endpoint: &str, body: &Value, ua: Option<&str>) -> FluxResult<Value> {
         let headers = ua.map(|ua| ("User-Agent".to_string(), ua.to_string())).into_iter().collect();
         let options = RequestOptions { headers, timeout: Duration::from_secs(20), ..Default::default() };
-        let url = format!("{API}{endpoint}?prettyPrint=false");
+        let url = format!("{}{endpoint}?prettyPrint=false", self.api);
         let answer = self.router.post_json(RoutePolicy::Proxy, &url, body, &options).await?;
         let json: Value =
             serde_json::from_slice(&answer.body).map_err(|e| FluxError::ParseError(format!("YouTube：{e}")))?;
         let problem = text(&json, "/error/message");
-        if problem.is_empty() {
-            Ok(json)
-        } else {
-            Err(FluxError::Network(format!("YouTube：{problem}")))
+        match problem.as_str() {
+            "" if answer.status >= 400 => Err(FluxError::Network(format!("YouTube 返回 HTTP {}", answer.status))),
+            "" => Ok(json),
+            problem => Err(FluxError::Network(format!("YouTube：{problem}"))),
         }
+    }
+
+    fn visitor(&self) -> Option<String> {
+        self.visitor.read().ok()?.clone()
     }
 
     /// Asks as the website does.
     async fn web(&self, endpoint: &str, mut body: Value) -> FluxResult<Value> {
-        let visitor = self.visitor.get().map_or("", String::as_str);
+        let visitor = self.visitor().unwrap_or_default();
         body["context"] = json!({ "client": {
             "clientName": "WEB", "clientVersion": "2.20250925.01.00", "hl": "zh-CN", "gl": "US", "visitorData": visitor
         } });
@@ -90,20 +98,35 @@ impl YouTubeProvider {
         let told = text(&answer, "/responseContext/visitorData");
         if !told.is_empty() {
             // Only the first is kept.
-            let _ = self.visitor.set(told);
+            if let Ok(mut known) = self.visitor.write() {
+                known.get_or_insert(told);
+            }
         }
         Ok(answer)
     }
 
     async fn player(&self, id: &str) -> FluxResult<Value> {
-        if self.visitor.get().is_none() {
+        let known = self.visitor();
+        let answer = self.ask_player(id).await?;
+        // A visitor it has come to doubt is let in again as a new one.
+        if known.is_none() || !doubted(&answer) {
+            return Ok(answer);
+        }
+        if let Ok(mut kept) = self.visitor.write() {
+            kept.take_if(|v| Some(&*v) == known.as_ref());
+        }
+        self.ask_player(id).await
+    }
+
+    async fn ask_player(&self, id: &str) -> FluxResult<Value> {
+        if self.visitor().is_none() {
             self.web("browse", json!({ "browseId": HOME[0] })).await?;
         }
         let body = json!({
             "context": { "client": {
                 "clientName": "ANDROID_VR", "clientVersion": "1.65.10", "deviceMake": "Oculus", "deviceModel": "Quest 3",
                 "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32, "hl": "zh-CN", "gl": "US",
-                "visitorData": self.visitor.get()
+                "visitorData": self.visitor()
             } },
             "videoId": id, "contentCheckOk": true, "racyCheckOk": true
         });
@@ -134,7 +157,7 @@ impl YouTubeProvider {
 
     async fn official(&self) -> FluxResult<Vec<MediaItem>> {
         let mut kept = self.official.lock().await;
-        if let Some((_, all)) = kept.as_ref().filter(|(at, _)| at.elapsed() < OFFICIAL_FRESH) {
+        if let Some((_, all)) = kept.as_ref().filter(|(until, _)| Instant::now() < *until) {
             return Ok(all.clone());
         }
         let answers = join_all(OFFICIAL.map(|(id, name)| self.series_of(id, name))).await;
@@ -151,8 +174,8 @@ impl YouTubeProvider {
             return Err(e);
         }
         let all = in_turn(lists);
-        if whole && !all.is_empty() {
-            *kept = Some((Instant::now(), all.clone()));
+        if !all.is_empty() {
+            *kept = Some((Instant::now() + if whole { OFFICIAL_FRESH } else { OFFICIAL_PART }, all.clone()));
         }
         Ok(all)
     }
@@ -296,7 +319,9 @@ impl MediaProvider for YouTubeProvider {
         // A hundred at a time.
         for _ in 0..9 {
             let Some(token) = more_of(&json) else { break };
-            json = self.web("browse", json!({ "continuation": token })).await?;
+            // What was read before a page fails still counts.
+            let Ok(next) = self.web("browse", json!({ "continuation": token })).await else { break };
+            json = next;
             let more = videos(&json);
             if more.is_empty() {
                 break;
@@ -371,7 +396,8 @@ fn parse_playlist(item_id: &str, json: &Value) -> FluxResult<MediaDetail> {
             like_count: 0,
             comment_count: 0,
             tags: vec![],
-            episode_count: Some(videos.len() as u32),
+            // More than the first page has is not told.
+            episode_count: more_of(json).is_none().then_some(videos.len() as u32),
         },
         description: text(json, &format!("{about}/description")),
         publish_time: None,
@@ -683,11 +709,19 @@ pub fn parse_youtube_detail(json: &Value) -> FluxResult<MediaDetail> {
     })
 }
 
+/// Whether the visitor was taken for a machine, rather than the video kept for some.
+fn doubted(json: &Value) -> bool {
+    let reason = first_text(json, &["/playabilityStatus/reason", "/playabilityStatus/messages/0"]).to_lowercase();
+    text(json, "/playabilityStatus/status") == "LOGIN_REQUIRED" && ["机器人", "機器人", "a bot"].iter().any(|w| reason.contains(w))
+}
+
 /// Why there is nothing to play.
 fn refusal(json: &Value) -> FluxError {
     let reason = first_text(json, &["/playabilityStatus/reason", "/playabilityStatus/messages/0"]);
     match text(json, "/playabilityStatus/status").as_str() {
-        "LOGIN_REQUIRED" => FluxError::AuthRequired(format!("YouTube：{reason}")),
+        // There is no account here to sign in with.
+        "LOGIN_REQUIRED" if doubted(json) => FluxError::AntiBotChallenge("YouTube 把这里当成了机器人，过一会儿再试，或换一个代理节点".to_string()),
+        "LOGIN_REQUIRED" => FluxError::NotFound(format!("YouTube 只给登录的用户看这个视频：{reason}")),
         _ if reason.is_empty() => FluxError::NotFound("YouTube 没有返回这个视频".to_string()),
         _ => FluxError::NotFound(format!("YouTube：{reason}")),
     }
@@ -898,6 +932,33 @@ mod tests {
         assert_eq!(one.tracks.iter().map(|t| t.urls[0].as_str()).collect::<Vec<_>>(), ["u136", "u140"]);
         assert_eq!(one.qualities.len(), 2);
         let refused = json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED", "reason": "x" } });
-        assert!(matches!(parse_youtube_playback(&refused, None), Err(FluxError::AuthRequired(_))));
+        assert!(matches!(parse_youtube_playback(&refused, None), Err(FluxError::NotFound(_))));
+        let doubted = json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED", "reason": "请登录以确认您不是机器人" } });
+        assert!(matches!(parse_youtube_playback(&doubted, None), Err(FluxError::AntiBotChallenge(_))));
+    }
+
+    #[tokio::test]
+    async fn a_doubted_visitor_is_replaced_and_a_page_that_fails_keeps_the_others() {
+        static VISITORS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let at = crate::testing::site(|path, got| {
+            Some(match path.split('?').next()? {
+                "/browse" if got.contains("continuation") => return None,
+                "/browse" if got.contains("VLlist") => json!({ "contents": [
+                    { "videoRenderer": { "videoId": "aaaaaaaaaaa", "title": { "simpleText": "第1話" } } },
+                    { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "t" } } } }
+                ], "metadata": { "playlistMetadataRenderer": { "title": "番" } } }).to_string(),
+                "/browse" => json!({ "responseContext": { "visitorData": format!("v{}", VISITORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) } }).to_string(),
+                "/player" if got.contains("\"v1\"") => json!({ "videoDetails": { "videoId": "x", "title": "T" } }).to_string(),
+                _ => json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot" } }).to_string(),
+            })
+        })
+        .await;
+        let mut site = YouTubeProvider::new(Arc::new(NetworkRouter::new(None).unwrap()));
+        site.api = format!("{at}/");
+        // The first is doubted at once; the next request gets another.
+        assert!(matches!(site.get_detail("x").await, Err(FluxError::AntiBotChallenge(_))));
+        assert_eq!(site.get_detail("x").await.unwrap().item.title, "T");
+        assert_eq!(site.list_episodes("pl:list").await.unwrap().len(), 1);
+        assert_eq!(site.get_detail("pl:list").await.unwrap().item.episode_count, None);
     }
 }

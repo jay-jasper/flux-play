@@ -14,7 +14,7 @@ use tokio::sync::OnceCell;
 
 use crate::bilibili::BilibiliProvider;
 use crate::douyin::live::DouyinLive;
-use crate::json::{count, encode, first_text, list, now_ms, number, plain, text};
+use crate::json::{accepted, count, encode, first_text, list, now_ms, number, plain, text};
 
 pub use chat::{ChatBatch, ChatState};
 
@@ -105,7 +105,7 @@ impl MyLiveAggregator {
         self.areas.get_or_try_init(|| self.json(url, "https://live.bilibili.com/")).await
     }
 
-    async fn resolve_douyu(&self, room_id: &str) -> FluxResult<LiveStreamSource> {
+    async fn resolve_douyu(&self, room_id: &str, quality: &str) -> FluxResult<LiveStreamSource> {
         const DEVICE: &str = "10000000000000000000000000001501";
         let keys = format!("{DOUYU}wgapi/livenc/liveweb/websec/getEncryption?did={DEVICE}");
         let keys = self.json(&keys, DOUYU).await?;
@@ -115,7 +115,7 @@ impl MyLiveAggregator {
             .ok_or_else(|| FluxError::ParseError("斗鱼没有给出播放签名".to_string()))?;
         let sealed = text(keys, "/enc_data");
         let form = [
-            ("rate", "0"), ("ver", "219032101"), ("iar", "0"), ("ive", "0"), ("rid", room_id), ("hevc", "0"),
+            ("rate", number_or(quality, "0")), ("ver", "219032101"), ("iar", "0"), ("ive", "0"), ("rid", room_id), ("hevc", "0"),
             ("fa", "0"), ("sov", "0"), ("enc_data", &sealed), ("tt", &time), ("did", DEVICE), ("auth", &auth),
         ];
         let page = format!("{DOUYU}{room_id}");
@@ -129,6 +129,11 @@ impl MyLiveAggregator {
         let json = serde_json::from_slice(&answer.body).map_err(|e| FluxError::ParseError(format!("斗鱼：{e}")))?;
         parse_douyu_stream(room_id, &json)
     }
+}
+
+/// A quality's number as it is asked for: nothing else goes into a request.
+fn number_or<'a>(quality: &'a str, best: &'a str) -> &'a str {
+    if !quality.is_empty() && quality.bytes().all(|b| b.is_ascii_digit()) { quality } else { best }
 }
 
 /// The first of every list, then the second of every list: the top of the result has all kinds.
@@ -156,7 +161,10 @@ pub fn parse_douyu_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamS
     let (base, live) = (text(json, "/data/rtmp_url"), text(json, "/data/rtmp_live"));
     if base.is_empty() || live.is_empty() {
         return Err(FluxError::NotFound(match text(json, "/msg") {
-            msg if msg.is_empty() || msg == "ok" => "主播已下播".to_string(),
+            msg if msg.is_empty() || msg == "ok" => match number(json, "/error") {
+                0 => "主播已下播".to_string(),
+                code => format!("斗鱼没有给出播放地址（{code}），稍后再试"),
+            },
             msg => format!("斗鱼：{msg}"),
         }));
     }
@@ -168,6 +176,11 @@ pub fn parse_douyu_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamS
         stream_urls: vec![format!("{base}/{}", live.replacen(".flv", ".m3u8", 1)).replacen("http://", "https://", 1)],
         headers: HashMap::new(),
         quality_label: quality.map(|q| text(q, "/name")).unwrap_or_else(|| "原画".to_string()),
+        qualities: list(json, "/data/multirates")
+            .iter()
+            .map(|q| QualityOption { id: text(q, "/rate"), label: text(q, "/name"), locked: false })
+            .filter(|q| !q.id.is_empty() && !q.label.is_empty())
+            .collect(),
         danmaku_ws_url: None,
     })
 }
@@ -212,11 +225,7 @@ impl LiveProvider for MyLiveAggregator {
                     encode(chosen(filters, "area", "0")),
                     encode(chosen(filters, "sort", "online")),
                 );
-                let json: Value = self
-                    .router
-                    .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-                    .await?;
-                Ok(parse_bili_live_rooms(&json))
+                Ok(parse_bili_live_rooms(&self.bilibili.api(&url).await?))
             }
             LiveSubPlatform::Douyu => {
                 let place = category.filter(|c| !c.is_empty()).map_or("0_0".to_string(), |c| format!("2_{c}"));
@@ -225,7 +234,7 @@ impl LiveProvider for MyLiveAggregator {
                     .router
                     .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
                     .await?;
-                Ok(parse_douyu_rooms(&json))
+                Ok(parse_douyu_rooms(&accepted(json, "/code", 0, "斗鱼")?))
             }
             LiveSubPlatform::Huya => {
                 let game = category
@@ -237,7 +246,7 @@ impl LiveProvider for MyLiveAggregator {
                     .router
                     .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
                     .await?;
-                Ok(parse_huya_rooms(&json))
+                Ok(parse_huya_rooms(&accepted(json, "/status", 200, "虎牙")?))
             }
             LiveSubPlatform::Douyin => self.douyin.rooms(category.as_deref().unwrap_or(""), p).await,
         }
@@ -270,7 +279,7 @@ impl LiveProvider for MyLiveAggregator {
             }
             LiveSubPlatform::Douyu => {
                 let url = format!("{DOUYU}japi/search/api/searchShow?kw={words}&page={page}&pageSize=40");
-                Ok(parse_douyu_search(&self.json(&url, DOUYU).await?))
+                Ok(parse_douyu_search(&accepted(self.json(&url, DOUYU).await?, "/error", 0, "斗鱼")?))
             }
             LiveSubPlatform::Bilibili => {
                 let url = format!(
@@ -288,17 +297,15 @@ impl LiveProvider for MyLiveAggregator {
         &self,
         sub: LiveSubPlatform,
         room_id: &str,
+        quality: &str,
     ) -> FluxResult<LiveStreamSource> {
         match sub {
             LiveSubPlatform::Bilibili => {
                 let url = format!(
-                    "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id={room_id}&protocol=1&format=1,2&codec=0&qn=10000"
+                    "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id={room_id}&protocol=1&format=1,2&codec=0&qn={}",
+                    number_or(quality, "10000")
                 );
-                let json: Value = self
-                    .router
-                    .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-                    .await?;
-                parse_bili_live_stream(room_id, &json)
+                parse_bili_live_stream(room_id, quality, &self.bilibili.api(&url).await?)
             }
             LiveSubPlatform::Huya => {
                 let url = format!("https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid={room_id}");
@@ -306,10 +313,10 @@ impl LiveProvider for MyLiveAggregator {
                     .router
                     .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
                     .await?;
-                parse_huya_stream(room_id, &json)
+                parse_huya_stream(room_id, &accepted(json, "/status", 200, "虎牙")?)
             }
-            LiveSubPlatform::Douyu => self.resolve_douyu(room_id).await,
-            LiveSubPlatform::Douyin => self.douyin.stream(room_id).await,
+            LiveSubPlatform::Douyu => self.resolve_douyu(room_id, quality).await,
+            LiveSubPlatform::Douyin => self.douyin.stream(room_id, quality).await,
         }
     }
 }
@@ -458,9 +465,17 @@ fn parse_bili_live_search(json: &Value) -> Vec<LiveRoom> {
         .collect()
 }
 
-fn parse_bili_live_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamSource> {
+fn parse_bili_live_stream(room_id: &str, wanted: &str, json: &Value) -> FluxResult<LiveStreamSource> {
     let mut urls = Vec::new();
-    let mut quality = "";
+    let mut playing = 0;
+    let mut offered: Vec<u64> = vec![];
+    let name = |qn: u64| {
+        let told = list(json, "/data/playurl_info/playurl/g_qn_desc").iter().find(|q| number(q, "/qn") == qn).map(|q| text(q, "/desc"));
+        told.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+            let known = [(10000, "原画"), (400, "蓝光"), (250, "超清"), (150, "高清"), (80, "流畅")];
+            known.iter().find(|(n, _)| *n == qn).map_or(String::new(), |(_, name)| name.to_string())
+        })
+    };
     if let Some(streams) = json
         .pointer("/data/playurl_info/playurl/stream")
         .and_then(|v| v.as_array())
@@ -470,14 +485,12 @@ fn parse_bili_live_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamS
                 for f in formats {
                     if let Some(codecs) = f.get("codec").and_then(|v| v.as_array()) {
                         for c in codecs {
-                            quality = match c.get("current_qn").and_then(Value::as_u64) {
-                                Some(10000..) => "原画",
-                                Some(400) => "蓝光",
-                                Some(250) => "超清",
-                                Some(150) => "高清",
-                                Some(80) => "流畅",
-                                _ => "",
-                            };
+                            playing = number(c, "/current_qn");
+                            for qn in list(c, "/accept_qn").iter().filter_map(Value::as_u64) {
+                                if !offered.contains(&qn) {
+                                    offered.push(qn);
+                                }
+                            }
                             let base = c.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
                             if let Some(infos) = c.get("url_info").and_then(|v| v.as_array()) {
                                 for info in infos {
@@ -501,14 +514,24 @@ fn parse_bili_live_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamS
         }
     }
     if urls.is_empty() {
-        return Err(FluxError::NotFound("主播已下播".to_string()));
+        let on_air = json.pointer("/data/live_status").and_then(Value::as_u64).is_none_or(|s| s == 1);
+        return Err(FluxError::NotFound(if on_air { "哔哩哔哩没有给出这个直播间的播放地址，稍后再试" } else { "主播已下播" }.to_string()));
     }
+    offered.sort_by_key(|qn| std::cmp::Reverse(*qn));
+    // What was asked for and not given is for accounts.
+    let asked = number_or(wanted, "10000").parse().unwrap_or(10000);
+    let qualities = offered
+        .into_iter()
+        .map(|qn| QualityOption { id: qn.to_string(), label: name(qn), locked: qn > playing && qn <= asked })
+        .filter(|q| !q.label.is_empty())
+        .collect();
     Ok(LiveStreamSource {
         room_id: room_id.to_string(),
         sub_platform: LiveSubPlatform::Bilibili,
         stream_urls: urls,
         headers: HashMap::from([("Referer".to_string(), "https://live.bilibili.com/".to_string())]),
-        quality_label: quality.to_string(),
+        quality_label: name(playing),
+        qualities,
         danmaku_ws_url: None,
     })
 }
@@ -540,8 +563,10 @@ fn sign_huya(stream: &str, anti_code: &str, now_ms: u64) -> Option<String> {
 
 /// The HLS urls of a live Huya room, the CDN that refuses anonymous players last.
 pub fn parse_huya_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamSource> {
-    if json.pointer("/data/liveStatus").and_then(Value::as_str) != Some("ON") {
-        return Err(FluxError::NotFound("主播已下播".to_string()));
+    match text(json, "/data/liveStatus").as_str() {
+        "ON" => {}
+        "" => return Err(FluxError::NotFound("虎牙没有给出这个直播间的状态，稍后再试".to_string())),
+        _ => return Err(FluxError::NotFound("主播已下播".to_string())),
     }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -574,6 +599,7 @@ pub fn parse_huya_stream(room_id: &str, json: &Value) -> FluxResult<LiveStreamSo
         stream_urls: lines.into_iter().map(|(_, url)| url).collect(),
         headers: HashMap::new(),
         quality_label: "原画".to_string(),
+        qualities: vec![],
         danmaku_ws_url: None,
     })
 }
@@ -583,6 +609,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "asks the sites themselves"]
     async fn lists_categories_for_all_four_live_platforms() {
         let router = Arc::new(NetworkRouter::new(None).expect("router"));
         let auth = Arc::new(flux_auth::LocalAuthStore::in_memory());
@@ -607,6 +634,8 @@ mod tests {
         .expect("live");
         assert_eq!(live.stream_urls, ["https://a.cdn/live/9_x.m3u8?s=1"]);
         assert_eq!(live.quality_label, "蓝光");
+        assert_eq!(live.qualities, [QualityOption { id: "0".into(), label: "蓝光".into(), locked: false }]);
+        assert_eq!([number_or("4", "0"), number_or("", "0"), number_or("1&x=2", "0")], ["4", "0", "0"]);
         assert!(parse_douyu_stream("9", &serde_json::json!({ "msg": "房间未开播" })).is_err());
     }
 
@@ -637,5 +666,25 @@ mod tests {
         assert_eq!(live.stream_urls.len(), 2);
         json["data"]["liveStatus"] = "OFF".into();
         assert!(parse_huya_stream("1", &json).is_err());
+    }
+
+    #[test]
+    fn bilibili_offers_what_the_room_has_and_says_why_it_does_not_play() {
+        let answer = |playing: u64| serde_json::json!({ "data": { "live_status": 1, "playurl_info": { "playurl": {
+            "g_qn_desc": [{ "qn": 10000, "desc": "原画" }, { "qn": 400, "desc": "蓝光" }, { "qn": 250, "desc": "超清" }],
+            "stream": [{ "format": [{ "format_name": "fmp4", "codec": [{
+                "current_qn": playing, "accept_qn": [10000, 400, 250], "base_url": "/a.m3u8", "url_info": [{ "host": "https://h", "extra": "?x" }]
+            }] }] }]
+        } } } });
+        let told = |wanted: &str, playing: u64| {
+            let live = parse_bili_live_stream("1", wanted, &answer(playing)).unwrap();
+            (live.quality_label, live.qualities.iter().map(|q| (q.id.parse().unwrap(), q.locked)).collect::<Vec<(u64, bool)>>())
+        };
+        assert_eq!(told("", 250), ("超清".to_string(), vec![(10000, true), (400, true), (250, false)]));
+        assert_eq!(told("250", 250), ("超清".to_string(), vec![(10000, false), (400, false), (250, false)]));
+        let why = |json: Value| parse_bili_live_stream("1", "", &json).unwrap_err().to_string();
+        assert!(why(serde_json::json!({ "data": { "live_status": 0, "playurl_info": null } })).contains("已下播"));
+        assert!(!why(serde_json::json!({ "data": { "live_status": 1 } })).contains("已下播"));
+        assert!(!parse_huya_stream("1", &serde_json::json!({ "data": {} })).unwrap_err().to_string().contains("已下播"));
     }
 }

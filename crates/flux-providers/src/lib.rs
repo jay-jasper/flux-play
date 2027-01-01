@@ -5,6 +5,7 @@ pub mod douyin;
 pub mod fanqie;
 pub mod hongguo;
 pub mod json;
+mod kept;
 pub mod local;
 pub mod mylive;
 pub mod mytv;
@@ -12,8 +13,11 @@ pub mod registry;
 pub mod podcast;
 pub mod renren;
 pub mod subtitles;
+#[cfg(test)]
+mod testing;
 pub mod tiktok;
 pub mod ximalaya;
+pub mod xml;
 pub mod youtube;
 
 pub use bilibili::BilibiliProvider;

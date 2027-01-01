@@ -10,7 +10,6 @@ use std::time::{Duration, Instant, SystemTime};
 use flux_core::{FluxError, FluxResult, RoutePolicy, SearchRequest, Filters};
 use flux_net::{NetworkRouter, RequestOptions};
 use regex::Regex;
-use scraper::{Html, Selector};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -37,21 +36,6 @@ pub struct SubtitleCue {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProbeResult {
-    pub ok: bool,
-    pub ms: u64,
-    pub status: u16,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct RuleTestResult {
-    pub ok: bool,
-    pub count: usize,
-    pub matches: Vec<String>,
-    pub preview: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -271,129 +255,6 @@ fn strip_ass_tags(s: &str) -> String {
     out.replace("\\N", "\n").replace("\\n", "\n")
 }
 
-/// Measures HTTP TTFT latency in milliseconds.
-pub async fn probe_url_ttft(router: &NetworkRouter, url: &str) -> ProbeResult {
-    let t0 = Instant::now();
-    let headers = HashMap::new();
-    match router
-        .get_bytes_range(RoutePolicy::Direct, url, 0, Some(64), &headers, Duration::from_secs(4))
-        .await
-    {
-        Ok(resp) => ProbeResult {
-            ok: resp.status < 400,
-            ms: t0.elapsed().as_millis() as u64,
-            status: resp.status,
-        },
-        Err(_) => ProbeResult {
-            ok: false,
-            ms: t0.elapsed().as_millis() as u64,
-            status: 0,
-        },
-    }
-}
-
-/// Visual Rule Playground: tests CSS selector, Regex, or JSON dot-path against a live URL.
-pub async fn test_rule_selector(
-    router: &NetworkRouter,
-    url: &str,
-    mode: &str,
-    expr: &str,
-) -> FluxResult<RuleTestResult> {
-    let opts = RequestOptions {
-        headers: HashMap::new(),
-        timeout: Duration::from_secs(12),
-        max_retries: 0,
-    };
-    let body = router.get_text(RoutePolicy::Direct, url.trim(), &opts).await?;
-    let preview: String = body.chars().take(600).collect();
-    let expr = expr.trim();
-    if expr.is_empty() {
-        return Ok(RuleTestResult { ok: true, count: 0, matches: vec![], preview });
-    }
-
-    let matches = match mode {
-        "css" => {
-            let doc = Html::parse_document(&body);
-            let sel = Selector::parse(expr)
-                .map_err(|e| FluxError::InvalidArgument(format!("CSS 选择器语法错误：{e:?}")))?;
-            doc.select(&sel)
-                .take(40)
-                .map(|el| {
-                    let txt = el.text().collect::<Vec<_>>().join(" ").trim().to_string();
-                    let href = el.value().attr("href").or_else(|| el.value().attr("src"));
-                    match (txt.is_empty(), href) {
-                        (false, Some(h)) => format!("{txt}  →  {h}"),
-                        (true, Some(h)) => h.to_string(),
-                        _ => txt,
-                    }
-                })
-                .filter(|s| !s.is_empty())
-                .collect()
-        }
-        "regex" => {
-            let re = Regex::new(expr)
-                .map_err(|e| FluxError::InvalidArgument(format!("正则表达式语法错误：{e}")))?;
-            re.captures_iter(&body)
-                .take(40)
-                .map(|cap| {
-                    cap.get(1)
-                        .or_else(|| cap.get(0))
-                        .map(|m| m.as_str().trim().to_string())
-                        .unwrap_or_default()
-                })
-                .filter(|s| !s.is_empty())
-                .collect()
-        }
-        "json" => {
-            let val: Value = serde_json::from_str(&body)
-                .map_err(|e| FluxError::ParseError(format!("响应不是有效 JSON：{e}")))?;
-            let segs: Vec<&str> = expr.split('.').filter(|s| !s.is_empty()).collect();
-            let mut out = Vec::new();
-            collect_json_path(&val, &segs, &mut out);
-            out.truncate(40);
-            out
-        }
-        _ => return Err(FluxError::InvalidArgument(format!("不支持的模式：{mode}"))),
-    };
-
-    Ok(RuleTestResult {
-        ok: !matches.is_empty(),
-        count: matches.len(),
-        matches,
-        preview,
-    })
-}
-
-fn collect_json_path(val: &Value, segs: &[&str], out: &mut Vec<String>) {
-    if out.len() >= 40 {
-        return;
-    }
-    if segs.is_empty() {
-        match val {
-            Value::String(s) => out.push(s.clone()),
-            Value::Number(n) => out.push(n.to_string()),
-            Value::Bool(b) => out.push(b.to_string()),
-            _ => out.push(val.to_string()),
-        }
-        return;
-    }
-    let head = segs[0];
-    let rest = &segs[1..];
-    if head == "*" {
-        if let Some(arr) = val.as_array() {
-            for item in arr {
-                collect_json_path(item, rest, out);
-            }
-        }
-    } else if let Ok(idx) = head.parse::<usize>() {
-        if let Some(item) = val.get(idx) {
-            collect_json_path(item, rest, out);
-        }
-    } else if let Some(item) = val.get(head) {
-        collect_json_path(item, rest, out);
-    }
-}
-
 /// What ffmpeg opens for an address the player plays: the file itself for `file:`, whose address
 /// has its spaces and Chinese characters written out.
 fn input_of(url: &str) -> FluxResult<String> {
@@ -562,7 +423,7 @@ pub async fn run_diagnostics(core: &Core) -> Vec<DiagnosticItem> {
         detail: if ai_ok {
             format!("已配置（{}）", if ai_base.is_empty() { "DeepSeek 默认" } else { &ai_base })
         } else {
-            "未配置 API Key（可在 设置 → AI 外语学习 中填写）".into()
+            "未配置 API Key（可在 设置 → AI 与学习 中填写）".into()
         },
     });
 
@@ -735,7 +596,7 @@ pub async fn patrol_rules(core: &Core, disable_dead: bool) -> Vec<RuleHealth> {
 /// What was watched and learned, with the last 28 days one by one. `today` is the user's day
 /// (`YYYY-MM-DD`), `zone` by how many minutes their clock is ahead of UTC.
 pub fn growth_report(core: &Core, today: &str, zone: i64) -> FluxResult<Value> {
-    let hist = core.auth.list_history(None, 500);
+    let hist = core.auth.list_history(None, usize::MAX);
     let favs = core.auth.list_favorites(None);
     let total_watch_secs: u64 = hist.iter().map(|h| h.position_ms / 1000).sum();
 
@@ -832,6 +693,16 @@ pub fn export_obsidian_note(vault_dir: &str, title: &str, markdown: &str) -> Flu
     Ok(path.to_string_lossy().to_string())
 }
 
+/// Whether the version `a` comes after `b`, by their numbers; `-beta` and the like do not count.
+fn is_newer(a: &str, b: &str) -> bool {
+    let of = |v: &str| -> Vec<u64> {
+        let mut parts: Vec<u64> = v.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse().unwrap_or(0)).collect();
+        parts.resize(parts.len().max(4), 0);
+        parts
+    };
+    of(a) > of(b)
+}
+
 /// Checks GitHub Releases API for the latest tag and release notes.
 pub async fn check_github_update(
     router: &NetworkRouter,
@@ -851,13 +722,18 @@ pub async fn check_github_update(
         timeout: Duration::from_secs(10),
         max_retries: 0,
     };
-    let text = router.get_text(RoutePolicy::Proxy, &url, &opts).await?;
-    let v: Value = serde_json::from_str(&text)
+    let got = router.get_response(RoutePolicy::Proxy, &url, &opts).await?;
+    match got.status {
+        200..=299 => {}
+        404 => return Err(FluxError::NotFound("查不到发布版本：还没发布，或仓库没有公开".into())),
+        status => return Err(FluxError::Network(format!("GitHub 没有给出版本信息（{status}），请稍后再试"))),
+    }
+    let v: Value = serde_json::from_slice(&got.body)
         .map_err(|e| FluxError::ParseError(format!("解析 GitHub Release 失败：{e}")))?;
     let tag = v.get("tag_name").and_then(Value::as_str).unwrap_or_default();
     let latest = tag.trim_start_matches('v');
     let cur = current_version.trim().trim_start_matches('v');
-    let has_update = !latest.is_empty() && latest != cur;
+    let has_update = is_newer(latest, cur);
     Ok(json!({
         "has_update": has_update,
         "current": cur,
@@ -962,6 +838,12 @@ pub(crate) fn nat_key(s: &str) -> Vec<(bool, u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_later_version_is_an_update() {
+        assert!(is_newer("0.10.0", "0.9.9") && is_newer("1.0", "0.9.9") && is_newer("0.2.1", "0.2"));
+        assert!(!is_newer("0.2.0", "0.2.0") && !is_newer("0.2", "0.2.0") && !is_newer("0.1.9", "0.2.0") && !is_newer("", "0.2.0"));
+    }
 
     #[test]
     fn only_what_failed_for_good_is_dead() {

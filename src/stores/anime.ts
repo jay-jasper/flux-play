@@ -4,7 +4,7 @@ import { alsoNamed, matches, partOf, seasonOf } from "../utils/match";
 import { PLATFORM_NAMES, go, save, saved, say } from "./app";
 import { agreed, isTorrent, withBt } from "./bt";
 import { searchPlaces } from "./sites";
-import { download, favorites } from "./library";
+import { downloads, favorites, loadDownloads } from "./library";
 import { scrobbleEpisode } from "./tracker";
 import { episodeId, item, openVideo, position, setCompanion } from "./player";
 
@@ -218,6 +218,7 @@ export function startAnimeNewsWatcher() {
   newsWatcher = setInterval(() => void askNews(true), 30 * 60_000);
 }
 
+const AT_ONCE = 24;
 /** Queues all aired unwatched episodes from the best direct playable source for offline viewing. */
 export async function cacheWholeSeason() {
   const src = untracked(best);
@@ -228,14 +229,33 @@ export async function cacheWholeSeason() {
   const watched = untracked(seen)[untracked(animeId)]?.n ?? 0;
   const targets = all.filter((e) => e.index >= Math.max(1, watched));
   if (targets.length === 0) return say("没有需要缓存的新集数");
+  const there = targets.flatMap((e) => {
+    const part = partOf(src.parts, e.index, firstOf());
+    return part ? [{ id: part.id, name: `${title} 第${e.index}话` }] : [];
+  });
+  if (there.length === 0) return say("当前片源暂未匹配到可缓存剧集");
+  const has = new Set(untracked(downloads).filter((t) => t.platform === src.platform && t.item_id === src.item.id && t.status !== "failed" && t.status !== "cancelled").map((t) => t.episode_id));
+  const fresh = there.filter((e) => !has.has(e.id));
+  if (fresh.length === 0) return say("能缓存的都已经在下载列表里了");
   let queued = 0;
-  for (const ep of targets.slice(0, 24)) {
-    const part = partOf(src.parts, ep.index, firstOf());
-    if (!part) continue;
-    await download(src.platform, src.item.id, part.id, `${title} 第${ep.index}话`);
-    queued++;
+  let why = "";
+  for (const e of fresh.slice(0, AT_ONCE)) {
+    try {
+      await api.download(src.platform, src.item.id, e.id, e.name);
+      queued++;
+    } catch (err) {
+      why ||= message(err);
+    }
   }
-  say(queued > 0 ? `已将 ${queued} 话加入离线下载队列` : "当前片源暂未匹配到可缓存剧集");
+  loadDownloads();
+  const failed = Math.min(fresh.length, AT_ONCE) - queued;
+  say(
+    [
+      queued > 0 ? `已将 ${queued} 话加入离线下载队列` : "",
+      failed > 0 ? `${failed} 话没能加入：${why}` : "",
+      fresh.length > AT_ONCE ? `一次最多 ${AT_ONCE} 话，还有 ${fresh.length - AT_ONCE} 话，再点一次继续` : "",
+    ].filter(Boolean).join("；"),
+  );
 }
 
 // Its page — 5-minute in-memory cache so navigating back & forth is instant.
@@ -549,7 +569,8 @@ setCompanion({
     const title = names.at(-1) || it.title;
     if (!base || !title) return [];
     try {
-      const searchRes = await fetch(`${base}/api/v2/search/episodes?anime=${encodeURIComponent(title)}&episode=${n}`);
+      // It counts each season from 1.
+      const searchRes = await fetch(`${base}/api/v2/search/episodes?anime=${encodeURIComponent(title)}&episode=${n - first + 1}`);
       if (!searchRes.ok) return [];
       const searchJson = (await searchRes.json()) as { animes?: { episodes?: { episodeId?: number }[] }[] };
       const epId = searchJson.animes?.[0]?.episodes?.[0]?.episodeId;
@@ -563,7 +584,7 @@ setCompanion({
         if (!Number.isFinite(sec) || !c.m) return [];
         const rawMode = Number.parseInt(parts[1] ?? "1", 10);
         const color = Number.parseInt(parts[2] ?? "16777215", 10);
-        return [{ time_ms: Math.round(sec * 1000), text: c.m, color_rgb: Number.isFinite(color) ? color : 0xffffff, mode: rawMode === 5 ? 1 : rawMode === 4 ? 2 : 0 }];
+        return [{ time_ms: Math.round(sec * 1000), text: c.m, color_rgb: Number.isFinite(color) ? color : 0xffffff, mode: rawMode }];
       });
     } catch {
       return [];

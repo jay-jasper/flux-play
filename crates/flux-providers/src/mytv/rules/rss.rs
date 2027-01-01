@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use fancy_regex::Regex;
 use flux_core::{FluxError, FluxResult};
-use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::json::text;
+use crate::xml;
 
 use super::read::{escape, fill};
 use super::{Format, Line, Rule, Rules};
@@ -189,7 +189,7 @@ fn names(title: &str, words: &str) -> bool {
 }
 
 fn is_rss_xml(body: &str) -> bool {
-    let mut reader = Reader::from_str(body);
+    let mut reader = xml::reader(body);
     let mut buf = Vec::new();
     let mut has_rss = false;
     let mut has_channel_or_feed = false;
@@ -216,7 +216,7 @@ fn is_rss_xml(body: &str) -> bool {
 }
 
 fn feed_title(body: &str) -> Option<String> {
-    let mut reader = Reader::from_str(body);
+    let mut reader = xml::reader(body);
     let mut buf = Vec::new();
     let mut in_title = false;
     let mut in_item = false;
@@ -231,14 +231,7 @@ fn feed_title(body: &str) -> Option<String> {
                     in_title = true;
                 }
             }
-            Ok(Event::Text(e)) if in_title => {
-                if let Ok(t) = e.unescape() {
-                    title.push_str(&t);
-                }
-            }
-            Ok(Event::CData(e)) if in_title => {
-                title.push_str(&String::from_utf8_lossy(e.as_ref()));
-            }
+            Ok(e @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_title => title.extend(xml::said(&e)),
             Ok(Event::End(e)) => {
                 let tag = local_name(e.name().as_ref());
                 if tag == "title" && in_title {
@@ -254,7 +247,7 @@ fn feed_title(body: &str) -> Option<String> {
 }
 
 pub(super) fn parse_rss_entries(body: &str) -> FluxResult<Vec<RssEntry>> {
-    let mut reader = Reader::from_str(body);
+    let mut reader = xml::reader(body);
     let mut buf = Vec::new();
     let mut in_item = false;
     let mut field = String::new();
@@ -268,7 +261,7 @@ pub(super) fn parse_rss_entries(body: &str) -> FluxResult<Vec<RssEntry>> {
             let mut type_attr = String::new();
             for attr in e.attributes().flatten() {
                 let k = local_name(attr.key.as_ref());
-                let v = attr.unescape_value().map(|s| s.into_owned()).unwrap_or_default();
+                let v = xml::value(&attr).unwrap_or_default();
                 if k == "url" || k == "href" {
                     url_attr = v;
                 } else if k == "type" {
@@ -287,7 +280,7 @@ pub(super) fn parse_rss_entries(body: &str) -> FluxResult<Vec<RssEntry>> {
             let (mut attr_name, mut attr_val) = (String::new(), String::new());
             for attr in e.attributes().flatten() {
                 let k = local_name(attr.key.as_ref());
-                let v = attr.unescape_value().map(|s| s.into_owned()).unwrap_or_default();
+                let v = xml::value(&attr).unwrap_or_default();
                 if k == "name" {
                     attr_name = v;
                 } else if k == "value" {
@@ -322,19 +315,8 @@ pub(super) fn parse_rss_entries(body: &str) -> FluxResult<Vec<RssEntry>> {
                 let tag = local_name(e.name().as_ref());
                 handle_attrs(&tag, &e, &mut magnet, &mut torrent);
             }
-            Ok(Event::Text(e)) if in_item && !field.is_empty() => {
-                if let Ok(t) = e.unescape() {
-                    match field.as_str() {
-                        "title" => title.push_str(&t),
-                        "link" => link.push_str(&t),
-                        "infohash" => info_hash.push_str(&t),
-                        "magnet" | "magneturi" => magnet.push_str(&t),
-                        _ => {}
-                    }
-                }
-            }
-            Ok(Event::CData(e)) if in_item && !field.is_empty() => {
-                let t = String::from_utf8_lossy(e.as_ref());
+            Ok(e @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_item && !field.is_empty() => {
+                let t = xml::said(&e).unwrap_or_default();
                 match field.as_str() {
                     "title" => title.push_str(&t),
                     "link" => link.push_str(&t),

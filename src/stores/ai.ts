@@ -1,5 +1,6 @@
-import { signal, untracked } from "nsh";
-import { save, saved, say } from "./app";
+import { effect, signal, untracked } from "nsh";
+import { message } from "../bridge/engine";
+import { save, saveSoon, saved, say } from "./app";
 
 export interface AiPreset {
   id: string;
@@ -41,14 +42,36 @@ function readExplainCache(): Record<string, LineExplanation> {
   return explainCache;
 }
 
+/** Each with the name it is saved by and what it is at first. */
+const FIELDS = [
+  [aiBaseUrl, "ai_base_url", AI_PRESETS[0]!.baseUrl],
+  [aiApiKey, "ai_api_key", ""],
+  [aiModel, "ai_model", AI_PRESETS[0]!.model],
+  [whisperUrl, "whisper_url", WHISPER_PRESETS[0]!.baseUrl],
+  [whisperKey, "whisper_key", ""],
+  [whisperModel, "whisper_model", WHISPER_PRESETS[0]!.model],
+  [whisperLang, "whisper_lang", ""],
+] as const;
+/** What is saved of each, or stands for it: only what the user changed is written. */
+const kept: Record<string, string> = {};
+let following = false;
+
 export function restoreAi() {
-  aiBaseUrl.set(saved("ai_base_url") || AI_PRESETS[0]!.baseUrl);
-  aiApiKey.set(saved("ai_api_key") || "");
-  aiModel.set(saved("ai_model") || AI_PRESETS[0]!.model);
-  whisperUrl.set(saved("whisper_url") || WHISPER_PRESETS[0]!.baseUrl);
-  whisperKey.set(saved("whisper_key") || "");
-  whisperModel.set(saved("whisper_model") || WHISPER_PRESETS[0]!.model);
-  whisperLang.set(saved("whisper_lang") || "");
+  for (const [field, name, first] of FIELDS) {
+    kept[name] = saved(name) || first;
+    field.set(kept[name]);
+  }
+  if (following) return;
+  following = true;
+  // What is typed is kept without a press.
+  for (const [field, name] of FIELDS) {
+    effect(() => {
+      const now = field().trim();
+      if (now === kept[name]) return;
+      kept[name] = now;
+      saveSoon(name, now);
+    });
+  }
 }
 
 export function saveWhisperConfig(url: string, key: string, model: string, lang: string) {
@@ -106,11 +129,11 @@ export interface LineExplanation {
   note: string;
 }
 
-async function chat(messages: { role: "system" | "user" | "assistant"; content: string }[], jsonMode = false): Promise<string> {
+async function chat(messages: { role: "system" | "user" | "assistant"; content: string }[], jsonMode = false, patience = 120_000): Promise<string> {
   const base = untracked(aiBaseUrl).trim().replace(/\/+$/, "");
   const model = untracked(aiModel).trim();
   const key = untracked(aiApiKey).trim();
-  if (!base || !model) throw new Error("请先在设置 → 通用 → AI 外语学习中配置模型");
+  if (!base || !model) throw new Error("请先到设置 → AI 与学习里填好接口地址和模型名");
   const isLocal = base.includes("127.0.0.1") || base.includes("localhost");
   if (!key && !isLocal) throw new Error("请先填写 AI API Key（本地 Ollama 可留空）");
 
@@ -123,6 +146,7 @@ async function chat(messages: { role: "system" | "user" | "assistant"; content: 
     method: "POST",
     headers,
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(patience),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -130,6 +154,16 @@ async function chat(messages: { role: "system" | "user" | "assistant"; content: 
   }
   const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   return data.choices?.[0]?.message?.content?.trim() ?? "";
+}
+
+/** Whether the model answers as it is set up now, and why not. */
+export async function testAi(): Promise<{ ok: boolean; why: string }> {
+  try {
+    await chat([{ role: "user", content: "只回复 ok" }], false, 20_000);
+    return { ok: true, why: "" };
+  } catch (e) {
+    return { ok: false, why: e instanceof Error && e.name === "TimeoutError" ? "等了 20 秒没有回答，检查接口地址和网络" : message(e) };
+  }
 }
 
 /** Context-aware breakdown of a single subtitle line (with 500-entry local cache for instant zero-token reopen). */

@@ -246,15 +246,14 @@ pub fn standing(log: &Value, today: &str) -> (u64, u64) {
 }
 
 fn merge_logs(a: &Value, b: &Value) -> Value {
-    match (day_of(a), day_of(b)) {
-        (Some(x), Some(y)) if x == y => json!({
-            "lastDay": a["lastDay"],
-            "streak": number(a, "streak").max(number(b, "streak")),
-            "todayCount": number(a, "todayCount").max(number(b, "todayCount")),
-        }),
-        (x, y) if y > x => b.clone(),
-        _ => a.clone(),
-    }
+    let (Some(x), Some(y)) = (day_of(a), day_of(b)) else { return if day_of(a).is_some() { a.clone() } else { b.clone() } };
+    let (early, late, apart) = if x <= y { (a, b, (y - x) as u64) } else { (b, a, (x - y) as u64) };
+    let (before, after) = (number(early, "streak"), number(late, "streak"));
+    // The later days join the earlier ones when they reach back to them.
+    let streak = if after >= apart { after.max(before + apart) } else { after };
+    let done = number(late, "todayCount");
+    let done = if apart == 0 { done.max(number(early, "todayCount")) } else { done };
+    json!({ "lastDay": late["lastDay"], "streak": streak, "todayCount": done })
 }
 
 // Copies from elsewhere
@@ -429,6 +428,23 @@ mod tests {
         assert_eq!(day_number("1970-01-01"), Some(0));
         assert_eq!(day_number("2028-03-01").unwrap() - day_number("2028-02-28").unwrap(), 2);
         assert_eq!(day_number("d20818"), None);
+    }
+
+    #[test]
+    fn days_learnt_on_two_devices_make_one_streak() {
+        let log = |day: &str, streak: u64, done: u64| json!({ "lastDay": day, "streak": streak, "todayCount": done });
+        let both = |a: &Value, b: &Value| {
+            assert_eq!(merge_logs(a, b), merge_logs(b, a));
+            merge_logs(a, b)
+        };
+        let laptop = log("2026-12-31", 10, 7);
+        assert_eq!(both(&laptop, &log("2027-01-01", 1, 3)), log("2027-01-01", 11, 3));
+        // The same days on both count once.
+        assert_eq!(both(&laptop, &log("2027-01-02", 4, 3)), log("2027-01-02", 12, 3));
+        assert_eq!(both(&laptop, &log("2026-12-31", 2, 9)), log("2026-12-31", 10, 9));
+        // A day between them was left out.
+        assert_eq!(both(&laptop, &log("2027-01-02", 1, 3)), log("2027-01-02", 1, 3));
+        assert_eq!(both(&laptop, &json!({})), laptop);
     }
 
     #[test]

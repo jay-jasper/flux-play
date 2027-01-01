@@ -4,7 +4,7 @@ pub mod signer;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use flux_auth::{DeviceProfile, LocalAuthStore, SecretStore};
@@ -20,10 +20,22 @@ use self::signer::{generate_ms_token, strip_watermark_url, ttwid_register_payloa
 /// What every request says of itself.
 const WEB: &str = "device_platform=webapp&aid=6383&channel=channel_pc_web";
 
+const SITE: &str = "https://www.douyin.com";
+/// Where a visitor gets the cookie that the site knows them by.
+const VISITORS: &str = "https://ttwid.bytedance.com/ttwid/union/register/";
+/// The addresses a feed gives stop working after some hours.
+const KEEP: Duration = Duration::from_secs(1800);
+/// A visitor's cookie is asked for no more often.
+const AGAIN: Duration = Duration::from_secs(60);
+
 pub struct DouyinProvider {
     router: Arc<NetworkRouter>,
     auth: Arc<LocalAuthStore>,
-    play_url_cache: RwLock<HashMap<String, Vec<String>>>,
+    play_url_cache: RwLock<HashMap<String, (Instant, Vec<String>)>>,
+    /// When a visitor's cookie was last asked for.
+    asked: tokio::sync::Mutex<Option<Instant>>,
+    /// `SITE` and `VISITORS`.
+    hosts: [String; 2],
 }
 
 impl DouyinProvider {
@@ -32,7 +44,14 @@ impl DouyinProvider {
             router,
             auth,
             play_url_cache: RwLock::new(HashMap::new()),
+            asked: Default::default(),
+            hosts: [SITE, VISITORS].map(str::to_string),
         }
+    }
+
+    fn cached_play_urls(&self, id: &str) -> Option<Vec<String>> {
+        let cache = self.play_url_cache.read().ok()?;
+        cache.get(id).filter(|(at, _)| at.elapsed() < KEEP).map(|(_, urls)| urls.clone())
     }
 
     fn cache_feed_play_urls(&self, json: &Value) {
@@ -42,6 +61,7 @@ impl DouyinProvider {
         let Ok(mut cache) = self.play_url_cache.write() else {
             return;
         };
+        cache.retain(|_, (at, _)| at.elapsed() < KEEP);
         for item in list {
             if let Some(id) = item.get("aweme_id").and_then(|v| v.as_str()) {
                 let urls: Vec<String> = item
@@ -54,19 +74,32 @@ impl DouyinProvider {
                     })
                     .unwrap_or_default();
                 if !urls.is_empty() {
-                    cache.insert(id.to_string(), urls);
+                    cache.insert(id.to_string(), (Instant::now(), urls));
                 }
             }
         }
     }
 
-    async fn ensure_guest_session(&self) -> FluxResult<DeviceProfile> {
-        if let Some(existing) = self.auth.get_device(PlatformId::Douyin) {
-            return Ok(existing);
+    fn signed_in(&self) -> bool {
+        matches!(self.auth.get("douyin_cookie"), Ok(Some(_)))
+    }
+
+    /// The visitor as the site knows them, a new one in place of `refused`.
+    async fn guest(&self, refused: Option<&str>) -> DeviceProfile {
+        let mut asked = self.asked.lock().await;
+        let known = self.auth.get_device(PlatformId::Douyin);
+        let wait = self.signed_in() || asked.is_some_and(|at| at.elapsed() < AGAIN);
+        if let Some(known) = known.filter(|d| wait || d.ttwid.is_some() && d.ttwid.as_deref() != refused) {
+            return known;
         }
         let now = now_millis();
         let ms_token = generate_ms_token(now);
-        let ttwid = register_ttwid(&self.router).await;
+        let ttwid = if wait {
+            None
+        } else {
+            *asked = Some(Instant::now());
+            register_ttwid(&self.router, &self.hosts[1]).await
+        };
         let profile = DeviceProfile {
             platform: PlatformId::Douyin,
             device_id: format!("{}", 7300_0000_0000_0000_000u64 + (now % 999_999_999)),
@@ -75,8 +108,11 @@ impl DouyinProvider {
             ms_token: Some(ms_token),
             extra: HashMap::new(),
         };
-        let _ = self.auth.save_device(profile.clone());
-        Ok(profile)
+        // Without its cookie it is nobody: the next request tries again.
+        if profile.ttwid.is_some() {
+            let _ = self.auth.save_device(profile.clone());
+        }
+        profile
     }
 
     /// Whose account is saved; `None` once it has expired.
@@ -90,14 +126,14 @@ impl DouyinProvider {
 
     /// The newest videos of whom the user follows.
     async fn fetch_followed(&self, cursor: Option<String>) -> FluxResult<FeedPage> {
-        if !matches!(self.auth.get("douyin_cookie"), Ok(Some(_))) {
+        if !self.signed_in() {
             return Err(FluxError::AuthRequired("登录抖音后才能看关注的人".to_string()));
         }
         let from = cursor.unwrap_or_else(|| "0".to_string());
         let q = format!("{WEB}&cursor={}&level=1&count=20&pull_type=0", encode(&from));
         let mut json = self.signed_get_json("/aweme/v1/web/follow/feed/", &q).await?;
         if json.get("status_code").and_then(Value::as_i64) == Some(8) {
-            return Err(FluxError::AuthRequired("抖音的登录已过期".to_string()));
+            return Err(FluxError::AuthRequired("抖音的登录过期了，请重新登录".to_string()));
         }
         // Each video is wrapped in what the feed says of it.
         let videos: Vec<Value> = list(&json, "/data").iter().filter_map(|d| d.get("aweme").cloned()).collect();
@@ -112,11 +148,27 @@ impl DouyinProvider {
     }
 
     async fn signed_get_json(&self, path: &str, base_query: &str) -> FluxResult<Value> {
-        let profile = self.ensure_guest_session().await?;
+        let guest = self.guest(None).await;
+        let refused = guest.ttwid.clone();
+        match self.ask(path, base_query, guest).await {
+            // A cookie it no longer knows gets an empty answer.
+            Err(FluxError::AntiBotChallenge(why)) if !self.signed_in() => {
+                let guest = self.guest(refused.as_deref()).await;
+                if guest.ttwid == refused {
+                    return Err(FluxError::AntiBotChallenge(why));
+                }
+                self.ask(path, base_query, guest).await
+            }
+            answer => answer,
+        }
+    }
+
+    async fn ask(&self, path: &str, base_query: &str, profile: DeviceProfile) -> FluxResult<Value> {
         let ms_token = profile.ms_token.unwrap_or_else(|| generate_ms_token(now_millis()));
         let query = format!("{base_query}&msToken={ms_token}");
         let url = format!(
-            "https://www.douyin.com{path}?{query}&a_bogus={}",
+            "{}{path}?{query}&a_bogus={}",
+            self.hosts[0],
             encode(&abogus::sign(&query, DEFAULT_UA))
         );
 
@@ -143,11 +195,11 @@ impl DouyinProvider {
 }
 
 /// A new visitor's `ttwid` cookie.
-async fn register_ttwid(router: &NetworkRouter) -> Option<String> {
+async fn register_ttwid(router: &NetworkRouter, at: &str) -> Option<String> {
     let answer = router
         .post_json(
             RoutePolicy::Direct,
-            "https://ttwid.bytedance.com/ttwid/union/register/",
+            at,
             &ttwid_register_payload(),
             &RequestOptions::default(),
         )
@@ -168,7 +220,7 @@ impl MediaProvider for DouyinProvider {
             supports_search: true,
             supports_episodes: false,
             supports_comments: true,
-            supports_danmaku: true,
+            supports_danmaku: false,
             supports_subtitles: false,
             supports_download: true,
             supports_login: true,
@@ -191,11 +243,19 @@ impl MediaProvider for DouyinProvider {
                 format!("{WEB}&tag_id={}&count=10&Seo-Flag=0&refresh_index={}", encode(tag), req.cursor.as_deref().unwrap_or("1")),
             ),
         };
-        self.ensure_guest_session().await?;
+        self.guest(None).await;
         // Visitors get a handful of videos per request, so ask for several batches at once.
         let batches = (0..3).map(|_| self.signed_get_json(path, &q));
         let mut page = FeedPage { items: vec![], next_cursor: None, has_more: false };
-        for json in futures_util::future::join_all(batches).await.into_iter().flatten() {
+        let mut failed = None;
+        for json in futures_util::future::join_all(batches).await {
+            let json = match json {
+                Ok(json) => json,
+                Err(e) => {
+                    failed = Some(e);
+                    continue;
+                }
+            };
             self.cache_feed_play_urls(&json);
             let batch = parse_aweme_feed(&json);
             for item in batch.items {
@@ -214,19 +274,7 @@ impl MediaProvider for DouyinProvider {
             }
             return Ok(page);
         }
-        if !channel.is_empty() {
-            return Err(FluxError::AntiBotChallenge("抖音没有返回这个频道，请稍后重试".to_string()));
-        }
-        // Fallback to live Douyin Hot Search billboard when unauthenticated web feed triggers anti-bot.
-        let hot: Value = self
-            .router
-            .get_json(
-                RoutePolicy::Direct,
-                "https://www.iesdouyin.com/web/api/v2/hotsearch/billboard/word/",
-                &RequestOptions::default(),
-            )
-            .await?;
-        Ok(parse_douyin_hot_billboard(&hot))
+        Err(failed.unwrap_or_else(|| FluxError::AntiBotChallenge("抖音没有返回视频，请稍后重试，或在设置里登录抖音".to_string())))
     }
 
     async fn search(&self, req: SearchRequest) -> FluxResult<FeedPage> {
@@ -250,7 +298,7 @@ impl MediaProvider for DouyinProvider {
 
     async fn list_filters(&self, scope: &str) -> FluxResult<Vec<FilterGroup>> {
         // Only an account can search here at all.
-        if scope != "search" || !matches!(self.auth.get("douyin_cookie"), Ok(Some(_))) {
+        if scope != "search" || !self.signed_in() {
             return Ok(vec![]);
         }
         Ok(vec![
@@ -303,25 +351,8 @@ impl MediaProvider for DouyinProvider {
     }
 
     async fn resolve_playback(&self, req: PlaybackRequest) -> FluxResult<PlayableSource> {
-        if let Ok(cache) = self.play_url_cache.read() {
-            if let Some(urls) = cache.get(&req.item_id) {
-                if !urls.is_empty() {
-                    let mut headers = HashMap::new();
-                    headers.insert("Referer".to_string(), "https://www.douyin.com/".to_string());
-                    return Ok(PlayableSource {
-                        urls: urls.clone(),
-                        audio_urls: vec![],
-                        headers,
-                        route_policy: RoutePolicy::Direct,
-                        mime_type: "video/mp4".to_string(),
-                        quality_label: "".to_string(),
-                        drm: None,
-                        subtitles: vec![],
-                        tracks: vec![],
-                        qualities: vec![],
-                    });
-                }
-            }
+        if let Some(urls) = self.cached_play_urls(&req.item_id) {
+            return Ok(playable(urls));
         }
         let q = format!("device_platform=webapp&aid=6383&aweme_id={}", req.item_id);
         let json = self.signed_get_json("/aweme/v1/web/aweme/detail/", &q).await?;
@@ -337,41 +368,6 @@ impl MediaProvider for DouyinProvider {
 
     async fn fetch_danmaku(&self, _item_id: &str) -> FluxResult<Vec<DanmakuItem>> {
         Ok(vec![])
-    }
-}
-
-pub fn parse_douyin_hot_billboard(json: &Value) -> FeedPage {
-    let items = json
-        .get("word_list")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .filter_map(|(idx, w)| {
-                    let word = w.get("word")?.as_str()?.to_string();
-                    let hot_val = w.get("hot_value").and_then(|n| n.as_u64()).unwrap_or(0);
-                    Some(MediaItem {
-                        id: format!("hot_{}", idx + 1),
-                        platform: PlatformId::Douyin,
-                        title: format!("#{} {}", idx + 1, word),
-                        author: "抖音实时热榜".to_string(),
-                        author_id: String::new(),
-                        cover_url: String::new(),
-                        duration_secs: 0,
-                        like_count: hot_val,
-                        comment_count: 0,
-                        tags: vec!["热榜".to_string()],
-                        episode_count: None,
-                    })
-                })
-                .take(20)
-                .collect()
-        })
-        .unwrap_or_default();
-    FeedPage {
-        items,
-        next_cursor: None,
-        has_more: false,
     }
 }
 
@@ -495,24 +491,25 @@ pub fn parse_playable_from_detail(json: &Value) -> FluxResult<PlayableSource> {
         .unwrap_or_default();
 
     if urls.is_empty() {
-        return Err(FluxError::NotFound("no playable urls in aweme_detail".to_string()));
+        return Err(FluxError::NotFound("抖音没有给出这个视频的播放地址".to_string()));
     }
 
-    let mut headers = HashMap::new();
-    headers.insert("Referer".to_string(), "https://www.douyin.com/".to_string());
+    Ok(playable(urls))
+}
 
-    Ok(PlayableSource {
+fn playable(urls: Vec<String>) -> PlayableSource {
+    PlayableSource {
         urls,
         audio_urls: vec![],
-        headers,
+        headers: HashMap::from([("Referer".to_string(), format!("{SITE}/"))]),
         route_policy: RoutePolicy::Direct,
         mime_type: "video/mp4".to_string(),
-        quality_label: "".to_string(),
+        quality_label: String::new(),
         drm: None,
         subtitles: vec![],
         tracks: vec![],
         qualities: vec![],
-    })
+    }
 }
 
 pub fn parse_comments(json: &Value) -> CommentPage {
@@ -608,5 +605,52 @@ mod tests {
             playable.urls[0],
             "https://aweme.snssdk.com/aweme/v1/play/?video_id=xyz"
         );
+    }
+
+    static VISITS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[tokio::test]
+    async fn a_visitor_without_a_cookie_is_not_kept_and_a_refused_one_is_replaced() {
+        let at = crate::testing::site(|path, got| {
+            let path = path.split('?').next().unwrap_or_default();
+            VISITS.lock().unwrap().push(path.to_string());
+            Some(match path {
+                "/register" if OPEN.load(std::sync::atomic::Ordering::Relaxed) => "!cookie ttwid=good".to_string(),
+                "/register" => String::new(),
+                _ if got.contains("ttwid=good") => r#"{"aweme_list":[{"aweme_id":"1","desc":"x","video":{"play_addr":{"url_list":["http://a.example/1"]}}}]}"#.to_string(),
+                _ => String::new(),
+            })
+        })
+        .await;
+        let router = Arc::new(NetworkRouter::new(None).unwrap());
+        let auth = Arc::new(LocalAuthStore::in_memory());
+        let mut douyin = DouyinProvider::new(router, auth.clone());
+        douyin.hosts = [at.clone(), format!("{at}/register")];
+        let asked = || VISITS.lock().unwrap().iter().filter(|p| *p == "/register").count();
+
+        // The real reason, and no cards that cannot play.
+        assert!(matches!(douyin.fetch_feed(FeedRequest::default()).await, Err(FluxError::AntiBotChallenge(_))));
+        assert!(auth.get_device(PlatformId::Douyin).is_none());
+        assert_eq!(asked(), 1);
+        *douyin.asked.lock().await = None;
+        assert!(douyin.fetch_feed(FeedRequest::default()).await.is_err());
+        assert_eq!(asked(), 2);
+
+        // One kept by an earlier version, and one that is refused: each gives way to a new one, once.
+        OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+        for (kept, times) in [(None, 3), (Some("old"), 4)] {
+            auth.save_device(DeviceProfile { platform: PlatformId::Douyin, device_id: "1".into(), install_id: "1".into(), ttwid: kept.map(str::to_string), ms_token: None, extra: HashMap::new() }).unwrap();
+            *douyin.asked.lock().await = None;
+            assert_eq!(douyin.fetch_feed(FeedRequest::default()).await.unwrap().items.len(), 1);
+            assert_eq!(asked(), times);
+            assert_eq!(auth.get_device(PlatformId::Douyin).unwrap().ttwid.as_deref(), Some("good"));
+        }
+
+        assert_eq!(douyin.cached_play_urls("1").unwrap(), ["http://a.example/1"]);
+        if let Some(old) = Instant::now().checked_sub(KEEP) {
+            douyin.play_url_cache.write().unwrap().get_mut("1").unwrap().0 = old;
+            assert!(douyin.cached_play_urls("1").is_none());
+        }
     }
 }

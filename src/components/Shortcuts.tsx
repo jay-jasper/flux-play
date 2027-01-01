@@ -1,6 +1,7 @@
-import { Scroll, Text, View, windowSize } from "nsh";
+import { Scroll, Text, View, platform, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { shortcutsOpen } from "../stores/app";
+import { HOTKEYS, hotkeyName as key } from "../stores/office";
 import { glass } from "../ui/glass";
 import { IconButton } from "../ui/kit";
 
@@ -9,12 +10,12 @@ export const KEYS: { title: string; keys: [string, string][] }[] = [
   {
     title: "到处都能用",
     keys: [
-      ["⌘K", "命令面板：打开任何页面、设置和操作"],
-      ["⌘0", "首页"],
-      ["⌘1 – ⌘9", "抖音、哔哩哔哩、YouTube、TikTok、人人、红果、直播、小说、喜马拉雅"],
-      ["⌘O", "打开本地视频"],
-      ["⌘,", "设置"],
-      ["⌘/", "这张表"],
+      [key("mod+k"), "命令面板：打开任何页面、设置和操作"],
+      [key("mod+0"), "首页"],
+      [`${key("mod+1")} – ${key("mod+9")}`, "抖音、哔哩哔哩、YouTube、TikTok、人人、红果、直播、小说、喜马拉雅"],
+      [key("mod+o"), "打开本地视频"],
+      [key("mod+,"), "设置"],
+      [key("mod+/"), "这张表"],
       ["Esc", "关掉最上面的一层：面板、全屏或横屏，再到播放器"],
     ],
   },
@@ -23,10 +24,10 @@ export const KEYS: { title: string; keys: [string, string][] }[] = [
     keys: [
       ["空格", "播放或暂停"],
       ["← / →", "后退或前进（几秒可在设置里改）"],
-      ["⇧← / ⇧→", "后退或前进 30 秒"],
+      [`${key("shift+←")} / ${key("shift+→")}`, "后退或前进 30 秒"],
       ["↑ / ↓", "短视频上一个、下一个；其他视频音量加减"],
       ["Page Up / Down", "短视频上一个、下一个"],
-      ["⇧↑ / ⇧↓", "音量加减"],
+      [`${key("shift+↑")} / ${key("shift+↓")}`, "音量加减"],
       ["[ / ]", "上一个、下一个"],
       ["M", "静音"],
       ["F", "全屏，普通视频双击画面也可以；短视频和短剧是横屏"],
@@ -36,8 +37,8 @@ export const KEYS: { title: string; keys: [string, string][] }[] = [
     title: "看视频时",
     keys: [
       [", / .", "减速或加速"],
-      ["⇧, / ⇧.", "上一帧、下一帧"],
-      ["⇧[ / ⇧]", "字幕提前或推后半秒"],
+      [`${key("shift+,")} / ${key("shift+.")}`, "上一帧、下一帧"],
+      [`${key("shift+[")} / ${key("shift+]")}`, "字幕提前或推后半秒"],
       ["A", "循环一段：起点、终点、取消"],
       ["S", "截图"],
       ["C", "播放设置：倍速、画面、外观"],
@@ -50,10 +51,10 @@ export const KEYS: { title: string; keys: [string, string][] }[] = [
   {
     title: "办公时",
     keys: [
-      ["⌘⇧H", "老板键：静音并收起窗口"],
-      ["⌃⌥W", "换成工作界面，再按一次回来"],
-      ["⌃⌥O", "办公隐私模式"],
-      ["⌃⌥P", "鼠标穿透窗口"],
+      [key("mod+shift+h"), "老板键：静音并收起窗口"],
+      [key(HOTKEYS.disguise), "换成工作界面，再按一次回来"],
+      [key(HOTKEYS.office), "办公隐私模式"],
+      [key(HOTKEYS.through), "鼠标穿透窗口"],
     ],
   },
 ];
@@ -62,9 +63,9 @@ function Part(p: { of: (typeof KEYS)[number] }) {
   return (
     <View style={{ gap: 2 }}>
       <Text class="text-[12px] font-semibold text-primary" style={{ paddingBottom: 4 }}>{p.of.title}</Text>
-      {p.of.keys.map(([key, does]) => (
+      {p.of.keys.map(([name, does]) => (
         <View class="flex-row" style={{ minHeight: 26, paddingVertical: 4, gap: 12 }}>
-          <Text class="text-[13px] font-medium text-foreground" style={{ width: 108, lineHeight: 18 }}>{key}</Text>
+          <Text class="text-[13px] font-medium text-foreground" style={{ width: platform.os === "macos" ? 108 : 148, lineHeight: 18 }}>{name}</Text>
           <Text class="flex-1 text-[13px] text-muted-foreground" style={{ lineHeight: 18 }}>{does}</Text>
         </View>
       ))}

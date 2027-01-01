@@ -5,17 +5,17 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
-use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::json::{encode, first_text, list, number, plain, text};
+use crate::kept::Kept;
+use crate::xml;
 
 const ROUTE: RoutePolicy = RoutePolicy::Direct;
 const PAGE: usize = 50;
@@ -52,7 +52,7 @@ struct Feed {
 pub struct PodcastProvider {
     router: Arc<NetworkRouter>,
     /// The feeds heard lately: some are of many megabytes.
-    feeds: Mutex<Vec<(String, Instant, Arc<Feed>)>>,
+    feeds: Kept<Feed>,
 }
 
 fn options() -> RequestOptions {
@@ -65,11 +65,11 @@ fn seconds(raw: &str) -> u64 {
 }
 
 fn attribute(e: &BytesStart, name: &str) -> String {
-    e.try_get_attribute(name).ok().flatten().and_then(|a| a.unescape_value().ok().map(|v| v.to_string())).unwrap_or_default()
+    e.try_get_attribute(name).ok().flatten().and_then(|a| xml::value(&a)).unwrap_or_default()
 }
 
-fn parse_feed(album: &str, xml: &str) -> FluxResult<Feed> {
-    let mut reader = Reader::from_str(xml);
+fn parse_feed(album: &str, text: &str) -> FluxResult<Feed> {
+    let mut reader = xml::reader(text);
     reader.config_mut().check_end_names = false;
     let mut feed = Feed::default();
     let mut item: Option<AudioTrack> = None;
@@ -94,8 +94,6 @@ fn parse_feed(album: &str, xml: &str) -> FluxResult<Feed> {
                 }
                 said.clear();
             }
-            Event::Text(t) => said.push_str(&t.unescape().unwrap_or_default()),
-            Event::CData(t) => said.push_str(&String::from_utf8_lossy(&t)),
             Event::End(_) => {
                 let name = path.pop().unwrap_or_default();
                 let value = std::mem::take(&mut said).trim().to_string();
@@ -112,7 +110,7 @@ fn parse_feed(album: &str, xml: &str) -> FluxResult<Feed> {
                 }
             }
             Event::Eof => break,
-            _ => {}
+            told => said.extend(xml::said(&told)),
         }
     }
     if feed.title.is_empty() && feed.tracks.is_empty() {
@@ -183,7 +181,7 @@ fn is_address(id: &str) -> bool {
 
 impl PodcastProvider {
     pub fn new(router: Arc<NetworkRouter>) -> Self {
-        Self { router, feeds: Mutex::default() }
+        Self { router, feeds: Kept::new(Duration::from_secs(1800), 8) }
     }
 
     async fn read(&self, album: &str, url: &str) -> FluxResult<Feed> {
@@ -209,17 +207,7 @@ impl PodcastProvider {
     }
 
     async fn feed(&self, album: &str) -> FluxResult<Arc<Feed>> {
-        let mut kept = self.feeds.lock().await;
-        kept.retain(|(_, at, _)| at.elapsed() < Duration::from_secs(1800));
-        if let Some((_, _, feed)) = kept.iter().find(|(id, _, _)| id == album) {
-            return Ok(feed.clone());
-        }
-        let feed = Arc::new(if is_address(album) { self.read(album, album).await? } else { self.listed(album).await? });
-        if kept.len() >= 8 {
-            kept.remove(0);
-        }
-        kept.push((album.to_string(), Instant::now(), feed.clone()));
-        Ok(feed)
+        self.feeds.get(album, async { if is_address(album) { self.read(album, album).await } else { self.listed(album).await } }).await
     }
 }
 

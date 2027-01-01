@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { View, platform } from "nsh";
 import * as office from "../../stores/office";
 import { TextButton } from "../../ui/kit";
 import { Group, Pick, Row, SwitchRow } from "./parts";
@@ -18,8 +18,8 @@ export function Privacy() {
   return (
     <>
       <Group title="一键隐藏">
-        <SwitchRow first title="办公隐私模式" hint="⌃⌥O。会议共享里看不到窗口，不写历史，换掉窗口标题，音量不超过 25%" on={office.officeMode()} onChange={() => office.toggleOfficeMode()} />
-        <Row title="伪装成工作界面" hint="⌃⌥W。立刻静音暂停，换成看起来像在工作的界面">
+        <SwitchRow first title="办公隐私模式" hint={`${office.hotkeyName(quiet)}。会议共享里看不到窗口，不写历史，换掉窗口标题，音量不超过 25%`} on={office.officeMode()} onChange={() => office.toggleOfficeMode()} />
+        <Row title="伪装成工作界面" hint={`${office.hotkeyName(disguise)}。立刻静音暂停，换成看起来像在工作的界面`}>
           <View class="flex-row" style={{ gap: 8 }}>
             <Pick label="伪装成什么" items={SKINS} value={office.disguiseSkin()} onChange={(v) => office.setDisguiseSkin(v as office.DisguiseSkin)} />
             <TextButton label="立即伪装" onPress={office.toggleDisguise} />
@@ -40,8 +40,8 @@ export function Privacy() {
       </Group>
       <Group title="窗口">
         {can().capture ? <SwitchRow first title="防共享屏幕隐形" hint="共享整个屏幕或录屏时看不到这个窗口" on={office.screenShareHidden()} onChange={office.setScreenShareHidden} /> : null}
-        {can().dock ? <SwitchRow title="隐藏 Dock 栏与调度中心" hint="从 Dock、调度中心和 ⌘Tab（Windows 的任务栏和 Win+Tab）里消失，从菜单栏图标找回" on={office.dockHidden()} onChange={(on) => office.setDockHidden(on)} /> : null}
-        {can().click_through ? <SwitchRow title="窗口鼠标穿透" hint="⌃⌥P。点击落到下面的窗口上，从菜单栏图标恢复" on={office.clickThrough()} onChange={office.setClickThrough} /> : null}
+        {can().dock ? <SwitchRow title="隐藏 Dock 栏与调度中心" hint={platform.os === "windows" ? "从任务栏和 Win+Tab 里消失，从右下角的托盘图标找回" : "从 Dock、调度中心和 ⌘Tab 里消失，从菜单栏图标找回"} on={office.dockHidden()} onChange={(on) => office.setDockHidden(on)} /> : null}
+        {can().click_through ? <SwitchRow title="窗口鼠标穿透" hint={`${office.hotkeyName(through)}。点击落到下面的窗口上，从${platform.os === "macos" ? "菜单栏" : "托盘"}图标恢复`} on={office.clickThrough()} onChange={office.setClickThrough} /> : null}
         {can().opacity ? <SwitchRow title="鼠标移出自动半透明" hint="鼠标离开窗口时只剩 25%，移回来恢复" on={office.hoverPeek()} onChange={office.setHoverPeek} /> : null}
         {can().opacity ? (
           <Row title="窗口透明度">

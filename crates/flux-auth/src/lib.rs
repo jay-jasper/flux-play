@@ -3,12 +3,13 @@ mod secrets;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use flux_core::{FluxError, FluxResult, PlatformId};
 use serde::{Deserialize, Serialize};
 
-/// Cross-platform secret storage abstraction (macOS Keychain / Windows DPAPI / Linux SecretService / local fallback).
+/// Where the logins are kept. The one there is, `LocalAuthStore`, writes them as plain text to a file that on
+/// macOS and Linux only its owner may read; nothing is encrypted, and no keychain of the system is used.
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> FluxResult<Option<String>>;
     fn set(&self, key: &str, value: &str) -> FluxResult<()>;
@@ -145,10 +146,30 @@ pub fn default_download_dir() -> PathBuf {
     default_app_data_dir().join("downloads")
 }
 
+/// Short videos are watched by the hundred: they have a place of their own, and push nothing else out.
+const MOST_SHORTS: usize = 200;
+const MOST_OTHERS: usize = 500;
+
+/// Leaves the first of each kind, `history` being latest first.
+fn trim(history: &mut Vec<HistoryEntry>) {
+    let (mut shorts, mut others) = (0, 0);
+    history.retain(|h| {
+        let (count, most) = match h.platform {
+            PlatformId::Douyin | PlatformId::TikTok => (&mut shorts, MOST_SHORTS),
+            _ => (&mut others, MOST_OTHERS),
+        };
+        *count += 1;
+        *count <= most
+    });
+}
+
 /// Local zero-telemetry store backed by atomic JSON files in the app data directory.
 pub struct LocalAuthStore {
     path: PathBuf,
     state: RwLock<PersistedState>,
+    /// Held from reading the state to having it on the disk: an older one never lands on a newer one.
+    saving: Mutex<()>,
+    warning: Option<String>,
 }
 
 impl LocalAuthStore {
@@ -157,28 +178,39 @@ impl LocalAuthStore {
         fs::create_dir_all(dir)
             .map_err(|e| FluxError::Internal(format!("failed to create auth dir: {e}")))?;
         let path = dir.join("fluxplay_state.json");
-        let state = if path.exists() {
-            let raw = fs::read_to_string(&path)
+        let (mut state, mut warning) = (PersistedState::default(), None);
+        if path.exists() {
+            let raw = fs::read(&path)
                 .map_err(|e| FluxError::Internal(format!("failed to read auth state: {e}")))?;
-            serde_json::from_str(&raw).unwrap_or_else(|_| {
-                // The next change writes over it: a copy stays.
-                let _ = fs::copy(&path, path.with_extension("unreadable.json"));
-                PersistedState::default()
-            })
-        } else {
-            PersistedState::default()
-        };
-        Ok(Self {
-            path,
-            state: RwLock::new(state),
-        })
+            match serde_json::from_slice(&raw) {
+                Ok(read) => state = read,
+                Err(_) => {
+                    // The next change writes over it: a copy stays, or nothing is written.
+                    let copy = path.with_extension("unreadable.json");
+                    fs::copy(&path, &copy).map_err(|e| FluxError::Internal(format!("failed to keep the broken state: {e}")))?;
+                    warning = Some(format!("数据文件损坏，登录、历史和设置已重新开始。原文件留在 {}", copy.display()));
+                }
+            }
+        }
+        Ok(Self { path, state: RwLock::new(state), saving: Mutex::new(()), warning })
     }
 
     pub fn in_memory() -> Self {
-        Self {
-            path: PathBuf::new(),
-            state: RwLock::new(PersistedState::default()),
-        }
+        Self { path: PathBuf::new(), state: RwLock::default(), saving: Mutex::new(()), warning: None }
+    }
+
+    /// As `open`; where that fails nothing is kept beyond this run, and `warning` says so.
+    pub fn open_or_forget(dir: impl AsRef<Path>) -> Self {
+        let dir = dir.as_ref();
+        Self::open(dir).unwrap_or_else(|_| Self {
+            warning: Some(format!("读不了数据文件，这次的登录、历史和设置不会保存。检查 {} 的权限和磁盘后重新打开应用", dir.display())),
+            ..Self::in_memory()
+        })
+    }
+
+    /// What the user has to know about their data, if there is anything.
+    pub fn warning(&self) -> Option<String> {
+        self.warning.clone()
     }
 
     pub fn storage_path(&self) -> String {
@@ -217,9 +249,7 @@ impl LocalAuthStore {
             g.history
                 .retain(|h| !(h.platform == entry.platform && h.item_id == entry.item_id));
             g.history.insert(0, entry);
-            if g.history.len() > 500 {
-                g.history.truncate(500);
-            }
+            trim(&mut g.history);
         }
         self.flush()
     }
@@ -357,10 +387,10 @@ impl LocalAuthStore {
                 }
             }
             g.history.sort_by_key(|h| std::cmp::Reverse(h.updated_at_secs));
-            g.history.truncate(500);
+            trim(&mut g.history);
             g.favorites.sort_by_key(|f| std::cmp::Reverse(f.added_at_secs));
             g.settings.extend(backup.settings);
-            (g.history.len() - before.0, g.favorites.len() - before.1)
+            (g.history.len().saturating_sub(before.0), g.favorites.len() - before.1)
         };
         self.flush()?;
         Ok(added)
@@ -370,6 +400,7 @@ impl LocalAuthStore {
         if self.path.as_os_str().is_empty() {
             return Ok(());
         }
+        let _only = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let json = {
             let g = self
                 .state
@@ -395,7 +426,10 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(file)?.write_all(text.as_bytes())
+    let mut file = options.open(file)?;
+    file.write_all(text.as_bytes())?;
+    // Before it takes the place of the last one, it has to be there.
+    file.sync_all()
 }
 
 impl SecretStore for LocalAuthStore {
@@ -449,7 +483,66 @@ mod tests {
         fs::write(dir.join("fluxplay_state.json"), "{broken").unwrap();
         LocalAuthStore::open(&dir).unwrap();
         assert_eq!(fs::read_to_string(dir.join("fluxplay_state.unreadable.json")).unwrap(), "{broken");
+
+        // Not even text: it is kept too, the user hears of it, and what comes next is saved.
+        fs::write(dir.join("fluxplay_state.json"), b"{\"secrets\":\xff").unwrap();
+        let store = LocalAuthStore::open_or_forget(&dir);
+        assert!(store.warning().unwrap().contains("unreadable"));
+        assert_eq!(fs::read(dir.join("fluxplay_state.unreadable.json")).unwrap(), b"{\"secrets\":\xff");
+        store.set("k", "v").unwrap();
+        let store = LocalAuthStore::open_or_forget(&dir);
+        assert_eq!((store.get("k").unwrap().as_deref(), store.warning()), (Some("v"), None));
+
+        // It cannot be read at all: nothing is written over it.
+        fs::remove_file(dir.join("fluxplay_state.json")).unwrap();
+        fs::create_dir(dir.join("fluxplay_state.json")).unwrap();
+        let store = LocalAuthStore::open_or_forget(&dir);
+        assert!(store.warning().unwrap().contains("不会保存") && store.set("k", "v").is_ok());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_at_once_lose_nothing() {
+        let dir = std::env::temp_dir().join(format!("flux_auth_parallel_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for round in 0..5 {
+            let store = std::sync::Arc::new(LocalAuthStore::open(&dir).unwrap());
+            let save = |n: usize| {
+                let store = store.clone();
+                std::thread::spawn(move || (0..10).for_each(|i| store.set_setting(&format!("k{n}_{i}"), &round.to_string()).expect("saved")))
+            };
+            (0..4).map(save).collect::<Vec<_>>().into_iter().for_each(|t| t.join().unwrap());
+            let again = LocalAuthStore::open(&dir).unwrap();
+            assert!((0..4).all(|n| (0..10).all(|i| again.get_setting(&format!("k{n}_{i}")) == Some(round.to_string()))));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_videos_and_films_do_not_push_each_other_out() {
+        let entry = |platform: PlatformId, id: String, at: u64| HistoryEntry {
+            platform, item_id: id.clone(), title: id, cover_url: String::new(), episode_id: None, position_ms: 1, duration_ms: 2, updated_at_secs: at,
+        };
+        let count = |store: &LocalAuthStore, p: PlatformId| store.list_history(Some(p), usize::MAX).len();
+        let store = LocalAuthStore::in_memory();
+        store.upsert_history(entry(PlatformId::Renren, "film".into(), 1)).unwrap();
+        (0..600).for_each(|n| store.upsert_history(entry(PlatformId::Douyin, format!("s{n}"), 2 + n)).unwrap());
+        assert_eq!((count(&store, PlatformId::Renren), count(&store, PlatformId::Douyin)), (1, MOST_SHORTS));
+        assert_eq!(store.list_history(None, 1)[0].item_id, "s599");
+        (0..600).for_each(|n| store.upsert_history(entry(PlatformId::Bilibili, format!("b{n}"), 700 + n)).unwrap());
+        assert_eq!((count(&store, PlatformId::Bilibili), count(&store, PlatformId::Douyin)), (MOST_OTHERS, MOST_SHORTS));
+
+        // A backup keeps to it too: its newer short videos leave the older film.
+        let file = std::env::temp_dir().join(format!("flux_auth_trim_{}.json", std::process::id()));
+        store.export_to(&file, false).unwrap();
+        let other = LocalAuthStore::in_memory();
+        other.upsert_history(entry(PlatformId::Renren, "film".into(), 1)).unwrap();
+        (0..150).for_each(|n| other.upsert_history(entry(PlatformId::TikTok, format!("t{n}"), 2000 + n)).unwrap());
+        (0..499).for_each(|n| other.upsert_history(entry(PlatformId::Renren, format!("r{n}"), 2000 + n)).unwrap());
+        other.import_from(&file).unwrap();
+        assert_eq!((count(&other, PlatformId::TikTok), count(&other, PlatformId::Douyin)), (150, 50));
+        assert_eq!(count(&other, PlatformId::Renren) + count(&other, PlatformId::Bilibili), MOST_OTHERS);
+        let _ = fs::remove_file(file);
     }
 
     #[test]

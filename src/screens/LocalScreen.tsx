@@ -2,19 +2,20 @@ import { Text, View, effect } from "nsh";
 import { api } from "../bridge/engine";
 import { chosenIn, anyPicked, askFilters, groupsIn } from "../stores/filters";
 import { channel, lists, query } from "../stores/feeds";
-import { chooseComic, chooseComicFolder } from "../stores/comic";
+import { chooseComic, chooseComicFolder, comicOpening } from "../stores/comic";
 import { chooseFiles, chooseFolder, converts, folders, loadLocal, nameOf, removeFolder, scrapeItems, scrapedPosters, scraping } from "../stores/local";
 import { openVideo } from "../stores/player";
 import { FilterButton } from "../ui/filters";
 import { glass } from "../ui/glass";
 import { videoFace } from "../ui/items";
+import { getFfmpeg } from "../ui/system";
 import { BelowHeader, CardGrid, Header, IconButton, Logo, SearchBox, TextButton } from "../ui/kit";
 
 /** Said where a file may not play without it. */
 function NoConverter() {
   return converts() ? null : (
     <Text class="text-[12px] text-muted-foreground text-center" style={{ maxWidth: 460, lineHeight: 18, userSelect: "text" }}>
-      现在只能放 mp4、m4v 和 mov。想放 mkv、avi、flv 等格式，先在终端运行 brew install ffmpeg，再重新打开应用。
+      {`现在只能放 mp4、m4v 和 mov。想放 mkv、avi、flv 等格式，先${getFfmpeg()}，再重新打开应用。`}
     </Text>
   );
 }
@@ -72,8 +73,8 @@ export function LocalScreen() {
         <IconButton icon="file" label="打开文件" onPress={() => void chooseFiles()} />
         <IconButton icon="plus" label="添加文件夹" onPress={() => void chooseFolder()} />
         {folder() && !searched() ? <IconButton icon="trash" label="不再列出这个文件夹" onPress={() => removeFolder(folder())} /> : null}
-        <TextButton label="打开漫画" onPress={() => void chooseComic()} />
-        <TextButton label="漫画文件夹" onPress={() => void chooseComicFolder()} />
+        <TextButton label={comicOpening() ? "正在打开" : "打开漫画"} disabled={comicOpening()} onPress={() => void chooseComic()} />
+        <TextButton label="漫画文件夹" disabled={comicOpening()} onPress={() => void chooseComicFolder()} />
         {any() ? <TextButton label={scraping() ? "刮削中…" : "刮削海报墙"} disabled={scraping()} onPress={() => void scrapeItems(list().items())} /> : null}
         {any() ? <IconButton icon="refresh" label="刷新" onPress={() => list().reload()} /> : null}
       </Header>

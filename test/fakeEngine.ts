@@ -53,7 +53,7 @@ let asked = 0;
 const refuses = (id: string) => id === "ss-no" || (id === "ss-once" && asked++ > 0);
 const place = (site: string, name: string, platform: string, item_id: string) => ({ site, name, url: `https://${site}.example`, regions: platform ? [] : ["TW"], platform, item_id });
 
-const fake: Record<string, (...a: any[]) => unknown> = {
+export const fake: Record<string, (...a: any[]) => unknown> = {
   getSetting: (k: string) => ok(settings.get(k) ?? null),
   setSetting: (k: string, v: string) => (settings.set(k, v), ok(null)),
   setOverseasProxy: () => ok(null),
@@ -145,7 +145,7 @@ const fake: Record<string, (...a: any[]) => unknown> = {
     return ok({ items: chats.has(id) ? [{ time_ms: 0, text: `${chats.get(id)}有人说话`, color_rgb: 0xffffff, mode: 1 }] : [], state: "on" });
   },
   liveChatClose: (id: number) => void chats.delete(id),
-  liveResolve: async (_l, room) => ok({ session_id: "", url: `https://live/${room}.m3u8`, quality_label: "原画", ...plain }),
+  liveResolve: async (_l, room, _skip, quality) => ok({ session_id: "", url: `https://live/${room}${quality && `-${quality}`}.m3u8`, quality_label: quality === "hd" ? "高清" : "原画", ...plain, qualities: [{ id: "best", label: "原画", locked: false }, { id: "hd", label: "高清", locked: false }, { id: "vip", label: "蓝光", locked: true }] }),
   readerDiscover: async (_c, _chosen, page) =>
     ok(page > 1 ? [] : [{ id: "b1", title: "一本书", author: "作家", cover_url: "", summary: "", category: "", word_count: 1000000, status: "连载" }]),
   readerSearch: async () => ok([]),
@@ -221,6 +221,9 @@ const fake: Record<string, (...a: any[]) => unknown> = {
     return ok("d1");
   },
   listDownloads: () => ok(downloads),
+  pauseDownload: (id: string) => ((downloads = downloads.map((d) => (d.id === id ? { ...d, status: "paused" } : d))), ok(true)),
+  resumeDownload: async (id: string) => ((downloads = downloads.map((d) => (d.id === id ? { ...d, status: "completed", error: null } : d))), ok(true)),
+  storageWarning: () => ok(null),
   removeDownload: (id: string) => void (downloads = downloads.filter((d) => d.id !== id)),
 };
 

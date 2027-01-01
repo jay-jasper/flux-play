@@ -15,7 +15,7 @@ import {
 } from "../bridge/engine";
 import { injectPersonalNotesForCurrent } from "./entertainment";
 import { signIn, signedIn, SIGN_INS } from "./accounts";
-import { say, save, saved } from "./app";
+import { say, save, saveSoon, saved } from "./app";
 import { listsAuthors, type Author } from "./browse";
 import { download, isFavorite, lastSeen, record, toggleFavorite } from "./library";
 import { asksForBt, dropOpening, isBt, isTorrent, untilReady, withBt } from "./bt";
@@ -234,7 +234,6 @@ function takeOwn(platform: string) {
   rate.set(own.rate && RATES.includes(own.rate) ? own.rate : usualRate());
   fit.set(own.fit && FITS.some((k) => k.value === own.fit) ? own.fit : usualFit());
 }
-export const hasOwn = () => Object.keys(owns()).length > 0;
 export function forgetOwn() {
   save(OWN, "");
   takeOwn("");
@@ -326,6 +325,7 @@ export function restorePlayer() {
   danmakuOn.set(saved("danmaku") !== "off");
   subtitle.set(saved("subtitle"));
   localSubtitles.set(saved("local_subtitles") !== "off");
+  autoSkipIntro.set(saved("auto_skip_intro") === "1");
 }
 
 export function resetPlayer() {
@@ -399,6 +399,7 @@ function show(list: MediaItem[], at: number, options: OpenOptions = {}) {
   }
   opened.set([]);
   ownSubtitle.set(null);
+  onlineSubs.set([]);
   item.set(next);
   episodes.set([]);
   description.set("");
@@ -480,6 +481,8 @@ async function loadDanmaku(it: MediaItem, episode: string, mine: number) {
 }
 
 const OPENED = "file:";
+/** One found online: beside the files the user opened, for the episode it was chosen for. */
+const ONLINE = `${OPENED}online:`;
 export const isLocal = computed(() => item()?.platform === "local");
 export const subtitles = computed(() => [...opened(), ...(playable()?.subtitles ?? [])]);
 
@@ -506,7 +509,7 @@ async function loadSubtitle() {
   cues.set([]);
   if (!chosen?.url) return;
   try {
-    const all = await api.subtitle(chosen.lang.startsWith(OPENED) ? "local" : untracked(item)!.platform, chosen.url);
+    const all = await (chosen.lang.startsWith(ONLINE) ? api.downloadOnlineSubtitle(chosen.url) : api.subtitle(chosen.lang.startsWith(OPENED) ? "local" : untracked(item)!.platform, chosen.url));
     if (mine === run && untracked(shownSubtitle)?.url === chosen.url) cues.set(all);
   } catch (e) {
     say(`字幕没能加载：${message(e)}`);
@@ -553,7 +556,7 @@ export function shiftSubtitle(delta: number) {
 
 /** AniSkip OP/ED segments for the current episode. */
 export const skipSegments = signal<SkipSegment[]>([]);
-export const autoSkipIntro = signal(saved("auto_skip_intro") === "1");
+export const autoSkipIntro = signal(false);
 let skippedOnce = new Set<string>();
 
 export function toggleAutoSkipIntro() {
@@ -585,6 +588,7 @@ export async function searchOnlineSubtitles() {
   searchingSubs.set(true);
   try {
     const list = await api.searchOnlineSubtitles(it.title);
+    if (untracked(item)?.id !== it.id) return;
     onlineSubs.set(list);
     if (!list.length) say("未搜索到匹配的在线字幕");
   } catch (e) {
@@ -595,11 +599,15 @@ export async function searchOnlineSubtitles() {
 }
 
 export async function applyOnlineSubtitle(sub: OnlineSubtitle) {
+  const key = untracked(playingKey);
   try {
     const parsed = await api.downloadOnlineSubtitle(sub.url);
+    if (untracked(playingKey) !== key) return;
     if (!parsed.length) return say("该字幕文件解析为空");
+    const lang = ONLINE + sub.url;
+    opened.update((all) => [{ lang, label: sub.title, url: sub.url }, ...all.filter((s) => s.lang !== lang)]);
+    ownSubtitle.set(lang);
     cues.set(parsed);
-    subtitle.set(`online:${sub.title}`);
     say(`已挂载在线字幕：${sub.title}（${parsed.length} 条）`);
   } catch (e) {
     say(`字幕下载失败：${message(e)}`);
@@ -743,15 +751,19 @@ function savePosition() {
   const it = untracked(item);
   if (!it || !untracked(playable)) return;
   savedAt = untracked(position);
-  companion?.watched(it, untracked(episodeId), savedAt, untracked(duration));
+  const episode = untracked(episodeId);
+  const seen = lastSeen(it.platform, it.id);
+  // Left before it loaded, it is as long as it was the last time.
+  const total = untracked(duration) || ((seen?.episode_id ?? "") === episode ? (seen?.duration_ms ?? 0) / 1000 : 0);
+  companion?.watched(it, episode, savedAt, total);
   record({
     platform: it.platform,
     item_id: it.id,
     title: it.title,
     cover_url: it.cover_url,
-    episode_id: untracked(episodeId) || null,
+    episode_id: episode || null,
     position_ms: savedAt * 1000,
-    duration_ms: untracked(duration) * 1000,
+    duration_ms: total * 1000,
   });
 }
 
@@ -788,6 +800,8 @@ export function playEpisode(id: string) {
   savePosition();
   mendedAt = -1;
   again = false;
+  opened.update((all) => all.filter((s) => !s.lang.startsWith(ONLINE)));
+  ownSubtitle.update((own) => (own?.startsWith(ONLINE) ? null : own));
   void load(id, 0);
 }
 
@@ -919,11 +933,11 @@ export function seek(seconds: number) {
   else jumpTo(to);
 }
 
-export function setVolume(v: number) {
+export function setVolume(v: number, keep = save) {
   const to = Math.min(1, Math.max(0, v));
   volume.set(to);
   muted.set(to === 0);
-  save("volume", to.toFixed(2));
+  keep("volume", to.toFixed(2));
 }
 
 export function toggleMute() {
@@ -965,7 +979,7 @@ export function skip(seconds: number) {
 }
 
 export function louder(by: number) {
-  setVolume(untracked(volume) + by);
+  setVolume(untracked(volume) + by, saveSoon);
   flash(`音量 ${Math.round(untracked(volume) * 100)}%`);
 }
 
@@ -1132,7 +1146,6 @@ export function downloadCurrent() {
   if (!it || !p) return;
   if (untracked(isLocal)) return say("这个视频就在你的电脑里");
   if (p.page) return say("这个视频在网页里播放，不能下载");
-  if (!p.session_id && p.url.includes(".m3u8")) return say("分段视频（m3u8）暂不支持下载");
   const ep = untracked(episodes).find((e) => e.id === untracked(episodeId));
   void download(it.platform, it.id, untracked(episodeId), ep ? `${it.title} ${ep.title}` : it.title);
 }
@@ -1144,6 +1157,8 @@ onSilence("video", () => {
   }
 });
 
+/** The phone was told of what plays. */
+let told = false;
 // Phone Wireless Remote Control + Live Companion Subtitle Screen loop
 setInterval(() => {
   try {
@@ -1166,6 +1181,10 @@ setInterval(() => {
         subtitle_text: untracked(line),
         cues_nearby: nearby,
       });
+      told = true;
+    } else if (told) {
+      api.remoteUpdateNowPlaying(null);
+      told = false;
     }
     const cmds = api.remotePollPlayerCommands();
     for (const cmd of cmds) {

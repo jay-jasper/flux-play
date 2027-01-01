@@ -45,6 +45,11 @@ const SYNCED_KEYS = [
   "anime_sources",
   "office_skin",
 ];
+/** Who runs a comment server of their own may have its token as a short part of the address, which nothing tells from a name. */
+const PUBLIC_DANMAKU = /^https:\/\/api\.dandanplay\.net\/?$/;
+const mayGo = (k: string, v: string) => !textTells(v) && (k !== "danmaku_api" || PUBLIC_DANMAKU.test(v));
+/** The address of a service, and the key that is sent there. */
+const SENT_TO: Record<string, string> = { ai_base_url: "ai_api_key", ai_model: "ai_api_key", whisper_url: "whisper_key", whisper_model: "whisper_key" };
 
 export function restoreSync() {
   const k = saved("cloud_sync_kind");
@@ -126,7 +131,7 @@ export function buildBundle(cloud: Partial<CloudBundle> | null): { bundle: Cloud
   const prefs: Record<string, string> = {};
   for (const k of SYNCED_KEYS) {
     const v = k === "anime_seen" ? further(cloud?.prefs?.[k], saved(k)) : saved(k) || cloud?.prefs?.[k];
-    if (v && v !== "{}" && !textTells(v)) prefs[k] = v;
+    if (v && v !== "{}" && mayGo(k, v)) prefs[k] = v;
   }
   const mine = rulesOf(api.rulesExport());
   const others = rulesOf(cloud?.rulesJson).filter((r) => !mine.some((m) => m.name === r.name));
@@ -278,6 +283,8 @@ export const pullCloudSync = () =>
     takeStudy(bundle);
     for (const [k, v] of Object.entries(bundle.prefs ?? {})) {
       if (!SYNCED_KEYS.includes(k) || typeof v !== "string") continue;
+      // This computer's key would go to the other's service.
+      if (SENT_TO[k] && saved(SENT_TO[k])) continue;
       save(k, k === "anime_seen" ? further(saved(k), v) : v);
     }
     restoreSettings();

@@ -30,6 +30,8 @@ pub(super) const JS_PLAY: &str = "jsplay:";
 const JS_TIMEOUT: Duration = Duration::from_secs(16);
 /// How long it may run.
 const RUNS: Duration = Duration::from_secs(14);
+/// And for a search, where others wait behind it.
+const SEARCHES: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 /// So many run at once.
 const AT_ONCE: usize = 6;
 /// The most requests a call may make, and bytes each may bring.
@@ -236,7 +238,7 @@ pub(super) async fn search(rules: &Rules, rule: &Rule, words: &str) -> FluxResul
     } else {
         format!("searchResults({})", json!(words))
     };
-    let val = run_js(rules.scripts.clone(), rule, &invoke).await?;
+    let val = run_for(rules.scripts.clone(), rule, &invoke, SEARCHES).await?;
     let val = unwrap_json_string(val);
     let items = val.as_array().cloned().unwrap_or_default();
     let base = rule.get("/website");

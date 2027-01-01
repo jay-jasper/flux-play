@@ -314,6 +314,19 @@ impl Rules {
         Ok(count)
     }
 
+    /// After a backup was read over the settings: its rules join those in use. One of a name that
+    /// is here already stays as it is, as the backup's has no token.
+    pub fn join_saved(&self) -> FluxResult<()> {
+        let brought: Vec<Rule> = self.auth.get_setting(SETTING).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut all = self.rules();
+        for rule in brought {
+            if !all.iter().any(|r| same(r, &rule)) {
+                all.push(rule);
+            }
+        }
+        self.keep(all)
+    }
+
     async fn read(&self, what: &str) -> FluxResult<(Vec<Rule>, usize)> {
         // A list of rules may hold scripts: only what is no list is one itself.
         if serde_json::from_str::<Value>(what).is_err() {
@@ -534,8 +547,8 @@ impl Rules {
         serde_json::from_str(&page.body).map_err(|_| FluxError::ParseError("网站的回答不是 JSON，可能要先通过验证".to_string()))
     }
 
-    /// What all rules in use find. A slow or broken site does not hold back the others.
-    pub async fn search(&self, words: &str) -> Vec<MediaItem> {
+    /// What each rule in use finds. A slow or broken site does not hold back the others.
+    pub async fn search(&self, words: &str) -> Vec<FluxResult<Vec<MediaItem>>> {
         let gate = Semaphore::new(AT_ONCE);
         let rules: Vec<Rule> = self.rules().into_iter().filter(|r| !r.off).collect();
         let gate = &gate;
@@ -544,9 +557,9 @@ impl Rules {
                 let _turn = gate.acquire().await;
                 self.search_in(rule, words).await
             };
-            tokio::time::timeout(PATIENCE, ask).await.ok().and_then(Result::ok).unwrap_or_default()
+            tokio::time::timeout(PATIENCE, ask).await.map_err(super::late)?
         });
-        join_all(asks).await.into_iter().flatten().collect()
+        join_all(asks).await
     }
 
     /// Tests a single extractor expression (`css:` / `xpath:` / `json:` / `regex:`) against `url`.
@@ -716,8 +729,13 @@ impl Rules {
             return Ok(found);
         }
         // One of the user's services may have it already.
-        let direct = self.debrid.find(&self.router, &self.auth, &found.urls[0]).await;
-        Ok(direct.map_or(found, |url| stream(url, HashMap::new())))
+        match self.debrid.find(&self.router, &self.auth, &found.urls[0]).await {
+            None => Ok(found),
+            Some(Ok(url)) => Ok(stream(url, HashMap::new())),
+            Some(Err(e @ FluxError::InvalidArgument(_))) => Err(e),
+            // The torrent plays by itself; the player says why.
+            Some(Err(e)) => Ok(PlayableSource { quality_label: format!("BT（{e}）"), ..found }),
+        }
     }
 
     /// As `playback`, but nothing is asked of the user's services: for what is only checked.

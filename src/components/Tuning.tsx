@@ -10,6 +10,7 @@ import { FIELD, Icon, IconButton, Tabs, TextButton, Toggle, type Choice } from "
 import { Scrubber } from "../ui/Scrubber";
 import { clock } from "../utils/format";
 import { patternOf } from "../utils/danmaku";
+import { aiReady } from "./AiHelp";
 
 /** The settings of the player that can be changed while it plays: in its side panel, and in the app's settings. */
 
@@ -300,15 +301,11 @@ export function PictureTuning() {
   );
 }
 
-function PlayTuning() {
+/** What short videos have too. */
+export function PieceTuning() {
   const looping = () => tools.loopFrom() !== null;
-  const noteText = signal("");
   return (
     <View style={{ gap: 20 }}>
-      <Part title="倍速">
-        <Tabs items={RATES} value={String(player.rate())} onChange={(v) => player.setRate(Number(v))} />
-      </Part>
-      <SkipTuning />
       <Part title="反复看一段">
         <View class="flex-row items-center" style={{ gap: 8 }}>
           <TextButton icon="loop" label={!looping() ? "从这里开始" : tools.loopTo() === null ? "到这里为止" : "取消循环"} onPress={tools.markLoop} />
@@ -331,9 +328,23 @@ function PlayTuning() {
           </View>
         </Part>
       )}
+    </View>
+  );
+}
+
+export function BuddyTuning() {
+  const noteText = signal("");
+  const choose = (v: ent.BuddyPersona) => {
+    ent.buddyPersona.set(v);
+    if (v === "off") return player.flash("已关闭 AI 陪看搭子", 1400);
+    if (!untracked(aiReady)) return say("AI 陪看要先填 AI 密钥，到「设置 → AI 与学习」里填");
+    player.flash(`AI 陪看搭子已上线：${ent.BUDDY_PERSONAS.find((x) => x.value === v)?.title}`, 1400);
+  };
+  return (
+    <View>
       <Part title="AI 陪看和防剧透">
         <View style={{ gap: 8 }}>
-          <Tabs items={ent.BUDDY_PERSONAS.map((b) => ({ value: b.value, title: b.title }))} value={ent.buddyPersona()} onChange={(v) => { ent.buddyPersona.set(v as ent.BuddyPersona); player.flash(v === "off" ? "已关闭 AI 陪看搭子" : `AI 陪看搭子已上线：${ent.BUDDY_PERSONAS.find((x) => x.value === v)?.title}`, 1400); }} />
+          <Tabs items={ent.BUDDY_PERSONAS.map((b) => ({ value: b.value, title: b.title }))} value={ent.buddyPersona()} onChange={choose} />
           <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
             <Chip title="屏蔽含剧透词的弹幕" on={ent.spoilerShield()} onPress={ent.toggleSpoilerShield} />
           </View>
@@ -360,6 +371,19 @@ function PlayTuning() {
           </View>
         </View>
       </Part>
+    </View>
+  );
+}
+
+function PlayTuning() {
+  return (
+    <View style={{ gap: 20 }}>
+      <Part title="倍速">
+        <Tabs items={RATES} value={String(player.rate())} onChange={(v) => player.setRate(Number(v))} />
+      </Part>
+      <SkipTuning />
+      <PieceTuning />
+      <BuddyTuning />
       <Part title="智能跳片头 (AniSkip)">
         <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
           <Chip title={player.autoSkipIntro() ? "自动跳过 OP/ED：开" : "自动跳过 OP/ED：关"} on={player.autoSkipIntro()} onPress={player.toggleAutoSkipIntro} />
@@ -368,6 +392,15 @@ function PlayTuning() {
           </Text>
         </View>
       </Part>
+      <SubtitleSearch />
+      <SleepTuning />
+    </View>
+  );
+}
+
+export function SubtitleSearch() {
+  return (
+    <View>
       <Part title="在线字幕搜刮与偏移">
         <View style={{ gap: 8 }}>
           <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
@@ -388,7 +421,6 @@ function PlayTuning() {
           <Shift title="字幕微调" of={player.subtitleShift} />
         </View>
       </Part>
-      <SleepTuning />
     </View>
   );
 }

@@ -2,6 +2,8 @@ import { untracked } from "nsh";
 import { api, message, type MediaItem } from "../bridge/engine";
 import { openAnime } from "./anime";
 import { go, say } from "./app";
+import { COMIC } from "./comic";
+import { BOOK } from "./ebook";
 import { favorites, history } from "./library";
 import { openVideo } from "./player";
 
@@ -13,10 +15,10 @@ export async function spinBlindBox() {
     e.platform === "bangumi"
       ? { platform: e.platform, id: e.item_id, title: e.title, open: () => (go("anime"), openAnime(e.item_id)) }
       : video({ id: e.item_id, platform: e.platform, title: e.title, author: "", author_id: "", cover_url: e.cover_url, duration_secs: 0, like_count: 0, comment_count: 0, tags: [], episode_count: null });
-  // Novels, albums and live rooms are no videos.
+  // Novels, albums and live rooms are no videos, nor are the comics and books of this computer.
   const others = new Set(["mylive", "fanqie", "ximalaya", "podcast"]);
   const all = [...untracked(favorites).filter((f) => f.category === "video" || f.category === "drama").map(kept), ...untracked(history).slice(0, 30).map(kept)];
-  const pool = all.filter((p, i) => !others.has(p.platform) && all.findIndex((o) => o.platform === p.platform && o.id === p.id) === i);
+  const pool = all.filter((p, i) => !others.has(p.platform) && !p.id.startsWith(COMIC) && !p.id.startsWith(BOOK) && all.findIndex((o) => o.platform === p.platform && o.id === p.id) === i);
   if (pool.length === 0) {
     try {
       pool.push(...(await api.feed("bilibili", "", "", "")).items.map(video));

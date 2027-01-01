@@ -168,7 +168,7 @@ export interface FavoriteEntry {
   cover_url: string;
   added_at_secs: number;
 }
-export type DownloadStatus = "queued" | "downloading" | "completed" | "failed" | "cancelled";
+export type DownloadStatus = "queued" | "downloading" | "paused" | "completed" | "failed" | "cancelled";
 export interface DownloadTask {
   id: string;
   platform: string;
@@ -312,17 +312,6 @@ export interface OnlineSubtitle {
   format: string;
   url: string;
   source: string;
-}
-export interface ProbeResult {
-  ok: boolean;
-  ms: number;
-  status: number;
-}
-export interface RuleTestResult {
-  ok: boolean;
-  count: number;
-  matches: string[];
-  preview: string;
 }
 export interface CacheCategory {
   name: string;
@@ -556,8 +545,8 @@ export const api = {
   /** What was said since; waits for it a while. */
   chatNext: (id: number) => wait<{ items: DanmakuItem[]; state: "connecting" | "on" }>(native().liveChatNext(id)),
   chatClose: (id: number) => native().liveChatClose(id),
-  /** `skip`: how many of its lines were tried and did not play. */
-  liveResolve: (live: string, room: string, skip = 0) => wait<Playable>(native().liveResolve(live, room, skip)),
+  /** `skip`: how many of its lines were tried and did not play. The best quality for an empty one. */
+  liveResolve: (live: string, room: string, skip = 0, quality = "") => wait<Playable>(native().liveResolve(live, room, skip, quality)),
 
   books: (category: string, chosen: string, page: number) =>
     wait<Book[]>(native().readerDiscover(category, chosen, page)),
@@ -606,6 +595,10 @@ export const api = {
   download: (platform: string, id: string, episode: string, title: string) =>
     wait<unknown>(native().startDownload(platform, id, episode, title)),
   downloads: () => open<DownloadTask[]>(native().listDownloads()),
+  /** What was loaded stays; `resumeDownload` goes on from there. */
+  pauseDownload: (id: string) => open<boolean>(native().pauseDownload(id)),
+  /** Goes on with a paused one, or a failed one. */
+  resumeDownload: (id: string) => wait<boolean>(native().resumeDownload(id)),
   cancelDownload: (id: string) => void open(native().cancelDownload(id)),
   removeDownload: (id: string) => native().removeDownload(id),
   /** Empty for the usual one. */
@@ -622,6 +615,8 @@ export const api = {
     wait<Cue[]>(native().transcribeAudio(url, endpoint, apiKey, model, lang)),
   /** Saves what a page drew, a `data:` URL, as `saveFrame` does. */
   savePicture: (data: string, name: string) => open<string>(native().savePicture(data, name)),
+  /** Why what is saved now is lost at the end; `null` when all is well. */
+  storageWarning: () => open<string | null>(native().storageWarning()),
   paths: () => open<{ data_path: string; download_dir: string }>(native().paths()),
   torrentStats: (sessionId: string) => open<TorrentStats | null>(native().torrentStats(sessionId)),
   lanWebStatus: () => open<LanWebStatus>(native().lanWebStatus()),
@@ -649,9 +644,6 @@ export const api = {
   fetchSkipTimes: (title: string, episode: number) => wait<SkipSegment[]>(native().fetchSkipTimes(title, episode)),
   searchOnlineSubtitles: (query: string) => wait<OnlineSubtitle[]>(native().searchOnlineSubtitles(query)),
   downloadOnlineSubtitle: (url: string) => wait<Cue[]>(native().downloadOnlineSubtitle(url)),
-  probeUrlTtft: (url: string) => wait<ProbeResult>(native().probeUrlTtft(url)),
-  testRuleSelector: (url: string, mode: string, expr: string) =>
-    wait<RuleTestResult>(native().testRuleSelector(url, mode, expr)),
   exportClip: (url: string, startSec: number, durationSec: number, format: "gif" | "mp4", name: string) =>
     wait<string>(native().exportClip(url, startSec, durationSec, format, name)),
   cacheStats: () => wait<CacheStats>(native().cacheStats()),
@@ -662,7 +654,8 @@ export const api = {
     wait<string>(native().httpPostJson(url, body, JSON.stringify(headers))),
   scrapeLocalMetadata: (titles: string[]) =>
     wait<ScrapedMeta[]>(native().scrapeLocalMetadata(JSON.stringify(titles))),
-  remoteUpdateNowPlaying: (state: Record<string, unknown>) =>
+  /** `null` once nothing plays. */
+  remoteUpdateNowPlaying: (state: Record<string, unknown> | null) =>
     open<boolean>(native().remoteUpdateNowPlaying(JSON.stringify(state))),
   remotePollPlayerCommands: () => open<RemoteCommand[]>(native().remotePollPlayerCommands()),
   tunnelStatus: () => open<TunnelStatus>(native().tunnelStatus()),

@@ -3,11 +3,10 @@ import { Menu, Tray, type MenuItem } from "nsh/desktop";
 import trayIcon from "../../assets/icons/tray.svg";
 import { SCREEN_TITLES, go, hideNow, mainWindow, shortcutsOpen, type Screen } from "../stores/app";
 import * as audio from "../stores/audio";
-import * as live from "../stores/live";
 import { clickThrough, disguised, dockHidden, leaveDisguise, setClickThrough, setDockHidden } from "../stores/office";
 import * as player from "../stores/player";
 import { chooseFiles, chooseFolder } from "../stores/local";
-import { MAIN_SCREENS, stepPlaying, togglePlaying } from "./keys";
+import { MAIN_SCREENS, onNow, stepPlaying, togglePlaying } from "./keys";
 
 const GO_TO: Screen[] = ["home", ...MAIN_SCREENS, "anime", "podcast", "local", "sources"];
 
@@ -27,18 +26,14 @@ export function installMenus() {
       Tray.set({ icon: trayIcon, tooltip: "", menu: [...rescue, { label: "离开伪装", onSelect: leaveDisguise }, { type: "separator" }, { role: "quit", label: "退出" }] });
       return;
     }
-    const plays = player.item()
-      ? !player.paused()
-      : live.stageOpen()
-        ? !live.livePaused()
-        : audio.playing();
-    const any = player.item() !== null || live.stageOpen() || audio.track() !== null;
-    const title = player.item()?.title ?? (live.stageOpen() ? "直播" : (audio.track()?.title ?? "没有在播放"));
+    const now = onNow();
+    const title = now?.title ?? "没有在播放";
+    const steps = player.item() !== null || audio.track() !== null;
 
     const transport: MenuItem[] = [
-      { label: plays ? "暂停" : "播放", disabled: !any, onSelect: togglePlaying },
-      { label: "上一个", disabled: !any, onSelect: () => stepPlaying(-1) },
-      { label: "下一个", disabled: !any, onSelect: () => stepPlaying(1) },
+      { label: now?.plays ? "暂停" : "播放", disabled: !now, onSelect: togglePlaying },
+      { label: "上一个", disabled: !steps, onSelect: () => stepPlaying(-1) },
+      { label: "下一个", disabled: !steps, onSelect: () => stepPlaying(1) },
     ];
     Menu.setApplicationMenu([
       {

@@ -9,6 +9,8 @@ const calls: string[] = [];
 let cards: StudyCard[] = [];
 let version = 1;
 let meeting = false;
+let expired = false;
+let offered: Record<string, unknown>[] = [];
 let rules: Record<string, unknown>[] = [];
 let post: (url: string, body: string) => string = () => ok("{}");
 const wallpapers: string[] = [];
@@ -19,7 +21,7 @@ const answers: Record<string, (...a: any[]) => unknown> = {
   setSetting: (k: string, v: string) => (settings.set(k, v), ok(null)),
   setLogin: (p: string, cookie: string) => (calls.push(`login ${p} ${cookie}`), ok(null)),
   signOut: async () => ok(null),
-  account: async () => ok({ name: "甲", avatar: "", note: "" }),
+  account: async () => ok(expired ? null : { name: "甲", avatar: "", note: "" }),
   studyState: () => ok({ version, cards, gone: {}, log: { lastDay: "", streak: 0, todayCount: 0 } }),
   studyVersion: () => version,
   studyAdd: (json: string) => {
@@ -44,6 +46,9 @@ const answers: Record<string, (...a: any[]) => unknown> = {
   meetingAppRunning: async () => ok(meeting),
   visionPoll: () => ok({ running: false, events: [] }),
   visionStart: async () => ok("denied"),
+  tvSources: async () => ok({ sites: [], channel_count: 0, server: null, rules }),
+  tvPreviewRules: async (what: string) => ((offered = JSON.parse(what).rules), ok({ entries: offered, skipped: 0 })),
+  tvAddRules: (names: string) => ((rules = [...rules, ...offered.filter((r) => JSON.parse(names).includes(r.name))]), ok(1)),
   tvExportRules: () => ok(JSON.stringify({ fluxplay: "sources", rules })),
   httpPostJson: async (url: string, body: string) => post(url, body),
   setDesktopWallpaper: async (url: string) => (wallpapers.push(url), ok(url)),
@@ -62,14 +67,18 @@ useEngine(new Proxy({} as Record<string, unknown>, {
 }) as unknown as EngineLike);
 
 const accounts = await import("../src/stores/accounts");
+const ai = await import("../src/stores/ai");
 const app = await import("../src/stores/app");
 const { channelsOf } = await import("../src/stores/feeds");
 const player = await import("../src/stores/player");
 const live = await import("../src/stores/live");
+const entertainment = await import("../src/stores/entertainment");
 const office = await import("../src/stores/office");
 const radio = await import("../src/stores/radio");
 const wall = await import("../src/stores/wall");
 const voice = await import("../src/stores/voice");
+const searches = await import("../src/stores/searches");
+const { reloadSaved } = await import("../src/stores/settings");
 const sound = await import("../src/stores/sound");
 const study = await import("../src/stores/study");
 const sync = await import("../src/stores/sync");
@@ -171,6 +180,8 @@ test("no key, token or password goes into the cloud", async () => {
   settings.set("ui_ai_api_key", "ai-secret");
   settings.set("ui_whisper_url", "https://me:pass-secret@asr.example/v1");
   settings.set("ui_ai_model", "deepseek-chat");
+  // A server of one's own, with its token as a short part of the address.
+  settings.set("ui_danmaku_api", "https://dm.example/my-secret");
   rules = [
     { name: "公开站", rule: { searchURL: "https://a.example/s?key=@keyword", cookies: "quality=1080" } },
     { name: "网盘", rule: { url: "https://pan.example", token: "alist-secret" } },
@@ -184,6 +195,90 @@ test("no key, token or password goes into the cloud", async () => {
   expect(sent).toContain("deepseek-chat");
   expect(said()).toContain("3 个带密钥的片源没有上传");
   rules = [];
+  settings.set("ui_danmaku_api", "https://api.dandanplay.net");
+  expect(sync.buildBundle(null).bundle.prefs.danmaku_api).toBe("https://api.dandanplay.net");
+  settings.delete("ui_whisper_url");
+});
+
+test("a download from the cloud: no key goes to another's service, what is further stays, rules here stay", async () => {
+  const cloud = {
+    fluxplay: "cloud-sync-v1",
+    rulesJson: JSON.stringify({ fluxplay: "sources", rules: [{ name: "甲", rule: {} }, { name: "乙", rule: {} }] }),
+    prefs: { ai_base_url: "https://other.example/v1", ai_model: "other", whisper_url: "https://asr.example/v1", anime_seen: '{"1":{"n":2,"done":true},"3":{"n":4,"done":true}}', ai_api_key: "theirs" },
+  };
+  const mine = { name: "甲", rule: { token: "my-token" } };
+  rules = [mine];
+  settings.set("ui_ai_api_key", "my-key");
+  settings.set("ui_ai_base_url", "https://api.openai.com/v1");
+  settings.delete("ui_whisper_key");
+  settings.set("ui_anime_seen", '{"1":{"n":9,"done":true}}');
+  await online(() => ({ body: cloud }), sync.pullCloudSync);
+  expect([settings.get("ui_ai_base_url"), ai.aiBaseUrl(), settings.get("ui_ai_api_key")]).toEqual(["https://api.openai.com/v1", "https://api.openai.com/v1", "my-key"]);
+  // There is no key here for this one.
+  expect(ai.whisperUrl()).toBe("https://asr.example/v1");
+  expect(JSON.parse(settings.get("ui_anime_seen")!)).toEqual({ 1: { n: 9, done: true }, 3: { n: 4, done: true } });
+  expect(rules).toEqual([mine, { name: "乙", rule: {} }]);
+  rules = [];
+});
+
+test("the AI's key is kept as it is typed, and a try says why it does not answer", async () => {
+  for (const k of ["ui_ai_api_key", "ui_ai_base_url", "ui_ai_model"]) settings.delete(k);
+  ai.restoreAi();
+  calls.length = 0;
+  for (const typed of ["s", "sk", " sk-new "]) ai.aiApiKey.set(typed);
+  await new Promise((r) => setTimeout(r, 500));
+  expect([settings.get("ui_ai_api_key"), calls.filter((c) => c.startsWith("set "))]).toEqual(["sk-new", ["set ui_ai_api_key"]]);
+  let answer = { ok: true, why: "" };
+  const asked = await online(() => ({ status: 401, body: "bad key" }), async () => (answer = await ai.testAi()));
+  expect([asked[0]!.url, asked[0]!.headers.Authorization]).toEqual(["https://api.deepseek.com/v1/chat/completions", "Bearer sk-new"]);
+  expect([answer.ok, answer.why.includes("401")]).toEqual([false, true]);
+  await online(() => ({ body: { choices: [{ message: { content: "ok" } }] } }), async () => (answer = await ai.testAi()));
+  expect(answer).toEqual({ ok: true, why: "" });
+});
+
+test("a backup that was read in shows at once in every setting", async () => {
+  settings.set("ui_auto_skip_intro", "1");
+  settings.set("ui_spoiler_shield_v1", "1");
+  await reloadSaved();
+  expect([player.autoSkipIntro(), entertainment.spoilerShield()]).toEqual([true, true]);
+  settings.delete("ui_auto_skip_intro");
+  settings.delete("ui_spoiler_shield_v1");
+  await reloadSaved();
+  expect(player.autoSkipIntro()).toBe(false);
+});
+
+test("all that was searched is forgotten, also for stations and wallpapers", () => {
+  for (const where of ["bilibili", "live", "home", "radio", "wallpaper"]) searches.remember(where, "词");
+  searches.forgetAllSearches();
+  for (const where of ["bilibili", "live", "home", "radio", "wallpaper"]) expect([searches.recent(where), settings.get(`ui_searches_${where}`)]).toEqual([[], "[]"]);
+});
+
+test("a login that expired while in use is asked about, and signing in is offered", async () => {
+  await accounts.welcome("bilibili");
+  const why = "哔哩哔哩的登录过期了：登录过期";
+  expect(accounts.wantsSignIn(why, "bilibili")).toBe(false);
+  await new Promise((r) => setTimeout(r, 20));
+  // It was good after all: nothing is offered, and it is not asked again and again.
+  const before = calls.filter((c) => c === "account").length;
+  expect(accounts.wantsSignIn(why, "bilibili")).toBe(false);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(calls.filter((c) => c === "account")).toHaveLength(before);
+  await accounts.welcome("douyin");
+  expired = true;
+  expect(accounts.wantsSignIn(why, "douyin")).toBe(false);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(accounts.wantsSignIn(why, "douyin")).toBe(true);
+  expired = false;
+  await accounts.signOut("bilibili");
+  await accounts.signOut("douyin");
+});
+
+test("one press heard by the system and by the window turns each once", () => {
+  for (const key of ["office", "through", "disguise"] as const) (office.ON_HOTKEY[key](), office.ON_HOTKEY[key]());
+  expect([office.officeMode(), office.clickThrough(), office.disguised()]).toEqual([true, false, true]);
+  office.leaveDisguise();
+  office.toggleOfficeMode();
+  expect(["⇧⌘H", "Ctrl+Shift+H"]).toContain(office.hotkeyName("mod+shift+h"));
 });
 
 test("Anki says no inside an answer of 200: the card is not taken for sent", async () => {

@@ -109,7 +109,7 @@ impl MediaProvider for HongguoProvider {
             supports_danmaku: true,
             supports_subtitles: false,
             supports_download: true,
-            supports_login: false,
+            supports_login: true,
             route_policy: Some(RoutePolicy::Direct),
         }
     }

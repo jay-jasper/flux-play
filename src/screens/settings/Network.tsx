@@ -1,7 +1,8 @@
 import { unreached } from "../../stores/reach";
-import { Clipboard, Text, View, openUrl, signal } from "nsh";
+import { Clipboard, Text, View, openUrl, signal, untracked, type InputRef } from "nsh";
 import { Input } from "nsh/base";
 import { api, message } from "../../bridge/engine";
+import { QrCode } from "../../components/QrCode";
 import { PLATFORM_NAMES, save, saved, say } from "../../stores/app";
 import { FIELD, Logo, SecretField, TextButton } from "../../ui/kit";
 import { Group, attempt, told } from "./parts";
@@ -55,19 +56,36 @@ export function Network() {
     }),
   );
   const tunBusy = signal(false);
+  /** The public tunnel was asked for: it takes a PIN of at least that length. */
+  const askedTunnel = signal(false);
+  const PIN_LEAST = 6;
+  const pinShort = () => [...lanPin().trim()].length < PIN_LEAST;
+  let pinField: InputRef | null = null;
+
+  async function startLan() {
+    const port = Math.max(1024, Math.min(65535, Number.parseInt(untracked(lanPort).trim(), 10) || 18999));
+    const pin = untracked(lanPin).trim();
+    lanStatus.set(await api.lanWebStart(port, pin));
+    // Kept once it runs with them: what is saved tells which PIN that is.
+    save("lan_web_port", String(port));
+    save("lan_web_pin", pin);
+  }
 
   async function startTunnel(provider: "cloudflared" | "tailscale") {
+    askedTunnel.set(true);
+    if (untracked(pinShort)) {
+      pinField?.focus();
+      return say(`公网访问要先在上面设一个至少 ${PIN_LEAST} 位的 PIN 码`);
+    }
     tunBusy.set(true);
     try {
-      // Started again when a PIN was filled in after it began running without one.
-      if (!lanStatus().running || (lanPin().trim() && !lanStatus().has_pin)) {
-        save("lan_web_pin", lanPin().trim());
-        const portNum = Math.max(1024, Math.min(65535, Number.parseInt(lanPort().trim(), 10) || 18999));
-        lanStatus.set(await api.lanWebStart(portNum, lanPin().trim()));
-      }
+      // Started again when another PIN was filled in since.
+      const ran = untracked(lanStatus).running;
+      const anew = !ran || !untracked(lanStatus).has_pin || untracked(lanPin).trim() !== saved("lan_web_pin");
+      if (anew) await startLan();
       const st = await api.tunnelStart(provider);
       tunStatus.set(st);
-      say(`公网安全隧道已开启：${st.url}`);
+      say(`公网隧道已开启：${st.url}${ran && anew ? "。PIN 码换了，手机上要重新输入" : ""}`);
     } catch (e) {
       say(message(e));
     } finally {
@@ -88,12 +106,8 @@ export function Network() {
         tunStatus.set(api.tunnelStatus());
         say("局域网 Web 服务已停止");
       } else {
-        const portNum = Math.max(1024, Math.min(65535, Number.parseInt(lanPort().trim(), 10) || 18999));
-        save("lan_web_port", String(portNum));
-        save("lan_web_pin", lanPin().trim());
-        const st = await api.lanWebStart(portNum, lanPin().trim());
-        lanStatus.set(st);
-        say(`局域网 Web 已启动：${st.url}`);
+        await startLan();
+        say(`局域网 Web 已启动：${lanStatus().url}`);
       }
     } catch (e) {
       say(message(e));
@@ -111,7 +125,7 @@ export function Network() {
           </Text>
           <View class="flex-row items-center gap-2">
             <Input class={FIELD} accessibilityLabel="端口" placeholder="端口（默认 18999）" value={lanPort()} onChange={(e) => lanPort.set(e.value)} />
-            <SecretField label="访问 PIN 码" placeholder="PIN 码，可以不设" value={lanPin()} onChange={(v) => lanPin.set(v)} />
+            <SecretField label="访问 PIN 码" placeholder={`PIN 码，公网访问至少 ${PIN_LEAST} 位`} value={lanPin()} onChange={(v) => lanPin.set(v)} wrong={askedTunnel() && pinShort()} input={(r) => (pinField = r)} />
             <TextButton
               kind={lanStatus().running ? undefined : "primary"}
               label={lanBusy() ? "请稍等" : lanStatus().running ? "停止服务" : "开启服务"}
@@ -119,12 +133,21 @@ export function Network() {
               onPress={() => void toggleLanWeb()}
             />
           </View>
+          {askedTunnel() && pinShort() ? <Text class="text-[12px] text-destructive">{`公网访问要至少 ${PIN_LEAST} 位的 PIN 码。`}</Text> : null}
           {() =>
             lanStatus().running ? (
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <Text class="flex-1 text-[13px] font-medium text-primary">{`${lanStatus().url}${lanStatus().has_pin ? "（已启用 PIN 保护）" : ""}`}</Text>
-                <TextButton label="复制地址" onPress={() => void Clipboard.writeText(lanStatus().url).then(() => say("局域网地址已复制"))} />
-                <TextButton label="在浏览器打开" onPress={() => void openUrl(lanStatus().url)} />
+              <View class="flex-row items-center" style={{ gap: 16 }}>
+                <QrCode svg={lanStatus().qr_svg} label="局域网地址的二维码" />
+                <View class="flex-1" style={{ gap: 8 }}>
+                  <Text class="text-[13px] font-medium text-primary" style={{ userSelect: "text" }}>{lanStatus().url}</Text>
+                  <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
+                    {lanStatus().has_pin ? "用手机相机扫一扫，再输入 PIN 码。" : "用手机相机扫一扫就能打开。没有设 PIN 码，同一网络里的人也都能打开；要设的话，先停止服务，填好再开启。"}
+                  </Text>
+                  <View class="flex-row" style={{ gap: 8 }}>
+                    <TextButton label="复制地址" onPress={() => void Clipboard.writeText(lanStatus().url).then(() => say("局域网地址已复制"))} />
+                    <TextButton label="在浏览器打开" onPress={() => void openUrl(lanStatus().url)} />
+                  </View>
+                </View>
               </View>
             ) : null
           }
@@ -133,7 +156,7 @@ export function Network() {
       <Group title="公网访问">
         <View style={{ paddingTop: 4, paddingBottom: 16, gap: 10 }}>
           <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
-            出门在外也能用手机浏览器安全连接家里电脑的 4K 本地片库、BT 缓存、AI 生词本与一起看房间。PIN 码可以不设，长度不限；不设时，拿到公网链接的人都能访问。
+            {`出门在外也能用手机浏览器看家里电脑上的片库、BT 缓存、生词本和一起看房间。链接在公网上谁都能打开，只靠 PIN 码挡着：先在上面设一个至少 ${PIN_LEAST} 位、别人猜不到的。`}
           </Text>
           <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
             {tunStatus().running ? (
@@ -147,10 +170,15 @@ export function Network() {
           </View>
           <Text class="text-[12px] text-muted-foreground">{tunStatus().note}</Text>
           {tunStatus().running ? (
-            <View class="flex-row items-center" style={{ gap: 8 }}>
-              <Text class="flex-1 text-[13px] font-medium text-primary" style={{ userSelect: "text" }}>{tunStatus().url}</Text>
-              <TextButton label="复制公网链接" onPress={() => void Clipboard.writeText(tunStatus().url).then(() => say("公网链接已复制"))} />
-              <TextButton label="打开" onPress={() => void openUrl(tunStatus().url)} />
+            <View class="flex-row items-center" style={{ gap: 16 }}>
+              <QrCode svg={tunStatus().qr_svg} label="公网链接的二维码" />
+              <View class="flex-1" style={{ gap: 8 }}>
+                <Text class="text-[13px] font-medium text-primary" style={{ userSelect: "text" }}>{tunStatus().url}</Text>
+                <View class="flex-row" style={{ gap: 8 }}>
+                  <TextButton label="复制公网链接" onPress={() => void Clipboard.writeText(tunStatus().url).then(() => say("公网链接已复制"))} />
+                  <TextButton label="打开" onPress={() => void openUrl(tunStatus().url)} />
+                </View>
+              </View>
             </View>
           ) : null}
         </View>

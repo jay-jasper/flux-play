@@ -53,9 +53,15 @@ export const isIncognito = () => untracked(incognito) || untracked(officeMode);
 
 /** Three keys at once, which neither the menus nor browsers and editors use. */
 export const HOTKEYS = { disguise: "ctrl+alt+w", office: "ctrl+alt+o", through: "ctrl+alt+p" } as const;
-/** A key of `HOTKEYS` as this system writes it. */
-export const hotkeyName = (key: string) =>
-  key.split("+").map((k) => (platform.os === "macos" ? { ctrl: "⌃", alt: "⌥" }[k] ?? k.toUpperCase() : k.length > 1 ? k[0]!.toUpperCase() + k.slice(1) : k.toUpperCase())).join(platform.os === "macos" ? "" : "+");
+/** In the order in which a Mac writes them. */
+const MAC_SIGNS: Record<string, string> = { ctrl: "⌃", alt: "⌥", shift: "⇧", mod: "⌘" };
+/** A keystroke as `keymap` takes it, such as `mod+shift+h`, as this system writes it. */
+export function hotkeyName(keystroke: string): string {
+  const keys = keystroke.split("+");
+  if (platform.os !== "macos") return keys.map((k) => (k === "mod" ? "Ctrl" : k[0]!.toUpperCase() + k.slice(1))).join("+");
+  const held = Object.keys(MAC_SIGNS).filter((k) => keys.includes(k));
+  return held.map((k) => MAC_SIGNS[k]).join("") + keys.filter((k) => !(k in MAC_SIGNS)).join("").toUpperCase();
+}
 
 let watching = false;
 /** Takes over what is saved, at the start and after a backup was read. */
@@ -246,7 +252,6 @@ export function toggleOfficeMode() {
 
 /** What comes back with the window. */
 let after = { play: false, pip: false };
-let turnedAt = 0;
 
 /** Everything stops, and a screen that looks like work covers the window. */
 export function enterDisguise() {
@@ -270,17 +275,27 @@ export function leaveDisguise() {
   if (after.play && untracked(player.paused)) player.togglePlay();
 }
 
-export function toggleDisguise() {
-  // The system and the window may both hear the same press.
-  if (Date.now() - turnedAt < 150) return;
-  turnedAt = Date.now();
-  if (untracked(disguised)) leaveDisguise();
-  else enterDisguise();
+export const toggleDisguise = () => (untracked(disguised) ? leaveDisguise() : enterDisguise());
+
+/** The system and the window may both hear the same press. */
+function once(does: () => void) {
+  let at = 0;
+  return () => {
+    if (Date.now() - at < 150) return;
+    at = Date.now();
+    does();
+  };
 }
+/** What the keys of `HOTKEYS` do. Under the disguise only the one that leaves it is heard. */
+export const ON_HOTKEY: Record<keyof typeof HOTKEYS, () => void> = {
+  disguise: once(toggleDisguise),
+  office: once(() => untracked(disguised) || toggleOfficeMode()),
+  through: once(() => untracked(disguised) || toggleClickThrough()),
+};
 
 /** Lets the keys work while other apps are in front, or gives them back. */
 export async function setGlobalKeys(on: boolean) {
-  const keys: [string, () => void][] = [[HOTKEYS.disguise, toggleDisguise], [HOTKEYS.office, toggleOfficeMode], [HOTKEYS.through, toggleClickThrough]];
+  const keys = (["disguise", "office", "through"] as const).map((k): [string, () => void] => [HOTKEYS[k], ON_HOTKEY[k]]);
   const giveBack = () => keys.forEach(([key]) => GlobalShortcut.unregister(key));
   if (!on) {
     giveBack();

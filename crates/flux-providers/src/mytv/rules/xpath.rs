@@ -33,8 +33,8 @@ struct Step {
 
 #[derive(Debug, Clone)]
 enum Expr {
-    Or(Box<Expr>, Box<Expr>),
-    And(Box<Expr>, Box<Expr>),
+    Or(Vec<Expr>),
+    And(Vec<Expr>),
     Compare(&'static str, Box<Expr>, Box<Expr>),
     Num(f64),
     Str(String),
@@ -75,8 +75,12 @@ impl Value {
     }
 }
 
+/// How deep brackets may stand in each other: both reading and asking go down once for each.
+const DEEPEST: usize = 64;
+
 struct Reader<'a> {
     rest: &'a str,
+    depth: usize,
 }
 
 impl Reader<'_> {
@@ -173,18 +177,23 @@ impl Reader<'_> {
     }
 
     fn or(&mut self) -> Option<Expr> {
-        let mut left = self.and()?;
-        while self.word("or") {
-            left = Expr::Or(Box::new(left), Box::new(self.and()?));
+        if self.depth == DEEPEST {
+            return None;
         }
-        Some(left)
+        self.depth += 1;
+        let mut any = vec![self.and()?];
+        while self.word("or") {
+            any.push(self.and()?);
+        }
+        self.depth -= 1;
+        Some(if any.len() > 1 { Expr::Or(any) } else { any.remove(0) })
     }
     fn and(&mut self) -> Option<Expr> {
-        let mut left = self.compare()?;
+        let mut all = vec![self.compare()?];
         while self.word("and") {
-            left = Expr::And(Box::new(left), Box::new(self.compare()?));
+            all.push(self.compare()?);
         }
-        Some(left)
+        Some(if all.len() > 1 { Expr::And(all) } else { all.remove(0) })
     }
     fn compare(&mut self) -> Option<Expr> {
         let left = self.one()?;
@@ -235,7 +244,7 @@ pub struct XPath(Vec<Vec<Step>>);
 impl XPath {
     pub fn new(text: &str) -> FluxResult<Self> {
         let bad = || FluxError::ParseError(format!("规则里的 XPath 不支持：{text}"));
-        let mut reader = Reader { rest: text };
+        let mut reader = Reader { rest: text, depth: 0 };
         let mut any = vec![];
         loop {
             any.push(reader.path().ok_or_else(bad)?);
@@ -313,8 +322,8 @@ fn ask(expr: &Expr, of: ElementRef, at: usize, last: usize) -> Value {
     match expr {
         Expr::Num(n) => Value::Num(*n),
         Expr::Str(s) => Value::Str(s.clone()),
-        Expr::Or(a, b) => Value::Bool(get(a).holds() || get(b).holds()),
-        Expr::And(a, b) => Value::Bool(get(a).holds() && get(b).holds()),
+        Expr::Or(any) => Value::Bool(any.iter().any(|e| get(e).holds())),
+        Expr::And(all) => Value::Bool(all.iter().all(|e| get(e).holds())),
         Expr::Path(steps) => {
             let (found, what) = walk(of, steps);
             Value::Each(
@@ -396,5 +405,18 @@ mod tests {
         }
         assert!(XPath::new("//div[").is_err());
         assert!(XPath::new("//div[last()-1]").is_err());
+    }
+
+    #[test]
+    fn too_many_brackets_are_refused_and_do_not_end_the_app() {
+        for open in ["(", "a[", "not("] {
+            assert!(XPath::new(&format!("//a[{}", open.repeat(60_000))).is_err());
+        }
+        let nested = |n: usize| format!("//a[{}1{}]", "(".repeat(n), ")".repeat(n));
+        assert!(XPath::new(&nested(60)).is_ok());
+        assert!(XPath::new(&nested(64)).is_err());
+        let page = Html::parse_document("<a>x</a>");
+        let long = XPath::new(&format!("//a[@b{}]", " or @b".repeat(60_000))).unwrap();
+        assert!(long.all(page.root_element()).is_empty());
     }
 }

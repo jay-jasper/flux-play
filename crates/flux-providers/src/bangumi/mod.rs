@@ -128,11 +128,15 @@ impl BangumiProvider {
     }
 }
 
-fn paged(json: &Value, from: u32) -> FeedPage {
+fn paged(json: &Value, from: u32) -> FluxResult<FeedPage> {
+    if json.get("data").is_none() {
+        let why = first_text(json, &["/description", "/title"]);
+        return Err(FluxError::Network(format!("Bangumi 没有给出列表{}{why}", if why.is_empty() { "" } else { "：" })));
+    }
     let all = list(json, "/data");
     let to = from + all.len() as u32;
     let has_more = !all.is_empty() && u64::from(to) < number(json, "/total");
-    FeedPage { items: all.iter().filter_map(parse_subject).collect(), next_cursor: has_more.then(|| to.to_string()), has_more }
+    Ok(FeedPage { items: all.iter().filter_map(parse_subject).collect(), next_cursor: has_more.then(|| to.to_string()), has_more })
 }
 
 #[async_trait]
@@ -164,7 +168,7 @@ impl MediaProvider for BangumiProvider {
                 path.push_str(&format!("&{key}={}", encode(value)));
             }
         }
-        Ok(paged(&self.get(&path).await?, from))
+        paged(&self.get(&path).await?, from)
     }
 
     async fn search(&self, req: SearchRequest) -> FluxResult<FeedPage> {
@@ -173,7 +177,7 @@ impl MediaProvider for BangumiProvider {
         let url = format!("{API}/v0/search/subjects?limit={PAGE}&offset={from}");
         let resp = self.router.post_json(ROUTE, &url, &body, &options()).await?;
         let json: Value = serde_json::from_slice(&resp.body).map_err(|e| FluxError::ParseError(e.to_string()))?;
-        Ok(paged(&json, from))
+        paged(&json, from)
     }
 
     async fn get_detail(&self, item_id: &str) -> FluxResult<MediaDetail> {
@@ -246,5 +250,12 @@ mod tests {
         assert_eq!((d.extra["weekday"].as_str(), d.extra["names"].as_str(), d.extra["episodes"].as_str()), ("星期五", "Frieren", "28"));
         assert_eq!(d.description, "一\n二");
         assert!(this_year() >= 2026);
+    }
+
+    #[test]
+    fn a_refusal_is_no_empty_list() {
+        let refused = paged(&serde_json::json!({ "title": "Bad Request", "description": "sort is wrong" }), 0);
+        assert!(refused.unwrap_err().to_string().contains("sort is wrong"));
+        assert!(paged(&serde_json::json!({ "data": [], "total": 0 }), 0).unwrap().items.is_empty());
     }
 }

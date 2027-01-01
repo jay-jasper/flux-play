@@ -1,0 +1,2 @@
+import "./fakeFaults";
+import "../App";

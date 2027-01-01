@@ -165,5 +165,21 @@ export async function signOut(platform: string) {
   say(`已退出${PLATFORM_NAMES[platform]}`);
 }
 
+/** When each platform was asked because it called its login expired. */
+const askedAt: Record<string, number> = {};
+/** A platform calls a login expired that was good: once it is found to be, signing in is offered. */
+function askAgain(platform: string) {
+  const state = accountOf(platform)?.state;
+  if ((state !== "valid" && state !== "unknown") || Date.now() - (askedAt[platform] ?? 0) < 60_000) return;
+  askedAt[platform] = Date.now();
+  // What shows the error asks this while it is drawn.
+  setTimeout(() => void checkAccount(platform));
+}
+
 /** Whether signing in to `platform` answers this error of the engine. */
-export const wantsSignIn = (error: string, platform = "") => error.startsWith("需要登录") && platform in SIGN_INS && !signedIn(platform);
+export function wantsSignIn(error: string, platform = ""): boolean {
+  const expired = error.includes("登录过期");
+  if (!(platform in SIGN_INS) || !(expired || error.startsWith("需要登录"))) return false;
+  if (expired) askAgain(platform);
+  return !signedIn(platform);
+}

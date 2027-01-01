@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 
 use flux_core::{FluxError, FluxResult};
-use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::json::{list, text};
+use crate::xml;
 
 use super::read::{escape, is_video, said};
 use super::{Format, Line, Rule, Rules, nothing};
@@ -253,7 +253,7 @@ fn parse_play_road(road: &str) -> Line {
 }
 
 fn is_maccms_xml(body: &str) -> bool {
-    let mut reader = Reader::from_str(body);
+    let mut reader = xml::reader(body);
     let mut has_rss = false;
     let mut has_cms_tag = false;
     let mut buf = Vec::new();
@@ -278,8 +278,8 @@ fn is_maccms_xml(body: &str) -> bool {
     false
 }
 
-fn parse_xml_search(body: &str) -> FluxResult<Vec<(String, String, String)>> {
-    let mut reader = Reader::from_str(body);
+pub(super) fn parse_xml_search(body: &str) -> FluxResult<Vec<(String, String, String)>> {
+    let mut reader = xml::reader(body);
     let mut buf = Vec::new();
     let mut in_video = false;
     let mut field = String::new();
@@ -299,18 +299,8 @@ fn parse_xml_search(body: &str) -> FluxResult<Vec<(String, String, String)>> {
                     field = tag;
                 }
             }
-            Ok(Event::Text(e)) if in_video && !field.is_empty() => {
-                if let Ok(t) = e.unescape() {
-                    match field.as_str() {
-                        "id" => id.push_str(&t),
-                        "name" => name.push_str(&t),
-                        "pic" => pic.push_str(&t),
-                        _ => {}
-                    }
-                }
-            }
-            Ok(Event::CData(e)) if in_video && !field.is_empty() => {
-                let t = String::from_utf8_lossy(e.as_ref());
+            Ok(e @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_video && !field.is_empty() => {
+                let t = xml::said(&e).unwrap_or_default();
                 match field.as_str() {
                     "id" => id.push_str(&t),
                     "name" => name.push_str(&t),
@@ -339,8 +329,8 @@ fn parse_xml_search(body: &str) -> FluxResult<Vec<(String, String, String)>> {
     Ok(out)
 }
 
-fn parse_xml_episodes(body: &str) -> FluxResult<Vec<Line>> {
-    let mut reader = Reader::from_str(body);
+pub(super) fn parse_xml_episodes(body: &str) -> FluxResult<Vec<Line>> {
+    let mut reader = xml::reader(body);
     let mut buf = Vec::new();
     let mut in_video = false;
     let mut in_dd = false;
@@ -358,14 +348,7 @@ fn parse_xml_episodes(body: &str) -> FluxResult<Vec<Line>> {
                     current.clear();
                 }
             }
-            Ok(Event::Text(e)) if in_dd => {
-                if let Ok(t) = e.unescape() {
-                    current.push_str(&t);
-                }
-            }
-            Ok(Event::CData(e)) if in_dd => {
-                current.push_str(&String::from_utf8_lossy(e.as_ref()));
-            }
+            Ok(e @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_dd => current.extend(xml::said(&e)),
             Ok(Event::End(e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
                 if tag == "dd" && in_dd {

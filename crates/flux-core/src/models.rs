@@ -439,6 +439,8 @@ pub struct LiveStreamSource {
     pub stream_urls: Vec<String>,
     pub headers: HashMap<String, String>,
     pub quality_label: String,
+    /// Best first; empty where the platform does not let choose.
+    pub qualities: Vec<QualityOption>,
     pub danmaku_ws_url: Option<String>,
 }
 
@@ -512,27 +514,6 @@ pub struct AudioStreamSource {
     pub headers: HashMap<String, String>,
     pub mime_type: String,
     pub transcript: Option<String>,
-}
-
-// --- Plugin Models ---
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginManifest {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub group: ModeGroup,
-    pub min_core_version: String,
-    pub allowed_hosts: Vec<String>,
-    pub entry: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginState {
-    pub manifest: PluginManifest,
-    pub enabled: bool,
-    pub installed: bool,
 }
 
 #[cfg(test)]

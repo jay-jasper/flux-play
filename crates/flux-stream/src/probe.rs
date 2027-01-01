@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use flux_core::{FluxError, FluxResult};
+use flux_core::{FluxError, FluxResult, GET_FFMPEG};
 use serde_json::Value;
 use tokio::process::Command;
 
@@ -14,7 +14,7 @@ use tokio::process::Command;
 pub fn tool(name: &str) -> Option<PathBuf> {
     let on_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     let usual = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from);
-    usual.into_iter().chain(on_path).map(|d| d.join(name)).find(|p| p.is_file())
+    usual.into_iter().chain(on_path).map(|d| d.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.is_file())
 }
 
 pub fn has_ffmpeg() -> bool {
@@ -23,7 +23,7 @@ pub fn has_ffmpeg() -> bool {
 
 /// Runs a program of FFmpeg and gives what it wrote.
 pub async fn run_tool(name: &str, args: &[&str], limit: Duration) -> FluxResult<Vec<u8>> {
-    let path = tool(name).ok_or_else(|| FluxError::NotFound("没有找到 ffmpeg，请先安装（brew install ffmpeg）".to_string()))?;
+    let path = tool(name).ok_or_else(|| FluxError::NotFound(format!("没有找到 ffmpeg，请先安装（{GET_FFMPEG}）")))?;
     let work = Command::new(path).args(args).stdin(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).output();
     let out = tokio::time::timeout(limit, work)
         .await

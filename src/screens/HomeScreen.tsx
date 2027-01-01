@@ -2,6 +2,7 @@ import { Scroll, Text, View, computed, effect, untracked, windowSize } from "nsh
 import { Button } from "nsh/base";
 import { api } from "../bridge/engine";
 import { PLATFORM_NAMES } from "../stores/app";
+import { spinBlindBox } from "../stores/blindbox";
 import { openProxy, unreached } from "../stores/reach";
 import { searchOn } from "../stores/feeds";
 import { askSources, foundShelves, homeKind, homeShelves, homeWords, pageOnly, type Kind, type Shelf } from "../stores/home";
@@ -135,6 +136,7 @@ function Front() {
       <View class="items-center" style={{ paddingTop: 88, paddingBottom: 40, gap: 24, paddingLeft: roomLeft(), paddingRight: roomRight() }}>
         <Text class="text-[34px] font-bold text-foreground" style={{ lineHeight: 44, letterSpacing: -0.4 }}>想看点什么</Text>
         <SearchBox large width={Math.min(600, windowSize().width - roomLeft() - roomRight())} placeholder="一次搜遍所有平台" value="" memory="home" suggest={suggest} onSubmit={search} />
+        <TextButton icon="dice" label="随便看一个" onPress={() => void spinBlindBox()} />
       </View>
       {all.map(lineOf)}
     </View>

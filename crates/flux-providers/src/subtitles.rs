@@ -1,9 +1,9 @@
-//! Subtitle files as cues: WebVTT, SRT, ASS, and the JSON of YouTube.
+//! Subtitle files as cues: WebVTT, SRT, ASS, and the JSON of YouTube and 哔哩哔哩.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json::{list, number};
+use crate::json::{list, number, text};
 
 /// The name of a language code such as `eng-US` or `zh-Hans`.
 pub fn language(code: &str) -> String {
@@ -153,7 +153,9 @@ fn parse_json3(json: &Value) -> Vec<Cue> {
         let text = text.trim().to_string();
         (!text.is_empty()).then(|| Cue { start_ms, end_ms: start_ms + number(e, "/dDurationMs"), text })
     };
-    list(json, "/events").iter().filter_map(cue).collect()
+    let ms = |v: &Value, at: &str| (v.pointer(at).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) * 1000.0).round() as u64;
+    let line = |e: &Value| Cue { start_ms: ms(e, "/from"), end_ms: ms(e, "/to"), text: text(e, "/content") };
+    list(json, "/events").iter().filter_map(cue).chain(list(json, "/body").iter().map(line)).collect()
 }
 
 #[cfg(test)]
@@ -171,6 +173,8 @@ mod tests {
         let cues = parse(json);
         assert_eq!(cues.len(), 2);
         assert_eq!((cues[0].end_ms, cues[0].text.as_str()), (3000, "a b"));
+        let cues = parse(r#"{"font_size":0.4,"body":[{"from":1.25,"to":3.5,"location":2,"content":"你好"},{"from":4,"to":5,"content":"再见"}]}"#);
+        assert_eq!(cues, vec![Cue { start_ms: 1250, end_ms: 3500, text: "你好".into() }, Cue { start_ms: 4000, end_ms: 5000, text: "再见".into() }]);
         assert_eq!(language("eng-US"), "英语");
         let srt = "1\r\n00:00:01,000 --> 00:00:04,000\r\n<i>你好</i>，{\\an8}世界\r\n\r\n2\r\n00:00:05,000 --> 00:00:09,000\r\n第二句\r\n";
         let (gbk, _, _) = encoding_rs::GB18030.encode(srt);

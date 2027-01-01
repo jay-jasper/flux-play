@@ -1,4 +1,4 @@
-import { Image, linkedSignal, List, Scroll, Text, View, colorScheme, effect, signal, untracked, windowSize, type JSX, type ViewRef } from "nsh";
+import { Image, linkedSignal, List, Scroll, Text, View, colorScheme, effect, signal, untracked, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { Button, Input, Popover, Select, Tooltip, Switch } from "nsh/base";
 import { PLACES, ICONS, type IconName } from "./icons";
 import { beam, glass, lit, unlit } from "./glass";
@@ -119,13 +119,14 @@ export const FIELD =
   "flex-1 h-8 rounded-full border border-input bg-muted px-4 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-ring";
 
 /** A line for a password, key or code: dots until its eye is pressed. */
-export function SecretField(p: { label: string; placeholder?: string; value: string; onChange: (value: string) => void; onSubmit?: () => void }) {
+export function SecretField(p: { label: string; placeholder?: string; value: string; onChange: (value: string) => void; onSubmit?: () => void; wrong?: boolean; input?: (ref: InputRef) => void }) {
   const open = signal(false);
   return (
     <View class="flex-1 flex-row items-center">
       <Input
+        ref={(r: InputRef) => p.input?.(r)}
         class={FIELD}
-        style={{ paddingRight: 40 }}
+        style={{ paddingRight: 40, ...(p.wrong ? { borderColor: "#ef4444" } : {}) }}
         accessibilityLabel={p.label}
         placeholder={p.placeholder ?? p.label}
         value={p.value}

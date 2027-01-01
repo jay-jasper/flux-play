@@ -13,7 +13,7 @@ use flux_net::{NetworkRouter, RequestOptions};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
@@ -93,6 +93,10 @@ impl Room {
     }
 }
 
+fn room() -> Arc<Room> {
+    Arc::new(Room { said: Mutex::new((VecDeque::new(), ChatState::Connecting, true)), news: Notify::new(), asked: Mutex::new(Instant::now()) })
+}
+
 struct Open(Arc<Room>, JoinHandle<()>);
 
 impl Drop for Open {
@@ -112,7 +116,7 @@ pub struct Chats {
 impl Chats {
     pub fn open(&self, router: Arc<NetworkRouter>, line: Line) -> u64 {
         let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
-        let room = Arc::new(Room { said: Mutex::new((VecDeque::new(), ChatState::Connecting, true)), news: Notify::new(), asked: Mutex::new(Instant::now()) });
+        let room = room();
         let (heard, all) = (room.clone(), self.open.clone());
         let task = tokio::spawn(async move {
             let mut wait = 1;
@@ -179,26 +183,33 @@ async fn listen(router: &NetworkRouter, line: &Line, room: &Room) -> FluxResult<
             let id: String = id.chars().filter(char::is_ascii_digit).collect();
             // The port for clients without encryption; nothing but the room's number is told there.
             let to = tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(("danmuproxy.douyu.com", 8601)));
-            let broke = |e: std::io::Error| FluxError::Network(e.to_string());
-            let mut to = to.await.map_err(|_| FluxError::Network("网络超时".to_string()))?.map_err(broke)?;
-            for word in [format!("type@=loginreq/roomid@={id}/"), format!("type@=joingroup/rid@={id}/gid@=-9999/")] {
-                to.write_all(&douyu_packet(&word)).await.map_err(broke)?;
-            }
-            let mut beat = tokio::time::interval(BEAT);
-            let (mut kept, mut some) = (Vec::new(), vec![0; 16 * 1024]);
-            loop {
-                tokio::select! {
-                    _ = beat.tick() => to.write_all(&douyu_packet("type@=mrkl/")).await.map_err(broke)?,
-                    got = tokio::time::timeout(SILENCE, to.read(&mut some)) => {
-                        let n = got.map_err(|_| FluxError::Network("网络超时".to_string()))?.map_err(broke)?;
-                        if n == 0 {
-                            return Ok(());
-                        }
-                        room.turn(ChatState::On);
-                        kept.extend_from_slice(&some[..n]);
-                        room.hear(read_douyu(&mut kept)?);
-                    }
+            let to = to.await.map_err(|_| FluxError::Network("网络超时".to_string()))?.map_err(|e| FluxError::Network(e.to_string()))?;
+            douyu(to, &id, room).await
+        }
+    }
+}
+
+async fn douyu(mut to: impl AsyncRead + AsyncWrite + Unpin, id: &str, room: &Room) -> FluxResult<()> {
+    let broke = |e: std::io::Error| FluxError::Network(e.to_string());
+    for word in [format!("type@=loginreq/roomid@={id}/"), format!("type@=joingroup/rid@={id}/gid@=-9999/")] {
+        to.write_all(&douyu_packet(&word)).await.map_err(broke)?;
+    }
+    let mut beat = tokio::time::interval(BEAT);
+    // The beats go on by themselves, so the silence is counted across them.
+    let mut dead = tokio::time::Instant::now() + SILENCE;
+    let (mut kept, mut some) = (Vec::new(), vec![0; 16 * 1024]);
+    loop {
+        tokio::select! {
+            _ = beat.tick() => to.write_all(&douyu_packet("type@=mrkl/")).await.map_err(broke)?,
+            got = tokio::time::timeout_at(dead, to.read(&mut some)) => {
+                let n = got.map_err(|_| FluxError::Network("网络超时".to_string()))?.map_err(broke)?;
+                if n == 0 {
+                    return Ok(());
                 }
+                dead = tokio::time::Instant::now() + SILENCE;
+                room.turn(ChatState::On);
+                kept.extend_from_slice(&some[..n]);
+                room.hear(read_douyu(&mut kept)?);
             }
         }
     }
@@ -207,22 +218,28 @@ async fn listen(router: &NetworkRouter, line: &Line, room: &Room) -> FluxResult<
 async fn socket(router: &NetworkRouter, url: &str, origin: &str, hello: Vec<Vec<u8>>, beat: Vec<u8>, read: fn(&[u8]) -> Vec<DanmakuItem>, room: &Room) -> FluxResult<()> {
     let headers = HashMap::from([("Origin".to_string(), origin.to_string())]);
     let raw = router.open_socket(url, &headers).await?;
+    heed(raw, hello, beat, read, room).await
+}
+
+async fn heed(raw: impl AsyncRead + AsyncWrite + Unpin, hello: Vec<Vec<u8>>, beat: Vec<u8>, read: fn(&[u8]) -> Vec<DanmakuItem>, room: &Room) -> FluxResult<()> {
     let mut line = WebSocketStream::from_raw_socket(raw, Role::Client, None).await;
     let broke = |e: tokio_tungstenite::tungstenite::Error| FluxError::Network(e.to_string());
     for word in hello {
         line.send(Message::Binary(word.into())).await.map_err(broke)?;
     }
     let mut beats = tokio::time::interval(BEAT);
+    let mut dead = tokio::time::Instant::now() + SILENCE;
     loop {
         tokio::select! {
             _ = beats.tick() => line.send(Message::Binary(beat.clone().into())).await.map_err(broke)?,
-            got = tokio::time::timeout(SILENCE, line.next()) => match got {
+            got = tokio::time::timeout_at(dead, line.next()) => match got {
                 Ok(Some(Ok(Message::Binary(bytes)))) => {
+                    dead = tokio::time::Instant::now() + SILENCE;
                     room.turn(ChatState::On);
                     room.hear(read(&bytes));
                 }
                 Ok(Some(Ok(Message::Close(_))) | None) => return Ok(()),
-                Ok(Some(Ok(_))) => {}
+                Ok(Some(Ok(_))) => dead = tokio::time::Instant::now() + SILENCE,
                 Ok(Some(Err(e))) => return Err(broke(e)),
                 Err(_) => return Err(FluxError::Network("网络超时".to_string())),
             },
@@ -538,13 +555,29 @@ mod tests {
         assert_eq!(tars(&huya_join(7)).int(0), 16);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_line_that_only_takes_beats_is_given_up() {
+        // The other end stays open, and reads what it is sent.
+        let (near, mut far) = tokio::io::duplex(64);
+        tokio::spawn(async move { tokio::io::copy(&mut far, &mut tokio::io::sink()).await });
+        let (near2, far2) = tokio::io::duplex(1 << 20);
+        let all = async {
+            let since = tokio::time::Instant::now();
+            assert!(douyu(near, "1", &room()).await.is_err());
+            assert!(heed(near2, vec![], vec![0], read_huya, &room()).await.is_err());
+            since.elapsed()
+        };
+        let took = tokio::time::timeout(Duration::from_secs(3600), all).await.expect("given up");
+        assert!(took < SILENCE * 2 + BEAT, "{took:?}");
+        drop(far2);
+    }
+
     #[tokio::test]
     async fn a_flood_keeps_the_latest_and_leaving_ends_the_wait() {
         let chats = Arc::new(Chats::default());
-        let router = Arc::new(NetworkRouter::new(None).unwrap());
-        let id = chats.open(router, Line::Douyu { room: "1".to_string() });
+        let (id, room) = (1, room());
+        chats.open.lock().unwrap().insert(id, Open(room.clone(), tokio::spawn(std::future::pending())));
         assert_eq!(chats.next(id).await.unwrap().state, ChatState::Connecting);
-        let room = chats.open.lock().unwrap()[&id].0.clone();
         room.hear((0..MOST + 5).filter_map(|i| said(i.to_string(), 0, 1, String::new())).collect());
         let batch = chats.next(id).await.unwrap();
         assert_eq!((batch.items.len(), batch.items[0].text.as_str()), (MOST, "5"));

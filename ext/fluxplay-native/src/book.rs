@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use flux_core::{FluxError, FluxResult};
-use quick_xml::Reader;
+use flux_providers::xml;
 use quick_xml::events::{BytesStart, Event};
 use regex::Regex;
 use scraper::{ElementRef, Html, Node, Selector};
@@ -185,27 +185,20 @@ impl<R: Read + std::io::Seek> Epub<R> {
 }
 
 /// Calls `with` for each element of an XML text: its tag, its name without a prefix, the text before its first child.
-fn each_tag(xml: &str, mut with: impl FnMut(&BytesStart, &str, &str)) -> FluxResult<()> {
-    let mut reader = Reader::from_str(xml);
+fn each_tag(text: &str, mut with: impl FnMut(&BytesStart, &str, &str)) -> FluxResult<()> {
+    let mut reader = xml::reader(text);
     reader.config_mut().check_end_names = false;
     let mut open: Option<(BytesStart, String)> = None;
     loop {
         let event = reader.read_event().map_err(|e| bad(format!("书的目录读不出来：{e}")))?;
-        match &event {
-            Event::Text(t) => {
-                if let Some((_, text)) = &mut open {
-                    text.push_str(&t.unescape().unwrap_or_default());
-                }
-                continue;
+        if let Some(said) = xml::said(&event) {
+            if let Some((_, text)) = &mut open {
+                text.push_str(&said);
             }
-            Event::CData(t) => {
-                if let Some((_, text)) = &mut open {
-                    text.push_str(&String::from_utf8_lossy(t));
-                }
-                continue;
-            }
-            Event::Comment(_) => continue,
-            _ => {}
+            continue;
+        }
+        if matches!(event, Event::Comment(_)) {
+            continue;
         }
         if let Some((tag, text)) = open.take() {
             with(&tag, &String::from_utf8_lossy(tag.local_name().as_ref()), &text);
@@ -221,7 +214,7 @@ fn each_tag(xml: &str, mut with: impl FnMut(&BytesStart, &str, &str)) -> FluxRes
 
 fn attribute(tag: &BytesStart, name: &str) -> Option<String> {
     let found = tag.attributes().flatten().find(|a| a.key.local_name().as_ref() == name.as_bytes())?;
-    Some(found.unescape_value().ok()?.into_owned())
+    xml::value(&found)
 }
 
 /// The file `href` names, as seen from the file `from`.

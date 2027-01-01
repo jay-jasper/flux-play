@@ -91,8 +91,8 @@ export function attempt(work: () => void, done: string) {
   }
 }
 
-/** Something that cannot be undone: asks once more in place. */
-export function Sure(p: { label: string; confirm: string; icon?: IconName; disabled?: boolean; onPress: () => void }) {
+/** Something that cannot be undone: asks once more in place. `shown` where the label says more than fits. */
+export function Sure(p: { label: string; shown?: string; confirm: string; icon?: IconName; disabled?: boolean; onPress: () => void }) {
   const sure = signal(false);
   return (
     <View class="flex-row" style={{ gap: 8 }}>
@@ -109,7 +109,7 @@ export function Sure(p: { label: string; confirm: string; icon?: IconName; disab
           />
         </>
       ) : (
-        <TextButton icon={p.icon} label={p.label} disabled={p.disabled} onPress={() => sure.set(true)} />
+        <TextButton icon={p.icon} label={p.label} shown={p.shown} disabled={p.disabled} onPress={() => sure.set(true)} />
       )}
     </View>
   );

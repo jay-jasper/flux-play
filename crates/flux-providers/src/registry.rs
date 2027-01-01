@@ -5,7 +5,7 @@ use flux_auth::LocalAuthStore;
 use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
 
-use crate::accounts::{Profile, passport_profile, signed_in, ximalaya_profile};
+use crate::accounts::{Profile, Site, passport_profile, signed_in, ximalaya_profile};
 use crate::bangumi::{BangumiProvider, PlaceIndex};
 use crate::bilibili::BilibiliProvider;
 use crate::douyin::DouyinProvider;
@@ -156,11 +156,11 @@ impl ProviderRegistry {
                         supports_feed: true,
                         supports_search: true,
                         supports_episodes: matches!(id, PlatformId::Fanqie | PlatformId::Ximalaya | PlatformId::Podcast),
-                        supports_comments: id == PlatformId::Fanqie,
+                        supports_comments: false,
                         supports_danmaku: id == PlatformId::MyLive,
                         supports_subtitles: false,
                         supports_download: false,
-                        supports_login: false,
+                        supports_login: Site::of(id.as_str()).is_ok(),
                         route_policy: Some(id.default_route_policy()),
                     }
                 };
@@ -200,6 +200,9 @@ mod tests {
             PlatformId::Local,
         ] {
             assert!(reg.media(id).is_some(), "missing media provider {id:?}");
+        }
+        for d in desc {
+            assert_eq!(d.capabilities.supports_login, Site::of(d.id.as_str()).is_ok(), "{:?}", d.id);
         }
     }
 }

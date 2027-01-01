@@ -7,6 +7,7 @@ import { chooseEbook, ebook, ebookChapter, ebookOpening, plazaTab, turnEbook, ty
 import * as radio from "../stores/radio";
 import { speak, speaking, stopVoice } from "../stores/voice";
 import { glass } from "../ui/glass";
+import { screenKeys } from "../ui/keys";
 import { Column, FIELD, Failure, Header, Icon, Loading, Notice, SearchBox, SecretField, Tabs, TextButton, roomLeft, roomRight } from "../ui/kit";
 
 
@@ -333,11 +334,15 @@ function RadioTab() {
               onChange={(v) => {
                 radio.radioTag.set(v);
                 radio.radioQuery.set("");
+                // Those of the other kind would stand under this one's name.
+                radio.stations.set([]);
                 void radio.loadStations();
               }}
             />
             {radio.radioLoading() && radio.stations().length === 0 ? (
               <Loading label="正在找电台" />
+            ) : radio.radioError() && radio.stations().length === 0 ? (
+              <Failure title="没能读取电台目录" error={radio.radioError()} onRetry={() => void radio.loadStations()} />
             ) : radio.stations().length === 0 ? (
               <Notice title="没有找到电台" action="再试一次" onAction={() => void radio.loadStations()} />
             ) : (
@@ -381,6 +386,8 @@ function NewsTab() {
         <Loading label="正在读取" />
       ) : newsError() ? (
         <Failure title="没能读取" error={newsError()} platform={newsSource()} onRetry={() => void loadNews()} />
+      ) : topics().length === 0 && (newsSource() !== "rss" || saved("custom_rss_url")) ? (
+        <Notice title="现在没有内容" action="再读一次" onAction={() => void loadNews()} />
       ) : (
         <View style={{ gap: 8 }}>
           {topics().map((t, i) => (
@@ -406,12 +413,35 @@ function NewsTab() {
 }
 
 function StoryTab() {
+  /** The scene that was chosen while a story goes on: it ends only when that is meant. */
+  const other = signal<(typeof TRPG_SCENARIOS)[number] | null>(null);
+  function choose(id: string) {
+    const scene = TRPG_SCENARIOS.find((s) => s.id === id)!;
+    if (scene === untracked(trpgScenario)) return other.set(null);
+    if (untracked(trpgLog).length > 1 && !untracked(trpgOver)) return other.set(scene);
+    other.set(null);
+    startStory(scene);
+  }
   return (
     <View style={panel()}>
       <View class="flex-row flex-wrap items-center justify-between" style={{ gap: 8 }}>
-        <Tabs items={TRPG_SCENARIOS.map((s) => ({ value: s.id, title: s.title }))} value={trpgScenario().id} onChange={(id) => startStory(TRPG_SCENARIOS.find((s) => s.id === id)!)} />
+        <Tabs items={TRPG_SCENARIOS.map((s) => ({ value: s.id, title: s.title }))} value={trpgScenario().id} onChange={choose} />
         <Text class="text-[13px] font-semibold text-primary tabular-nums">{`生命 ${trpgHp()} · 理智 ${trpgSan()}${trpgLastRoll() !== null ? ` · D20=${trpgLastRoll()}` : ""}`}</Text>
       </View>
+      {other() ? (
+        <View class="flex-row items-center" style={{ gap: 8 }}>
+          <Text class="flex-1 text-[13px] text-foreground">{`换成「${other()!.title}」，现在的故事就没有了。`}</Text>
+          <TextButton label="接着玩" onPress={() => other.set(null)} />
+          <TextButton
+            kind="danger"
+            label="换剧本"
+            onPress={() => {
+              startStory(untracked(other)!);
+              other.set(null);
+            }}
+          />
+        </View>
+      ) : null}
       <View style={{ gap: 8 }}>
         {trpgLog().map((m) => (
           <View class={m.role === "GM" ? "bg-muted rounded-2xl" : "bg-primary/15 rounded-2xl"} style={{ padding: 12, gap: 4 }}>
@@ -440,6 +470,8 @@ function GamesTab() {
     g2048.set(r.next);
     g2048Score.update((s) => s + r.pts);
   };
+  const arrows: Record<string, () => void> = { left: () => slide("L"), right: () => slide("R"), up: () => slide("U"), down: () => slide("D") };
+  screenKeys(() => (gameTab() === "2048" ? arrows : {}));
   return (
     <View style={{ ...panel(), alignItems: "center" }}>
       <Tabs items={[{ value: "2048", title: "2048" }, { value: "mines", title: "扫雷" }]} value={gameTab()} onChange={(v) => gameTab.set(v as "2048" | "mines")} />
@@ -450,7 +482,7 @@ function GamesTab() {
               <Text class="text-[16px] font-bold text-primary tabular-nums">{`${stuck() ? "没有能走的了 · " : ""}得分 ${g2048Score()}`}</Text>
               <TextButton label="重新开局" onPress={() => (g2048.set(empty2048()), g2048Score.set(0))} />
             </View>
-            <View class="flex-row flex-wrap" style={{ width: 296, gap: 8 }}>
+            <View testID="g2048" class="flex-row flex-wrap" style={{ width: 296, gap: 8 }}>
               {g2048().map((v) => (
                 <View style={{ width: 68, height: 68, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: v === 0 ? "rgba(140,160,190,0.14)" : v >= 128 ? "rgba(56,189,248,0.45)" : "rgba(99,102,241,0.32)" }}>
                   <Text class="text-[20px] font-bold text-foreground tabular-nums">{v > 0 ? String(v) : ""}</Text>
@@ -460,6 +492,7 @@ function GamesTab() {
             <View class="flex-row" style={{ gap: 8 }}>
               {([["L", "左"], ["U", "上"], ["D", "下"], ["R", "右"]] as const).map(([dir, title]) => <TextButton label={title} onPress={() => slide(dir)} />)}
             </View>
+            <Text class="text-[12px] text-muted-foreground">也可以按方向键</Text>
           </View>
         ) : (
           <View style={{ alignItems: "center", gap: 12 }}>
@@ -471,7 +504,7 @@ function GamesTab() {
             <View class="flex-row flex-wrap" style={{ width: 312, gap: 4 }}>
               {mines().map((c, idx) => (
                 <Button
-                  accessibilityLabel={`第 ${Math.floor(idx / 8) + 1} 行第 ${(idx % 8) + 1} 格`}
+                  accessibilityLabel={`第 ${Math.floor(idx / 8) + 1} 行第 ${(idx % 8) + 1} 格${c.open ? (c.mine ? "，地雷" : `，周围 ${c.adj} 颗`) : c.flag ? "，已插旗" : ""}`}
                   onPress={() => clickMine(idx)}
                   style={{ width: 35, height: 35, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: c.open ? (c.mine ? "rgba(248,113,113,0.55)" : "rgba(140,160,190,0.24)") : "rgba(56,189,248,0.16)" }}
                 >

@@ -7,10 +7,13 @@ use std::sync::{Arc, RwLock};
 use flux_core::{FluxError, FluxResult};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-const REFUSED: &str = "扩展不能访问本机和局域网的地址";
+const REFUSED: &str = "不能访问本机和局域网的地址";
 
 #[derive(Clone, Default)]
 pub struct Guard {
+    /// Takes what a proxy of the whole system says of a name: it gives each one an address of a range no network
+    /// uses (198.18.0.0/15), and finds the real one itself.
+    made_up: bool,
     #[cfg(any(test, feature = "test-allowance"))]
     allowed: Arc<RwLock<Vec<SocketAddr>>>,
 }
@@ -54,9 +57,26 @@ pub fn is_public(ip: IpAddr) -> bool {
 }
 
 impl Guard {
+    /// For addresses that the user's own sources name.
+    pub fn outward() -> Self {
+        Self { made_up: true, ..Default::default() }
+    }
+
     #[cfg(any(test, feature = "test-allowance"))]
     pub fn allow(&self, at: SocketAddr) {
         self.allowed.write().expect("allowance").push(at);
+    }
+
+    fn lets_found(&self, ip: IpAddr) -> bool {
+        is_public(ip) || (self.made_up && matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 198 && matches!(v4.octets()[1], 18 | 19)))
+    }
+
+    /// Whether the address leads out of this computer and its network, names looked up.
+    pub async fn leads_out(&self, url: &str) -> bool {
+        let Ok(url) = url::Url::parse(url) else { return false };
+        let Some(url::Host::Domain(name)) = url.host() else { return self.lets_url(&url) };
+        // What cannot be found leads nowhere.
+        tokio::net::lookup_host((name, 0)).await.map_or(true, |found| found.into_iter().all(|a| self.lets_found(a.ip())))
     }
 
     fn lets(&self, ip: IpAddr, port: u16) -> bool {
@@ -75,7 +95,8 @@ impl Guard {
             && match url.host() {
                 Some(url::Host::Ipv4(ip)) => self.lets(ip.into(), port),
                 Some(url::Host::Ipv6(ip)) => self.lets(ip.into(), port),
-                Some(url::Host::Domain(_)) => true,
+                // Where a proxy looks names up, they are not seen here: these always mean this network.
+                Some(url::Host::Domain(name)) => !self.made_up || !(name.trim_end_matches('.') == "localhost" || [".localhost", ".local", ".lan", ".internal"].iter().any(|e| name.trim_end_matches('.').ends_with(e))),
                 None => false,
             }
     }
@@ -101,10 +122,11 @@ impl Guard {
 
 impl Resolve for Guard {
     fn resolve(&self, name: Name) -> Resolving {
+        let guard = self.clone();
         Box::pin(async move {
             // What it connects to is what was judged: a name cannot lead elsewhere in between.
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let good: Vec<SocketAddr> = found.filter(|a| is_public(a.ip())).collect();
+            let good: Vec<SocketAddr> = found.filter(|a| guard.lets_found(a.ip())).collect();
             if good.is_empty() {
                 return Err(REFUSED.into());
             }

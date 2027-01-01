@@ -3,6 +3,7 @@ pub mod mine;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use flux_auth::{LocalAuthStore, SecretStore};
@@ -17,6 +18,10 @@ use crate::accounts::{Profile, bilibili_profile};
 use crate::json::{encode, first_text, list, number, plain, text};
 
 const API: &str = "https://api.bilibili.com/";
+/// The key of signed requests changes once a day.
+const SIGNS: Duration = Duration::from_secs(3600);
+/// A video does not wait longer for its subtitles.
+const SUBTITLES: Duration = Duration::from_secs(4);
 const MIXIN_KEY_ENC_TAB: [usize; 64] = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19,
     29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
@@ -43,7 +48,8 @@ pub fn sign_wbi_params(params: &BTreeMap<String, String>, mixin_key: &str, wts: 
                 .chars()
                 .filter(|c| !matches!(c, '!' | '\'' | '(' | ')' | '*'))
                 .collect();
-            let enc = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect::<String>();
+            // As `encodeURIComponent` writes it: the site signs the same text.
+            let enc = encode(&clean).replace('+', "%20").replace("%7E", "~");
             format!("{k}={enc}")
         })
         .collect::<Vec<_>>()
@@ -61,6 +67,8 @@ pub struct BilibiliProvider {
     auth: Arc<LocalAuthStore>,
     /// The anonymous device id the API wants from visitors.
     buvid: RwLock<Option<String>>,
+    /// The key requests are signed with, and when it was fetched.
+    mixin: tokio::sync::Mutex<Option<(Instant, String)>>,
     /// The filters of each kind of season.
     conditions: RwLock<HashMap<String, Vec<FilterGroup>>>,
 }
@@ -80,7 +88,7 @@ pub struct BiliQrPollResult {
 
 impl BilibiliProvider {
     pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
-        Self { router, auth, buvid: RwLock::new(None), conditions: RwLock::default() }
+        Self { router, auth, buvid: RwLock::new(None), mixin: Default::default(), conditions: RwLock::default() }
     }
 
     pub async fn fetch_wbi_mixin_key(&self) -> FluxResult<String> {
@@ -90,6 +98,47 @@ impl BilibiliProvider {
             .get_json(RoutePolicy::Direct, "https://api.bilibili.com/x/web-interface/nav", &opts)
             .await?;
         extract_wbi_key_from_nav(&json)
+    }
+
+    /// A GET of an API that wants to be signed, or unsigned where that is refused.
+    async fn signed(&self, path: &str, params: &[(&str, &str)]) -> FluxResult<Value> {
+        let key = async {
+            let mut kept = self.mixin.lock().await;
+            if let Some((_, key)) = kept.as_ref().filter(|(at, _)| at.elapsed() < SIGNS) {
+                return Some(key.clone());
+            }
+            let key = self.fetch_wbi_mixin_key().await.ok()?;
+            *kept = Some((Instant::now(), key.clone()));
+            Some(key)
+        };
+        if let Some(key) = key.await {
+            let params = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            match self.api(&format!("{API}{path}?{}", sign_wbi_params(&params, &key, crate::json::now_ms() / 1000))).await {
+                Err(e) if !matches!(e, FluxError::AuthRequired(_) | FluxError::NetworkTimeout(_)) => *self.mixin.lock().await = None,
+                answer => return answer,
+            }
+        }
+        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
+        self.api(&format!("{API}{path}?{}", query.join("&"))).await
+    }
+
+    /// The subtitles of a video, which only an account is told; none when that fails.
+    async fn subtitles(&self, item_id: &str, cid: &str) -> Vec<SubtitleTrack> {
+        if !self.signed_in() {
+            return vec![];
+        }
+        let ask = async {
+            let (key, id, cid) = match cid.split_once('-') {
+                Some((episode, cid)) => {
+                    let season = self.season(item_id.strip_prefix(SEASON)?).await.ok()?;
+                    let aid = list(&season, "/result/episodes").iter().find(|e| text(e, "/id") == episode).map(|e| text(e, "/aid"))?;
+                    ("aid", aid, cid)
+                }
+                None => ("bvid", item_id.to_string(), cid),
+            };
+            self.signed("x/player/wbi/v2", &[(key, &id), ("cid", cid)]).await.ok()
+        };
+        tokio::time::timeout(SUBTITLES, ask).await.ok().flatten().map(|json| parse_subtitles(&json)).unwrap_or_default()
     }
 
     /// Whose account is saved; `None` once it has expired.
@@ -244,7 +293,7 @@ impl BilibiliProvider {
         })?;
         match json.get("code").and_then(Value::as_i64).unwrap_or(0) {
             0 => Ok(json),
-            -101 => Err(FluxError::AuthRequired("哔哩哔哩账号没有登录，或登录已过期".to_string())),
+            -101 => Err(FluxError::AuthRequired(if self.signed_in() { "哔哩哔哩的登录过期了，请重新登录" } else { "哔哩哔哩要登录后才给看这一项" }.to_string())),
             code => {
                 let message = json.get("message").and_then(Value::as_str).unwrap_or("未知错误");
                 Err(FluxError::Network(format!("哔哩哔哩：{message}（{code}）")))
@@ -333,7 +382,16 @@ impl MediaProvider for BilibiliProvider {
             return Ok(library::parse_seasons(&self.api(&format!("{API}pgc/season/index/result?{query}")).await?, page));
         }
         let url = match channel.as_str() {
-            "recommend" => format!("{API}x/web-interface/wbi/index/top/feed/rcmd?ps=24&fresh_type=4&fresh_idx={page}"),
+            "recommend" => {
+                let fresh = page.to_string();
+                let json = self.signed("x/web-interface/wbi/index/top/feed/rcmd", &[("ps", "24"), ("fresh_type", "4"), ("fresh_idx", &fresh)]).await?;
+                let mut feed = parse_bili_feed(&json, page);
+                if !feed.items.is_empty() {
+                    // Every request brings other videos.
+                    (feed.has_more, feed.next_cursor) = (true, Some((page + 1).to_string()));
+                }
+                return Ok(feed);
+            }
             "rank" => match chosen(&req.filters, "list", "0") {
                 "pgc:1" => format!("{API}pgc/web/rank/list?season_type=1&day=3"),
                 list if list.starts_with(LIBRARY) => {
@@ -372,12 +430,7 @@ impl MediaProvider for BilibiliProvider {
         if channel == "rank" && chosen(&req.filters, "list", "0").starts_with(LIBRARY) {
             return Ok(library::parse_seasons(&json, page));
         }
-        let mut feed = parse_bili_feed(&json, page);
-        if channel == "recommend" && !feed.items.is_empty() {
-            // Every request brings other videos.
-            (feed.has_more, feed.next_cursor) = (true, Some((page + 1).to_string()));
-        }
-        Ok(feed)
+        Ok(parse_bili_feed(&json, page))
     }
 
     async fn list_filters(&self, scope: &str) -> FluxResult<Vec<FilterGroup>> {
@@ -539,12 +592,13 @@ impl MediaProvider for BilibiliProvider {
             return parse_bili_playurl(&whole.await?, None, req.quality.as_deref());
         }
         let apart_url = format!("{base}&qn=127&fnval=4048&fourk=1");
-        let (whole, apart) = futures_util::future::join(whole, self.play_data(&apart_url)).await;
-        match (whole, apart) {
+        let (whole, apart, subtitles) = tokio::join!(whole, self.play_data(&apart_url), self.subtitles(&req.item_id, &cid));
+        let found = match (whole, apart) {
             (Ok(whole), apart) => parse_bili_playurl(&whole, apart.ok().as_ref(), req.quality.as_deref()),
             (Err(_), Ok(apart)) => parse_bili_playurl(&Value::Null, Some(&apart), req.quality.as_deref()),
             (Err(e), Err(_)) => Err(e),
-        }
+        };
+        Ok(PlayableSource { subtitles, ..found? })
     }
 
     async fn fetch_comments(&self, item_id: &str, cursor: Option<String>) -> FluxResult<CommentPage> {
@@ -766,6 +820,21 @@ pub fn parse_bili_playurl(whole: &Value, apart: Option<&Value>, wanted: Option<&
     })
 }
 
+/// What the player of the site lists; one made by a machine is named `ai-zh`.
+fn parse_subtitles(json: &Value) -> Vec<SubtitleTrack> {
+    let track = |s: &Value| {
+        let url = https_url(&text(s, "/subtitle_url"));
+        url.starts_with("https://").then(|| SubtitleTrack {
+            lang: text(s, "/lan").trim_start_matches("ai-").to_string(),
+            label: text(s, "/lan_doc"),
+            format: "json".to_string(),
+            url: Some(url),
+            content: None,
+        })
+    };
+    list(json, "/data/subtitle/subtitles").iter().filter_map(track).collect()
+}
+
 /// A file with only the picture or the sound.
 fn dash_track(v: &Value) -> Option<DashTrack> {
     let range = |path: &str| {
@@ -866,6 +935,18 @@ mod tests {
         params.insert("bvid".to_string(), "BV1xx411c7mD".to_string());
         let signed = sign_wbi_params(&params, &mixin, 1_700_000_000);
         assert!(signed.contains("w_rid="));
+        // The example that the signature is described with.
+        let params = BTreeMap::from([("foo", "114"), ("bar", "514"), ("zab", "1919810")].map(|(k, v)| (k.to_string(), v.to_string())));
+        assert!(sign_wbi_params(&params, &mixin, 1_702_204_169).ends_with("&w_rid=8f6f2b5b3d485fe1886cec6a0be8c5d4"));
+        let params = BTreeMap::from([("q".to_string(), "a b*~".to_string())]);
+        assert!(sign_wbi_params(&params, &mixin, 1).starts_with("q=a%20b~&wts=1&"));
+
+        let player = serde_json::json!({ "data": { "subtitle": { "subtitles": [
+            { "lan": "ai-zh", "lan_doc": "中文（自动生成）", "subtitle_url": "//aisubtitle.hdslb.com/a.json?k=1" },
+            { "lan": "en-US", "lan_doc": "英语", "subtitle_url": "" }
+        ] } } });
+        let tracks = parse_subtitles(&player);
+        assert_eq!((tracks.len(), tracks[0].lang.as_str(), tracks[0].url.as_deref()), (1, "zh", Some("https://aisubtitle.hdslb.com/a.json?k=1")));
         assert!(signed.contains("wts=1700000000"));
 
         let xml = r#"<i><d p="12.500,1,25,16777215,0,0,0,0">前方高能</d><d p="30.0,5,25,16711680,0,0,0,0">名场面</d></i>"#;

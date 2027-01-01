@@ -39,7 +39,7 @@ export const stripMarks = signal<number[]>([]);
 export const stitching = signal(false);
 
 // ---- Spoiler shield: comments that say any of these words are left out ----
-export const SPOILER_DEFAULTS = [
+const SPOILER_WORDS = [
   "剧透",
   "凶手是",
   "幕后黑手",
@@ -54,8 +54,8 @@ export const SPOILER_DEFAULTS = [
   "dies at",
   "the killer is",
 ];
-export const spoilerShield = signal(saved("spoiler_shield_v1") === "1");
-export const spoilerCustom = signal(saved("spoiler_custom_v1") || "");
+export const spoilerShield = signal(false);
+export const restoreShield = () => spoilerShield.set(saved("spoiler_shield_v1") === "1");
 
 export function toggleSpoilerShield() {
   const next = !untracked(spoilerShield);
@@ -64,14 +64,7 @@ export function toggleSpoilerShield() {
   player.flash(next ? "含剧透词的弹幕不再显示" : "已恢复全部弹幕", 1300);
 }
 
-export function activeSpoilerWords(): string[] {
-  if (!spoilerShield()) return [];
-  const extra = spoilerCustom()
-    .split(/[,，\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return [...SPOILER_DEFAULTS, ...extra];
-}
+export const activeSpoilerWords = (): string[] => (spoilerShield() ? SPOILER_WORDS : []);
 
 // ---- Personal Rewatch Timeline Danmaku Notes ----
 const NOTES_KEY = "personal_danmaku_notes_v1";

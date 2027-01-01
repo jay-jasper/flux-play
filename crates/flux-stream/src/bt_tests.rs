@@ -14,9 +14,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::probe::{probe_at, tool};
-use crate::{DownloadManager, DownloadRequest, DownloadStatus, Opened, StreamProxy, TorrentEngine};
+use crate::{DownloadManager, DownloadRequest, DownloadStatus, Files, Opened, StreamProxy, TorrentEngine};
 
 const LINGER: Duration = Duration::from_millis(300);
+
+/// A page that is never answered.
+const NEVER: &[u8] = b"never";
 
 /// Answers by path; what is not there is a 404.
 async fn site(pages: HashMap<String, Vec<u8>>, needs: Option<&'static str>) -> String {
@@ -36,6 +39,9 @@ async fn site(pages: HashMap<String, Vec<u8>>, needs: Option<&'static str>) -> S
                     Some(body) => ("200 OK", body.as_slice()),
                     None => ("403 Forbidden", &b"no"[..]),
                 };
+                if body == NEVER {
+                    return std::future::pending().await;
+                }
                 let _ = socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await;
                 let _ = socket.write_all(body).await;
             });
@@ -263,9 +269,9 @@ async fn a_download_is_the_file_itself() {
     let downloads = DownloadManager::new(router, dir, None);
     let (open, close, url) = (proxy.clone(), proxy.clone(), of.torrent.clone());
     let request = DownloadRequest { title: "第1话".into(), ..Default::default() };
-    downloads.enqueue_torrent(request, async move {
+    downloads.enqueue(request, true, async move {
         let (stream, ext) = open.register_torrent_file(&url).await?;
-        Ok(Opened { url: stream.local_url, ext, done: Box::new(move || close.unregister(&stream.session_id)) })
+        Ok(Opened { what: Files::One(stream.local_url), ext, aside: 0, done: Box::new(move || close.unregister(&stream.session_id)) })
     }).unwrap();
     until("it is there", async || downloads.list()[0].status == DownloadStatus::Completed).await;
     let task = downloads.list().remove(0);
@@ -356,4 +362,93 @@ async fn a_playlist_gets_the_headers_its_server_asks_for() {
     proxy.unregister(&stream.session_id);
     let gone = router.get_response(RoutePolicy::Direct, &beside(segment), &RequestOptions::default()).await.unwrap();
     assert_eq!(gone.status, 404);
+}
+
+/// Downloads what `open` gives until it ended: the task.
+async fn kept(router: &Arc<NetworkRouter>, dir: &std::path::Path, what: Files) -> crate::DownloadTask {
+    let downloads = DownloadManager::new(router.clone(), dir.to_path_buf(), None);
+    downloads.enqueue(DownloadRequest { title: "片".into(), ..Default::default() }, false, async { Ok(Opened { what, ext: String::new(), aside: 0, done: Box::new(|| {}) }) }).unwrap();
+    until("it ended", async || !matches!(downloads.list()[0].status, DownloadStatus::Queued | DownloadStatus::Downloading)).await;
+    downloads.list().remove(0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn picture_and_sound_become_one_file() {
+    let (Some(picture), Some(sound)) = (film("only.mp4", &["-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]), film("only.m4a", &["-vn", "-c:a", "aac"])) else { return };
+    let dir = std::env::temp_dir().join(format!("flux_tracks_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let at = site(HashMap::from([("/v".to_string(), picture), ("/a".to_string(), sound)]), None).await;
+    let router = Arc::new(NetworkRouter::new(None).unwrap());
+    let task = kept(&router, &dir, Files::Tracks { picture: format!("{at}/v"), sound: format!("{at}/a"), hevc: false }).await;
+    assert_eq!(task.status, DownloadStatus::Completed, "{task:?}");
+    let found = probe_at(&task.save_path, Duration::from_secs(20)).await.unwrap();
+    assert!(found.picture_plays() && found.of("audio").next().is_some() && (found.secs - 40.0).abs() < 1.0, "{found:?}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A film of 40 seconds as an HLS stream, `/list.m3u8` with its `/list0.ts` and so on, and a folder to keep it in.
+fn segments(name: &str) -> Option<(PathBuf, HashMap<String, Vec<u8>>)> {
+    let film = film(&format!("{name}.ts"), &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "48", "-c:a", "aac"])?;
+    let dir = std::env::temp_dir().join(format!("flux_hls_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("film.ts"), film).unwrap();
+    let cut = std::process::Command::new(tool("ffmpeg").unwrap()).args(["-v", "error", "-i"]).arg(dir.join("film.ts")).args(["-c", "copy", "-hls_time", "4", "-hls_playlist_type", "vod"]).arg(dir.join("list.m3u8")).status().unwrap();
+    assert!(cut.success());
+    std::fs::remove_file(dir.join("film.ts")).unwrap();
+    let pages: HashMap<String, Vec<u8>> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| (format!("/{}", e.file_name().to_string_lossy()), std::fs::read(e.path()).unwrap())).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    Some((dir, pages))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_hls_download_ends_ffmpeg_and_says_that_it_starts_over() {
+    let Some((dir, mut pages)) = segments("paused") else { return };
+    pages.insert("/list6.ts".into(), NEVER.to_vec());
+    let at = site(pages, None).await;
+    let router = Arc::new(NetworkRouter::new(None).unwrap());
+    let proxy = StreamProxy::start_with(router.clone(), TorrentEngine::alone(vec![], LINGER)).await.unwrap();
+    let url = proxy.register_playlist_to_keep(PlayableSource::page(format!("{at}/list.m3u8"), RoutePolicy::Direct)).local_url;
+    let downloads = DownloadManager::new(router, dir.clone(), None);
+    let what = Files::Playlist { url, missed: Box::new(|| 0) };
+    let id = downloads.enqueue(DownloadRequest { title: "片".into(), ..Default::default() }, false, async { Ok(Opened { what, ext: String::new(), aside: 0, done: Box::new(|| {}) }) }).unwrap().id;
+    let runs = || {
+        let all = std::process::Command::new("ps").args(["-axww", "-o", "command"]).output().unwrap().stdout;
+        String::from_utf8_lossy(&all).contains(&format!("{}/", dir.display()))
+    };
+    until("it is under way", async || downloads.list()[0].downloaded_bytes > 0).await;
+    assert!(runs() && downloads.pause(&id));
+    until("it has ended", async || !runs() && std::fs::read_dir(&dir).unwrap().count() == 0).await;
+    let task = downloads.list().remove(0);
+    assert!(task.status == DownloadStatus::Paused && task.downloaded_bytes == 0 && task.error.as_ref().unwrap().contains("从头"), "{task:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_hls_stream_becomes_one_file_or_says_what_it_lacks() {
+    let Some((dir, mut pages)) = segments("whole") else { return };
+    let router = Arc::new(NetworkRouter::new(None).unwrap());
+    let proxy = Arc::new(StreamProxy::start_with(router.clone(), TorrentEngine::alone(vec![], LINGER)).await.unwrap());
+    for whole in [true, false] {
+        if !whole {
+            pages.remove("/list3.ts").unwrap();
+        }
+        let at = site(pages.clone(), Some("referer: https://page.example/")).await;
+        let mut source = PlayableSource::page(format!("{at}/list.m3u8"), RoutePolicy::Direct);
+        source.headers.insert("Referer".into(), "https://page.example/".into());
+        let stream = proxy.register_playlist_to_keep(source);
+        let (asked, id) = (proxy.clone(), stream.session_id.clone());
+        let task = kept(&router, &dir, Files::Playlist { url: stream.local_url, missed: Box::new(move || asked.missed(&id)) }).await;
+        if whole {
+            assert_eq!(task.status, DownloadStatus::Completed, "{task:?}");
+            let found = probe_at(&task.save_path, Duration::from_secs(20)).await.unwrap();
+            assert!(found.picture_plays() && found.of("audio").next().is_some() && (found.secs - 40.0).abs() < 1.0, "{found:?}");
+            std::fs::remove_file(task.save_path).unwrap();
+        } else {
+            assert!(task.status == DownloadStatus::Failed && task.error.as_ref().unwrap().contains("片段"), "{task:?}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

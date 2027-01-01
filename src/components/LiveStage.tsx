@@ -3,7 +3,7 @@ import * as live from "../stores/live";
 import { LIVE_NAMES, MAX_CELLS, cells, roomKey, type Cell } from "../stores/live";
 import { isFavorite, toggleFavorite } from "../stores/library";
 import { aurora, glass } from "../ui/glass";
-import { Ambient, EDGE, GUTTER, LIGHTS, IconButton, Spinner, TextButton } from "../ui/kit";
+import { Ambient, EDGE, GUTTER, LIGHTS, IconButton, Picker, Spinner, TextButton } from "../ui/kit";
 import { Scrubber } from "../ui/Scrubber";
 import { danmakuOn } from "../stores/player";
 import { LiveDanmaku } from "./Danmaku";
@@ -102,6 +102,16 @@ export function LiveStage() {
       <View desktop={{ windowDrag: true }} class="flex-row items-center gap-2" style={{ height: 72, paddingLeft: isFullScreen() ? EDGE : LIGHTS, paddingRight: EDGE }}>
         <IconButton icon="back" label="关闭直播" onPress={closeLive} />
         <Text class="flex-1 text-[14px] font-medium text-foreground">{`直播 · ${n()} 路`}</Text>
+        {live.liveQualities().length > 1 ? (
+          <Picker
+            label="直播清晰度"
+            items={[{ value: "", title: "最高清晰度" }, ...live.liveQualities().map((q) => ({ value: q.id, title: q.locked ? `${q.label}（需登录）` : q.label }))]}
+            value={live.liveQuality()}
+            onChange={live.setLiveQuality}
+            placement="bottom"
+            chevron
+          />
+        ) : null}
         {n() < MAX_CELLS ? <TextButton icon="plus" label="再加一路" onPress={live.pickMore} /> : null}
         <View style={{ width: 100, flexDirection: "row" }}>
           <Scrubber label="直播音量" value={live.liveVolume()} max={1} step={0.05} live onSeek={live.setLiveVolume} />

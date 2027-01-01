@@ -19,7 +19,7 @@ FluxPlay 得以构建离不开以下优秀的开源项目与开放数据协议�
 ## 前端与媒体库
 | 组件 | 用途 | 许可证 |
 |---|---|---|
-| **hls.js** | 手机/Web 端 HLS (`.m3u8`) 播放支持 | Apache-2.0 |
+| **hls.js 1.5.18** | 手机/Web 端 HLS (`.m3u8`) 播放支持，随应用分发，许可证全文见 `ext/fluxplay-native/vendor/hls.js/LICENSE`（© 2017 Dailymotion，部分 © 2013–2015 Brightcove） | Apache-2.0 |
 
 ## 外部可选命令行工具（用户按需自行安装，非内置分发）
 - **FFmpeg**（LGPL v2.1+ / GPL v2+）：仅作为用户系统已安装的外部 CLI 进程调用，用于 MKV 直播转封装、截图、学习音频切片与 GIF/MP4 剪辑导出。

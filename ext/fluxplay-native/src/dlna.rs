@@ -1,7 +1,6 @@
 //! Pure-Rust DLNA / UPnP AVTransport discovery (SSDP multicast) and one-click casting.
 //! Casts any LAN-accessible StreamProxy URL (HTTP, HLS, MKV-Remux, or built-in BT) to TVs and projectors.
 
-use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
@@ -121,7 +120,8 @@ fn parse_device_xml(location: &str, xml: &str) -> Option<DlnaDevice> {
     let after = &xml[av_pos..];
     let raw_ctrl = between(after, "<controlURL>", "</controlURL>")?.trim();
     let base = Url::parse(location).ok()?;
-    let control_url = base.join(raw_ctrl).ok()?.to_string();
+    // A device takes its commands itself: another host would be one it wants called.
+    let control_url = base.join(raw_ctrl).ok().filter(|u| u.host_str() == base.host_str())?.to_string();
     Some(DlnaDevice {
         name,
         location: location.to_string(),
@@ -150,5 +150,15 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-#[allow(dead_code)]
-fn _keep_hashmap_unused(_: HashMap<String, String>) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_names_only_itself_as_control() {
+        let xml = |at: &str| format!("<friendlyName>客厅</friendlyName><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>{at}</controlURL>");
+        let found = parse_device_xml("http://192.168.1.9:8080/d.xml", &xml("/av/control")).unwrap();
+        assert_eq!((found.name.as_str(), found.control_url.as_str()), ("客厅", "http://192.168.1.9:8080/av/control"));
+        assert!(parse_device_xml("http://192.168.1.9:8080/d.xml", &xml("http://127.0.0.1:9000/x")).is_none());
+    }
+}

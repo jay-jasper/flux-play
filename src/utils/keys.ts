@@ -1,21 +1,23 @@
-import { keymap, untracked } from "nsh";
+import { cleanup, effect, keymap, untracked } from "nsh";
 import { closeLive } from "../components/LiveStage";
 import { closeComic, comicImages, turnComic } from "../stores/comic";
 import { paletteOpen, togglePalette } from "../components/CommandPalette";
 import { closePlayer, isFullScreen, toggleFullScreen } from "../components/VideoPlayer";
 import { asking } from "../stores/accounts";
 import { closeAnime, closeSite, site } from "../stores/anime";
-import { go, hideNow, lying, screen, shortcutsOpen, toggleLying, type Screen } from "../stores/app";
+import { go, hideNow, lying, saveSoon, screen, shortcutsOpen, toggleLying, type Screen } from "../stores/app";
 import { selected } from "../screens/WallpaperScreen";
-import { HOTKEYS, disguised, toggleClickThrough, toggleDisguise, toggleOfficeMode } from "../stores/office";
+import { HOTKEYS, ON_HOTKEY, disguised } from "../stores/office";
 import { homeWords } from "../stores/home";
 import * as audio from "../stores/audio";
 import * as live from "../stores/live";
 import * as player from "../stores/player";
 import { skipStep } from "../stores/prefs";
+import { radioPaused, station, toggleRadio } from "../stores/radio";
 import * as reader from "../stores/reader";
 import { endWelcome, welcoming } from "../stores/welcome";
 import { markLoop, shoot, stepFrame } from "../stores/tools";
+import { toggleWall, wallMode, wallPlays, wallSlots } from "../stores/wall";
 
 export const MAIN_SCREENS: Screen[] = ["douyin", "bilibili", "youtube", "tiktok", "renren", "hongguo", "live", "novel", "audio"];
 
@@ -26,11 +28,21 @@ const onAir = () => untracked(live.stageOpen);
 const hidden = () => untracked(disguised);
 const awake = (keys: Record<string, () => unknown>) => Object.fromEntries(Object.entries(keys).map(([key, does]) => [key, () => void (hidden() || does())]));
 
+/** What the play key and the menus act on, in the order in which one lies over the other; `null` while nothing is open. */
+export function onNow(): { title: string; plays: boolean; toggle: () => void } | null {
+  const it = player.item();
+  if (it) return { title: it.title, plays: !player.paused(), toggle: player.togglePlay };
+  if (live.stageOpen()) return { title: "直播", plays: !live.livePaused(), toggle: live.toggleLive };
+  if (screen() === "live" && wallMode() && wallSlots().length > 0) return { title: "直播四宫格", plays: wallPlays(), toggle: toggleWall };
+  const s = station();
+  // As the bar at the bottom: the radio's, unless an album plays.
+  if (s && !audio.playing()) return { title: s.name, plays: !radioPaused(), toggle: toggleRadio };
+  const t = audio.track();
+  return t && { title: t.title, plays: audio.playing(), toggle: audio.toggleAudio };
+}
+
 export function togglePlaying() {
-  if (hidden()) return;
-  if (video()) player.togglePlay();
-  else if (onAir()) live.toggleLive();
-  else audio.toggleAudio();
+  if (!hidden()) untracked(onNow)?.toggle();
 }
 
 export function stepPlaying(by: 1 | -1) {
@@ -51,7 +63,7 @@ function skip(by: 1 | -1) {
 
 function louder(by: number) {
   if (video()) player.louder(by);
-  else if (onAir()) live.setLiveVolume(untracked(live.liveVolume) + by);
+  else if (onAir()) live.setLiveVolume(untracked(live.liveVolume) + by, saveSoon);
 }
 
 const flows = () => untracked(player.tall);
@@ -92,30 +104,41 @@ export function bindKeys() {
       "mod+/": () => shortcutsOpen.update((o) => !o),
       "mod+k": togglePalette,
       "mod+shift+h": hideNow,
-      [HOTKEYS.office]: toggleOfficeMode,
-      [HOTKEYS.through]: toggleClickThrough,
+      [HOTKEYS.office]: ON_HOTKEY.office,
+      [HOTKEYS.through]: ON_HOTKEY.through,
       escape: back,
     }),
     { when: "always" },
   );
-  keymap.bind({ [HOTKEYS.disguise]: toggleDisguise }, { when: "always" });
+  keymap.bind({ [HOTKEYS.disguise]: ON_HOTKEY.disguise }, { when: "always" });
+  // Not the button that was pressed last, which has the focus on Windows.
+  keymap.bind("space", togglePlaying, { when: "notEditing", overFocused: "pointer" });
+  // Held, they go on through time and loudness; pages, chapters and short videos turn once for each press.
+  effect(() => {
+    const through = keymap.bind(awake({ left: () => skip(-1), right: () => skip(1) }), {
+      when: "notEditing",
+      repeat: comicImages().length === 0 && (player.item() !== null || reader.book() === null),
+    });
+    const loudness = keymap.bind(awake({ up: () => upDown(-1), down: () => upDown(1) }), { when: "notEditing", repeat: !player.tall() });
+    cleanup(() => (through(), loudness()));
+  });
   keymap.bind(
     awake({
-      space: togglePlaying,
-      left: () => skip(-1),
-      right: () => skip(1),
       "shift+left": () => video() && player.skip(-30),
       "shift+right": () => video() && player.skip(30),
+      "shift+up": () => louder(0.05),
+      "shift+down": () => louder(-0.05),
+    }),
+    { when: "notEditing", repeat: true },
+  );
+  keymap.bind(
+    awake({
       ",": () => video() && player.faster(-1),
       ".": () => video() && player.faster(1),
       "shift+[": () => video() && player.shiftSubtitle(-0.5),
       "shift+]": () => video() && player.shiftSubtitle(0.5),
-      up: () => upDown(-1),
-      down: () => upDown(1),
       pageup: () => flows() && player.step(-1),
       pagedown: () => flows() && player.step(1),
-      "shift+up": () => louder(0.05),
-      "shift+down": () => louder(-0.05),
       x: () => video() && player.side.update((s) => (s === "comments" ? null : "comments")),
       z: () => video() && player.favoriteCurrent(),
       "[": () => stepPlaying(-1),

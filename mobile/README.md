@@ -18,6 +18,6 @@ npm run open:android
 ```
 
 ## 推荐搭配
-1. 在桌面端 FluxPlay 打开 **设置 → 网络 → 局域网 Web 访问**（建议设置 PIN 码）。
+1. 在桌面端 FluxPlay 打开 **设置 → 网络 → 局域网 Web 访问**（建议设置 PIN 码，公网访问需要至少 6 位）。
 2. 如需出门在外通过 5G 访问，在同一页面点击 **Cloudflare HTTPS 隧道** 或 **Tailscale 组网地址**。
-3. 在手机端 App 粘贴地址，一次保存永久秒连。
+3. 在手机端 App 粘贴地址并输入 PIN 码。Cloudflare 隧道的地址每次开启都会变，要重新粘贴；局域网和 Tailscale 的地址一般不变。电脑上的服务重新开启后，要再输入一次 PIN 码。

@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as Lock, RwLock};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes, BytesMut};
 use flux_core::{DashTrack, FluxError, FluxResult, PlayableSource};
 use flux_net::NetworkRouter;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
@@ -24,6 +24,9 @@ use crate::torrent::{TorrentEngine, TorrentHandle, TorrentStatsInfo};
 const MOOV_PROBE_SIZE: u64 = 512 * 1024;
 /// How many chunks a connection fetches at once, the one it writes next included.
 const READ_AHEAD: usize = 6;
+/// A server that sends nothing for this long has stalled, and a chunk may take so long in all.
+const SILENCE: Duration = Duration::from_secs(12);
+const CHUNK_PATIENCE: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone)]
 pub struct RegisteredStream {
@@ -44,6 +47,8 @@ struct StreamSession {
     fetching: [Mutex<()>; 16],
     /// Why a part last could not be had: the player only hears that it could not.
     refused: RwLock<String>,
+    /// Its server gives the file from the start or not at all: it is passed on as it comes, not in chunks.
+    whole: AtomicBool,
     /// Unregistered: connections still open stop loading.
     closed: AtomicBool,
 }
@@ -190,11 +195,11 @@ impl ProxyState {
 
 impl StreamProxy {
     pub async fn start(router: Arc<NetworkRouter>) -> FluxResult<Self> {
-        places::clear_dead();
         Self::start_with(router, TorrentEngine::new()).await
     }
 
     pub async fn start_with(router: Arc<NetworkRouter>, torrent_engine: TorrentEngine) -> FluxResult<Self> {
+        places::clear_dead();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| FluxError::Internal(format!("stream proxy bind failed: {e}")))?;
@@ -262,6 +267,7 @@ impl StreamProxy {
             good_url: AtomicUsize::new(0),
             fetching: Default::default(),
             refused: RwLock::default(),
+            whole: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         });
 
@@ -316,11 +322,25 @@ impl StreamProxy {
 
     /// Serves an HLS stream whose server asks for the headers of `source`.
     pub fn register_playlist(&self, source: PlayableSource) -> RegisteredStream {
+        self.register_relay(source, false)
+    }
+
+    /// As `register_playlist`, for what is kept as a file: `missed` tells whether all of it came.
+    pub fn register_playlist_to_keep(&self, source: PlayableSource) -> RegisteredStream {
+        self.register_relay(source, true)
+    }
+
+    /// How many parts of a stream of `register_playlist_to_keep` could not be had.
+    pub fn missed(&self, session_id: &str) -> usize {
+        self.state.relays.read().ok().and_then(|m| m.get(session_id).map(|r| r.missed())).unwrap_or(0)
+    }
+
+    fn register_relay(&self, source: PlayableSource, keeps: bool) -> RegisteredStream {
         let session_id = format!("m{}", self.state.next_id.fetch_add(1, Ordering::Relaxed));
         let token = random_token();
         let local_url = format!("http://{}/m/{session_id}/index.m3u8?t={token}", self.addr);
         if let Ok(mut map) = self.state.relays.write() {
-            map.insert(session_id.clone(), Arc::new(Relay { token: token.clone(), source, closed: watch::Sender::new(false) }));
+            map.insert(session_id.clone(), Arc::new(Relay::new(token.clone(), source, keeps)));
         }
         RegisteredStream { session_id, local_url, token }
     }
@@ -356,7 +376,7 @@ impl StreamProxy {
         let handle = self.state.torrent_engine.open(url).await?;
         let remuxed = to_play && handle.needs_remux();
         if remuxed && !probe::has_ffmpeg() {
-            return Err(FluxError::NotFound("播放这种格式的 BT 视频要先安装 ffmpeg（brew install ffmpeg）".to_string()));
+            return Err(FluxError::NotFound(format!("播放这种格式的 BT 视频要先安装 ffmpeg（{}）", flux_core::GET_FFMPEG)));
         }
         let ext = handle.ext.clone();
         let session_id = format!("t{}", self.state.next_id.fetch_add(1, Ordering::Relaxed));
@@ -535,6 +555,9 @@ impl StreamProxy {
             if let Some(session) = session {
                 let chunks = bytes_to_prefetch.div_ceil(CHUNK_SIZE).min(4);
                 for c in 0..chunks {
+                    if session.whole.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let _ = fetch_chunk(&state, &sid, &session, c).await;
                 }
             }
@@ -620,47 +643,22 @@ async fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Flu
         if session.source.drm.is_some() {
             ensure_cenc_decryptor(&state, session_id, &session).await?;
         }
-        match known_len() {
-            Some(total) => Ok(total),
-            None => {
-                let first = fetch_chunk(&state, session_id, &session, 0).await?;
-                Ok(known_len().unwrap_or(first.len() as u64))
-            }
+        if known_len().is_none() && !session.whole.load(Ordering::Relaxed) {
+            fetch_chunk(&state, session_id, &session, 0).await?;
         }
+        Ok(())
     };
-    let total_len = match prepared.await {
-        Ok(total) => total,
-        Err(e) => {
-            write_error(&mut socket, 502, "Bad Gateway").await;
-            return Err(e);
-        }
-    };
-
-    let (start, end, is_partial) = match range_header.as_deref().and_then(|r| parse_range(r, total_len)) {
-        Some((s, e)) => (s, e, true),
-        None => (0, total_len.saturating_sub(1), false),
-    };
-
-    let content_len = if total_len == 0 { 0 } else { end - start + 1 };
-    let status_line = if is_partial {
-        "HTTP/1.1 206 Partial Content"
-    } else {
-        "HTTP/1.1 200 OK"
-    };
-
-    let mut resp_head = format!(
-        "{status_line}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nConnection: close\r\n",
-        session.source.mime_type
-    );
-    if is_partial {
-        resp_head.push_str(&format!("Content-Range: bytes {start}-{end}/{total_len}\r\n"));
+    if let Err(e) = prepared.await {
+        write_error(&mut socket, 502, "Bad Gateway").await;
+        return Err(e);
     }
-    resp_head.push_str("\r\n");
-    let _ = socket.write_all(resp_head.as_bytes()).await;
-
-    if method == "HEAD" || content_len == 0 {
+    let Some((start, length)) = begin(&mut socket, &session.source.mime_type, known_len(), range_header.as_deref(), method == "HEAD").await else {
         return Ok(());
+    };
+    if session.whole.load(Ordering::Relaxed) {
+        return pass_through(&mut socket, &state, session_id, &session, start, length).await;
     }
+    let end = start + length - 1;
 
     let decryptor = session.decryptor.read().ok().and_then(|g| g.clone());
     let mut cursor = start;
@@ -695,10 +693,62 @@ async fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Flu
         if socket.write_all(&slice).await.is_err() {
             break;
         }
+        // One long answer is as much a use of it as many short ones.
+        state.touch(session_id);
         cursor += take as u64;
     }
 
     Ok(())
+}
+
+/// Passes on what a server sends that gives no part of a file alone, without what is before `start`.
+async fn pass_through(socket: &mut TcpStream, state: &ProxyState, session_id: &str, session: &StreamSession, start: u64, length: u64) -> FluxResult<()> {
+    let (source, first) = (&session.source, session.good_url.load(Ordering::Relaxed));
+    let (mut from, mut to) = socket.split();
+    let send = async {
+        let mut found = Err(FluxError::CdnExpired("no candidate urls".to_string()));
+        for index in (0..source.urls.len()).map(|i| (first + i) % source.urls.len()) {
+            found = match tokio::time::timeout(SILENCE, state.router.open_stream(source.route_policy, &source.urls[index], &source.headers)).await {
+                Ok(Ok(got)) if got.status().is_success() => Ok(got),
+                Ok(Ok(got)) => Err(FluxError::CdnExpired(format!("HTTP {}", got.status().as_u16()))),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(silent()),
+            };
+            if found.is_ok() {
+                break;
+            }
+        }
+        let mut got = found?;
+        let decryptor = session.decryptor.read().ok().and_then(|g| g.clone());
+        let (mut skip, mut at, mut left) = (start, start, length);
+        while left > 0 && !session.closed.load(Ordering::Relaxed) {
+            let Some(mut piece) = next_piece(&mut got).await? else { break };
+            let before = skip.min(piece.len() as u64);
+            piece.advance(before as usize);
+            skip -= before;
+            piece.truncate(left.min(piece.len() as u64) as usize);
+            let count = piece.len() as u64;
+            if let Some(dec) = &decryptor {
+                let mut open = piece.to_vec();
+                dec.decrypt_range(at, &mut open);
+                piece = open.into();
+            }
+            if write_piece(&mut to, &piece, length == UNTOLD).await.is_err() {
+                return Ok(());
+            }
+            state.touch(session_id);
+            at += count;
+            left -= count;
+        }
+        if length == UNTOLD && !session.closed.load(Ordering::Relaxed) {
+            let _ = to.write_all(LAST_PIECE).await;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = gone(&mut from) => Ok(()),
+        done = send => done,
+    }
 }
 
 /// What a player asks, up to the empty line after its headers.
@@ -781,21 +831,7 @@ async fn write_shared(socket: &mut TcpStream, state: &ProxyState, id: &str, quer
     };
     let io = |e: std::io::Error| FluxError::Internal(e.to_string());
     let total = file.metadata().await.map_err(io)?.len();
-    let part = range.and_then(|r| parse_range(r, total));
-    let (start, end) = part.unwrap_or((0, total.saturating_sub(1)));
-    let length = if total == 0 { 0 } else { end - start + 1 };
-    let mut head = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {length}\r\nConnection: close\r\n",
-        if part.is_some() { "206 Partial Content" } else { "200 OK" },
-        of.mime
-    );
-    if part.is_some() {
-        head.push_str(&format!("Content-Range: bytes {start}-{end}/{total}\r\n"));
-    }
-    head.push_str("\r\n");
-    if socket.write_all(head.as_bytes()).await.is_err() || head_only {
-        return Ok(());
-    }
+    let Some((start, length)) = begin(socket, of.mime, Some(total), range, head_only).await else { return Ok(()) };
     file.seek(std::io::SeekFrom::Start(start)).await.map_err(io)?;
     let mut left = length;
     let mut piece = vec![0u8; 256 * 1024];
@@ -805,7 +841,6 @@ async fn write_shared(socket: &mut TcpStream, state: &ProxyState, id: &str, quer
         if n == 0 || socket.write_all(&piece[..n]).await.is_err() {
             break;
         }
-        // One long answer is as much a use of it as many short ones.
         state.touch(id);
         left -= n as u64;
     }
@@ -818,12 +853,18 @@ async fn write_relay(socket: &mut TcpStream, state: &ProxyState, id: &str, query
         write_error(socket, 404, "Not Found").await;
         return Ok(());
     };
-    let at = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "u").map(|(_, v)| v.into_owned());
-    let done = relay.answer(&state.router, socket, at, range).await;
-    if done.is_err() {
+    let asked = |name: &str| url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    let at = asked("u");
+    // Who has the token may watch the stream, not read whatever this computer can reach.
+    if at.as_ref().is_some_and(|at| !relay.named(at, &asked("s").unwrap_or_default())) {
+        write_error(socket, 403, "Forbidden").await;
+        return Ok(());
+    }
+    let Err(broken) = relay.answer(&state.router, socket, at, range, || state.touch(id)).await else { return Ok(()) };
+    if !broken.begun {
         write_error(socket, 502, "Bad Gateway").await;
     }
-    done
+    Err(broken.why)
 }
 
 async fn write_repacked(socket: &mut TcpStream, state: &ProxyState, name: &str, query: &str) -> FluxResult<()> {
@@ -983,48 +1024,30 @@ async fn fetch_chunk(
         }
         let index = (first + attempt) % count;
         let url = &session.source.urls[index];
-        match state
-            .router
-            .get_bytes_range(
-                session.source.route_policy,
-                url,
-                start,
-                Some(end),
-                &session.source.headers,
-                Duration::from_secs(12),
-            )
-            .await
-        {
-            Ok(resp) if resp.status == 206 || resp.status == 200 => {
-                if let Some(total) = parse_total_from_content_range(&resp.headers) {
-                    if let Ok(mut g) = session.total_len.write() {
-                        *g = Some(total);
-                    }
-                } else if resp.status == 200 && chunk_index == 0 {
-                    if let Ok(mut g) = session.total_len.write() {
-                        *g = Some(resp.body.len() as u64);
-                    }
+        let work = load(&state.router, &session.source, url, start, end);
+        match tokio::time::timeout(CHUNK_PATIENCE, work).await.unwrap_or_else(|_| Err(silent())) {
+            Ok(Ok(part)) if chunk_index == 0 && is_page(&part.data) => {
+                last_err = FluxError::ParseError("网站给的是网页或播放列表，不是视频文件".to_string());
+                if let Ok(mut why) = session.refused.write() {
+                    *why = "给的不是视频".to_string();
                 }
-
-                let data = if resp.status == 200 && start > 0 {
-                    let s = (start as usize).min(resp.body.len());
-                    let e = ((end + 1) as usize).min(resp.body.len());
-                    resp.body.slice(s..e)
-                } else {
-                    resp.body
-                };
-
+            }
+            Ok(Ok(part)) => {
+                if let (Some(total), Ok(mut g)) = (part.total, session.total_len.write()) {
+                    *g = Some(total);
+                }
+                session.whole.fetch_or(part.whole, Ordering::Relaxed);
                 session.good_url.store(index, Ordering::Relaxed);
                 if !session.closed.load(Ordering::Relaxed) {
-                    state.cache.put(session_id, chunk_index, data.clone());
+                    state.cache.put(session_id, chunk_index, part.data.clone());
                 }
-                return Ok(data);
+                return Ok(part.data);
             }
-            Ok(resp) => {
-                busy |= passes(resp.status);
-                last_err = FluxError::CdnExpired(format!("upstream HTTP {} for {}", resp.status, url));
+            Ok(Err(status)) => {
+                busy |= passes(status);
+                last_err = FluxError::CdnExpired(format!("upstream HTTP {status} for {url}"));
                 if let Ok(mut why) = session.refused.write() {
-                    *why = format!("HTTP {}", resp.status);
+                    *why = format!("HTTP {status}");
                 }
             }
             Err(e) => {
@@ -1040,6 +1063,78 @@ async fn fetch_chunk(
     Err(last_err)
 }
 
+/// Some bytes of a file, as its server gave them.
+struct Part {
+    data: Bytes,
+    /// The length of the file, where it was told.
+    total: Option<u64>,
+    /// The server gives no parts, or does not tell of how much.
+    whole: bool,
+}
+
+fn silent() -> FluxError {
+    FluxError::NetworkTimeout("视频服务器没有回应".to_string())
+}
+
+async fn next_piece(got: &mut flux_net::Response) -> FluxResult<Option<Bytes>> {
+    tokio::time::timeout(SILENCE, got.chunk()).await.map_err(|_| silent())?.map_err(|e| FluxError::Network(e.to_string()))
+}
+
+/// Reads from `start` to `end` of the file at `url`, less only where the file ends; or the status that refused it.
+async fn load(router: &NetworkRouter, source: &PlayableSource, url: &str, start: u64, end: u64) -> FluxResult<Result<Part, u16>> {
+    let want = (end - start + 1) as usize;
+    let (mut data, mut total, mut whole) = (BytesMut::new(), None, false);
+    // A server may give less at a time than it is asked for.
+    while data.len() < want && !whole && total.is_none_or(|t| start + (data.len() as u64) < t) {
+        let (at, before) = (start + data.len() as u64, data.len());
+        let mut headers = source.headers.clone();
+        headers.insert("Range".to_string(), format!("bytes={at}-{end}"));
+        let mut got = tokio::time::timeout(SILENCE, router.open_stream(source.route_policy, url, &headers)).await.map_err(|_| silent())??;
+        let status = got.status().as_u16();
+        if status != 206 && status != 200 {
+            return Ok(Err(status));
+        }
+        let mut skip = 0;
+        if status == 206 {
+            let told = got.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("");
+            let (from, of) = told.trim_start_matches("bytes").trim().split_once('/').unwrap_or_default();
+            if from.split('-').next().and_then(|n| n.trim().parse::<u64>().ok()).is_some_and(|n| n != at) {
+                return Err(FluxError::ParseError("视频服务器给的不是要的那一段".to_string()));
+            }
+            total = of.trim().parse().ok();
+        } else {
+            (total, skip) = (got.content_length(), at);
+        }
+        whole = status == 200 || total.is_none();
+        while data.len() < want {
+            let Some(mut piece) = next_piece(&mut got).await? else { break };
+            let past = skip.min(piece.len() as u64);
+            piece.advance(past as usize);
+            skip -= past;
+            data.extend_from_slice(&piece[..piece.len().min(want - data.len())]);
+        }
+        if data.len() == before {
+            break;
+        }
+    }
+    let ended = data.len() < want;
+    if total.is_none() && ended && (start == 0 || !data.is_empty()) {
+        total = Some(start + data.len() as u64);
+    }
+    if ended && total.is_some_and(|t| start + (data.len() as u64) < t) {
+        return Err(FluxError::Network("视频服务器给的比要的少".to_string()));
+    }
+    // What is here in one piece needs no passing on.
+    let whole = whole && total.is_none_or(|t| t > CHUNK_SIZE);
+    Ok(Ok(Part { data: data.freeze(), total, whole }))
+}
+
+/// Whether what came for a video is a web page, an error in JSON or a playlist.
+fn is_page(start: &[u8]) -> bool {
+    let start = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start).trim_ascii_start();
+    start.starts_with(b"<") || start.starts_with(b"{") || start.starts_with(b"#EXTM3U")
+}
+
 /// 128 bits from the OS-seeded hasher: other local processes cannot guess a stream's url.
 fn random_token() -> String {
     use std::hash::{BuildHasher, Hasher, RandomState};
@@ -1047,23 +1142,18 @@ fn random_token() -> String {
     format!("{:016x}{:016x}", part(), part())
 }
 
-fn parse_total_from_content_range(headers: &HashMap<String, String>) -> Option<u64> {
-    let cr = headers.get("content-range")?;
-    let (_, total) = cr.rsplit_once('/')?;
-    total.trim().parse::<u64>().ok()
-}
-
 /// Until the stream is closed or who asked has gone.
 async fn left(closed: &mut watch::Receiver<bool>, socket: &mut (impl tokio::io::AsyncRead + Unpin)) {
-    let gone = async {
-        let mut more = [0u8; 256];
-        // Nothing more is asked on a connection: only its end can come.
-        while socket.read(&mut more).await.is_ok_and(|n| n > 0) {}
-    };
     tokio::select! {
         _ = closed.wait_for(|c| *c) => {}
-        _ = gone => {}
+        _ = gone(socket) => {}
     }
+}
+
+/// Nothing more is asked on a connection: only its end can come.
+async fn gone(socket: &mut (impl tokio::io::AsyncRead + Unpin)) {
+    let mut more = [0u8; 256];
+    while socket.read(&mut more).await.is_ok_and(|n| n > 0) {}
 }
 
 fn torrent_of(state: &ProxyState, id: &str, query: &str) -> Option<Arc<TorrentSession>> {
@@ -1135,31 +1225,16 @@ async fn write_torrent(
         write_error(socket, 404, "Not Found").await;
         return Ok(());
     };
-    let total_len = session.handle.file_len;
-    let (start, end, is_partial) = match range_header.and_then(|r| parse_range(r, total_len)) {
-        Some((s, e)) => (s, e, true),
-        None => (0, total_len.saturating_sub(1), false),
-    };
-    let content_len = if total_len == 0 { 0 } else { end - start + 1 };
-    let status_line = if is_partial { "HTTP/1.1 206 Partial Content" } else { "HTTP/1.1 200 OK" };
-    let mut resp_head = format!(
-        "{status_line}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nConnection: close\r\n",
-        session.handle.mime_type
-    );
-    if is_partial {
-        resp_head.push_str(&format!("Content-Range: bytes {start}-{end}/{total_len}\r\n"));
-    }
-    resp_head.push_str("\r\n");
-    if socket.write_all(resp_head.as_bytes()).await.is_err() || head_only || content_len == 0 {
+    let Some((start, length)) = begin(socket, session.handle.mime_type, Some(session.handle.file_len), range_header, head_only).await else {
         return Ok(());
-    }
+    };
 
     let mut closed = session.closed.subscribe();
     let (mut from, mut to) = socket.split();
     let send = async {
         let mut stream = session.handle.open_stream().await?;
         stream.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| FluxError::Network(format!("BT 流跳转失败：{e}")))?;
-        let mut remaining = content_len;
+        let mut remaining = length;
         let mut buf = vec![0u8; 64 * 1024];
         while remaining > 0 {
             let want = (buf.len() as u64).min(remaining) as usize;
@@ -1182,23 +1257,66 @@ async fn write_torrent(
     }
 }
 
-fn parse_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
-    if total_len == 0 {
-        return None;
+/// The length of an answer that nobody knows beforehand.
+const UNTOLD: u64 = u64::MAX;
+/// Without it, an answer of no told length was broken off: the player does not take what it has for all.
+pub(crate) const LAST_PIECE: &[u8] = b"0\r\n\r\n";
+
+/// Writes a piece of an answer, `chunked` where its length was not told.
+pub(crate) async fn write_piece(to: &mut (impl AsyncWrite + Unpin), piece: &[u8], chunked: bool) -> std::io::Result<()> {
+    if !chunked {
+        return to.write_all(piece).await;
     }
-    let spec = header.strip_prefix("bytes=")?;
-    let (start_s, end_s) = spec.split_once('-')?;
-    let start = start_s.trim().parse::<u64>().ok()?;
-    let end = if end_s.trim().is_empty() {
-        total_len - 1
-    } else {
-        end_s.trim().parse::<u64>().ok()?.min(total_len - 1)
+    // An empty one would be the last.
+    if !piece.is_empty() {
+        to.write_all(format!("{:x}\r\n", piece.len()).as_bytes()).await?;
+        to.write_all(piece).await?;
+        to.write_all(b"\r\n").await?;
+    }
+    Ok(())
+}
+
+/// Writes the head of an answer with a file of `total` bytes, or what of it `range` asks for: where the bytes
+/// begin that are to follow and how many they are, `None` when there are none.
+async fn begin(socket: &mut (impl AsyncWrite + Unpin), mime: &str, total: Option<u64>, range: Option<&str>, head_only: bool) -> Option<(u64, u64)> {
+    let part = match (range, total) {
+        (Some(range), Some(total)) => parse_range(range, total),
+        _ => Ok(None),
     };
-    if start <= end && start < total_len {
-        Some((start, end))
-    } else {
-        None
+    let Ok(part) = part else {
+        let of = total.unwrap_or(0);
+        let _ = socket.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{of}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+        return None;
+    };
+    let (start, length) = part.map_or((0, total), |(start, end)| (start, Some(end - start + 1)));
+    let status = if part.is_some() { "206 Partial Content" } else { "200 OK" };
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nConnection: close\r\n");
+    if let (Some(length), Some(total)) = (length, total) {
+        head.push_str(&format!("Accept-Ranges: bytes\r\nContent-Length: {length}\r\n"));
+        if part.is_some() {
+            head.push_str(&format!("Content-Range: bytes {start}-{}/{total}\r\n", start + length - 1));
+        }
     }
+    if length.is_none() {
+        head.push_str("Transfer-Encoding: chunked\r\n");
+    }
+    head.push_str("\r\n");
+    let length = length.unwrap_or(UNTOLD);
+    (socket.write_all(head.as_bytes()).await.is_ok() && !head_only && length > 0).then_some((start, length))
+}
+
+/// The first and last byte a `Range` asks for; `None` for all of them, an error where the file has none of these.
+fn parse_range(header: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some((from, to)) = header.strip_prefix("bytes=").and_then(|r| r.split_once('-')).filter(|_| total > 0) else { return Ok(None) };
+    let (from, to) = (from.trim(), to.trim());
+    let (start, end) = match (from.parse::<u64>(), to.parse::<u64>()) {
+        // The last so many bytes.
+        (_, Ok(last)) if from.is_empty() => (if last == 0 { total } else { total.saturating_sub(last) }, total - 1),
+        (Ok(start), Ok(end)) if start <= end => (start, end.min(total - 1)),
+        (Ok(start), _) if to.is_empty() => (start, total - 1),
+        _ => return Ok(None),
+    };
+    if start < total { Ok(Some((start, end))) } else { Err(()) }
 }
 
 async fn write_error(socket: &mut TcpStream, code: u16, msg: &str) {
@@ -1252,7 +1370,7 @@ mod tests {
                             None
                         }
                     });
-                    if let Some((s, e)) = range.as_deref().and_then(|r| parse_range(r, data.len() as u64)) {
+                    if let Some((s, e)) = range.as_deref().and_then(|r| parse_range(r, data.len() as u64).ok().flatten()) {
                         let slice = &data[s as usize..=e as usize];
                         let head = format!(
                             "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\n\r\n",
@@ -1409,7 +1527,7 @@ mod tests {
                     tokio::time::sleep(delay).await;
                     let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
                     let range = req.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("");
-                    let Some((s, e)) = parse_range(range, data.len() as u64) else { return };
+                    let Ok(Some((s, e))) = parse_range(range, data.len() as u64) else { return };
                     let head = format!(
                         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         data.len(),
@@ -1537,5 +1655,193 @@ mod tests {
         let _ = reading.await;
         assert!(count.load(Ordering::SeqCst) < 30);
         assert!(proxy.state.cache.is_empty());
+    }
+
+    /// Gives each request what `answer` makes of its range, and hangs up.
+    async fn spawn_server(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let answer = Arc::new(answer);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    let _ = sock.write_all(&answer(req.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or(""))).await;
+                });
+            }
+        });
+        addr
+    }
+
+    fn with_head(head: &str, body: &[u8]) -> Vec<u8> {
+        [format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").as_bytes(), body].concat()
+    }
+
+    /// The head and body a player gets, and whether that was all.
+    async fn play(proxy: &StreamProxy, url: &str, range: &str) -> (String, Vec<u8>, bool) {
+        let mut s = TcpStream::connect(proxy.addr()).await.unwrap();
+        let path = url.split_once(&proxy.addr().to_string()).unwrap().1;
+        let range = if range.is_empty() { String::new() } else { format!("Range: bytes={range}\r\n") };
+        s.write_all(format!("GET {path} HTTP/1.1\r\n{range}\r\n").as_bytes()).await.unwrap();
+        let mut all = vec![];
+        let _ = s.read_to_end(&mut all).await;
+        let at = all.windows(4).position(|w| w == b"\r\n\r\n").map_or(all.len(), |p| p + 4);
+        let (mut body, head) = (all.split_off(at), String::from_utf8_lossy(&all).into_owned());
+        if !head.contains("chunked") {
+            let whole = head.contains(&format!("Content-Length: {}\r\n", body.len()));
+            return (head, body, whole);
+        }
+        let mut open = vec![];
+        loop {
+            let Some(line) = body.windows(2).position(|w| w == b"\r\n") else { return (head, open, false) };
+            let size = usize::from_str_radix(std::str::from_utf8(&body[..line]).unwrap(), 16).unwrap();
+            if size == 0 {
+                return (head, open, true);
+            }
+            open.extend_from_slice(&body[line + 2..line + 2 + size]);
+            body.drain(..line + size + 4);
+        }
+    }
+
+    async fn proxy() -> StreamProxy {
+        StreamProxy::start(Arc::new(NetworkRouter::new(None).expect("router"))).await.expect("proxy")
+    }
+
+    fn film(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i / 1000 + i) as u8).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_long_answer_keeps_its_stream() {
+        let data = film(24 << 20);
+        let addr = spawn_mock_range_server(data.clone(), false).await;
+        let proxy = proxy().await;
+        let of = proxy.register(plain_source(addr));
+        proxy.close_when_idle(&of.session_id, Duration::from_secs(1));
+        let mut c = TcpStream::connect(proxy.addr()).await.unwrap();
+        c.write_all(format!("GET {} HTTP/1.1\r\n\r\n", of.local_url.split_once(&proxy.addr().to_string()).unwrap().1).as_bytes()).await.unwrap();
+        let (mut got, mut buf, started) = (vec![], vec![0u8; 65536], Instant::now());
+        // As a player that takes what it needs, about 4 MiB a second.
+        while let Ok(n @ 1..) = c.read(&mut buf).await {
+            got.extend_from_slice(&buf[..n]);
+            tokio::time::sleep(Duration::from_millis(12)).await;
+            proxy.close_idle();
+        }
+        assert!(started.elapsed() > Duration::from_secs(2));
+        assert!(got.ends_with(&data[data.len() - 1000..]) && got.len() > data.len(), "{} of {}", got.len(), data.len());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_gives_no_parts_is_passed_on() {
+        let proxy = proxy().await;
+        for (len, told) in [(300_000, true), (300_000, false), (5_000_000, true), (5_000_000, false)] {
+            let data = film(len);
+            let (body, head) = (data.clone(), if told { format!("200 OK\r\nContent-Length: {len}") } else { "200 OK".to_string() });
+            let addr = spawn_server(move |_| with_head(&head, &body)).await;
+            let url = proxy.register(plain_source(addr)).local_url;
+            for _ in 0..2 {
+                let (head, got, all) = play(&proxy, &url, "").await;
+                assert!(all && head.starts_with("HTTP/1.1 200") && got == data, "{len} {told}: {} bytes, {head}", got.len());
+            }
+            if told || len < CHUNK_SIZE as usize {
+                let (head, got, _) = play(&proxy, &url, &format!("{}-", len - 1234)).await;
+                assert!(head.starts_with("HTTP/1.1 206") && got == data[len - 1234..], "{len} {told}: {head}");
+            }
+        }
+        // Broken off without a length told, it does not pass for the whole.
+        let body = film(5_000_000);
+        let addr = spawn_server(move |_| with_head("200 OK\r\nTransfer-Encoding: chunked", &[b"4c4b40\r\n".as_slice(), &body[..3_000_000]].concat())).await;
+        let url = proxy.register(plain_source(addr)).local_url;
+        assert!(!play(&proxy, &url, "").await.2);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_gives_less_than_asked_is_asked_for_the_rest() {
+        let data = film(2_000_000);
+        let (body, proxy) = (data.clone(), proxy().await);
+        let addr = spawn_server(move |range| {
+            let (s, e) = parse_range(range, body.len() as u64).unwrap().unwrap();
+            let e = e.min(s + 99_999);
+            with_head(&format!("206 Partial\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}", body.len(), e - s + 1), &body[s as usize..=e as usize])
+        }).await;
+        let url = proxy.register(plain_source(addr)).local_url;
+        assert!(play(&proxy, &url, "").await.1 == data);
+        // Nor is another part taken for the one that was asked.
+        let wrong = spawn_server(|_| with_head("206 Partial\r\nContent-Range: bytes 5-8/90\r\nContent-Length: 4", b"abcd")).await;
+        let url = proxy.register(plain_source(wrong)).local_url;
+        assert!(play(&proxy, &url, "").await.0.starts_with("HTTP/1.1 502"));
+    }
+
+    #[tokio::test]
+    async fn a_page_is_no_video() {
+        let proxy = proxy().await;
+        for page in ["<!DOCTYPE html><title>登录</title>", "\n {\"code\":403}", "\u{feff}#EXTM3U\n"] {
+            let addr = spawn_server(move |_| with_head("200 OK", page.as_bytes())).await;
+            let of = proxy.register(plain_source(addr));
+            assert!(play(&proxy, &of.local_url, "").await.0.starts_with("HTTP/1.1 502"), "{page}");
+            assert_eq!(proxy.refused(&of.session_id), "给的不是视频");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_bytes_and_none_behind_them() {
+        let (data, proxy) = (film(5000), proxy().await);
+        let addr = spawn_mock_range_server(data.clone(), false).await;
+        let file = std::env::temp_dir().join(format!("flux-ranges-{}.mp4", std::process::id()));
+        std::fs::write(&file, &data).unwrap();
+        for url in [proxy.register(plain_source(addr)).local_url, proxy.share_file(&file).unwrap().local_url] {
+            let (head, body, _) = play(&proxy, &url, "-500").await;
+            assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 4500-4999/5000") && body == data[4500..], "{head}");
+            for behind in ["5000-", "6000-7000", "-0"] {
+                let (head, body, _) = play(&proxy, &url, behind).await;
+                assert!(head.starts_with("HTTP/1.1 416") && head.contains("Content-Range: bytes */5000") && body.is_empty(), "{behind}: {head}");
+            }
+            // More than there is, and what is no range at all.
+            assert!(play(&proxy, &url, "-9000").await.0.contains("bytes 0-4999/5000"));
+            assert!(play(&proxy, &url, "7-3").await.0.starts_with("HTTP/1.1 200"));
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_relay_passes_on_what_its_playlists_name_and_logins_to_their_own_server() {
+        let heard = Arc::new(RwLock::new(String::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = listener.local_addr().unwrap();
+        let hears = heard.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                hears.write().unwrap().push_str(&req);
+                // The second one breaks off.
+                let length = if req.contains("/2.ts") { 900 } else { 4 };
+                let _ = sock.write_all(&with_head(&format!("200 OK\r\nContent-Length: {length}"), b"abcd")).await;
+            }
+        });
+        let list = format!("#EXTM3U\n#EXTINF:4,\nhttp://{other}/1.ts\n#EXTINF:4,\nhttp://{other}/2.ts\n#EXT-X-ENDLIST\n");
+        let own = spawn_server(move |_| with_head("200 OK", list.as_bytes())).await;
+        let proxy = proxy().await;
+        let mut source = PlayableSource::page(format!("http://{own}/a.m3u8"), RoutePolicy::Direct);
+        source.headers = HashMap::from([("X-Emby-Token", "tok"), ("Referer", "https://page.example/")].map(|(k, v)| (k.to_string(), v.to_string())));
+        let of = proxy.register_playlist(source);
+        let list = String::from_utf8(play(&proxy, &of.local_url, "").await.1).unwrap();
+        let named: Vec<String> = list.lines().filter(|l| l.starts_with("x.ts")).map(|l| of.local_url.replace(of.local_url.rsplit('/').next().unwrap(), l)).collect();
+        assert_eq!(play(&proxy, &named[0], "").await.1, b"abcd");
+        assert!(!play(&proxy, &named[1], "").await.2 , "cut, not ended");
+        let heard_now = heard.read().unwrap().clone();
+        assert!(heard_now.contains("referer: https://page.example/") && !heard_now.contains("tok"), "{heard_now}");
+
+        // With the token alone nothing else is to be had, nor by another stream's signature.
+        let asked = heard_now.len();
+        let sign = named[0].split("&s=").nth(1).unwrap().split('&').next().unwrap();
+        for bad in [named[0].replace(&format!("&s={sign}"), ""), named[0].replace("1.ts", "3.ts"), named[0].replace(sign, "0000000000000000")] {
+            assert!(play(&proxy, &bad, "").await.0.starts_with("HTTP/1.1 403"), "{bad}");
+        }
+        assert_eq!(heard.read().unwrap().len(), asked);
     }
 }

@@ -100,7 +100,12 @@ export function say(text: string) {
 
 // Settings the interface keeps
 
+/** What is saved once it rests, by its key. */
+const resting = new Map<string, { value: string; timer: ReturnType<typeof setTimeout> }>();
+
 export function save(key: string, value: string) {
+  clearTimeout(resting.get(key)?.timer);
+  resting.delete(key);
   try {
     api.setSetting(`ui_${key}`, value);
   } catch {
@@ -108,20 +113,21 @@ export function save(key: string, value: string) {
   }
 }
 
+/** As `save`, for what changes with every letter typed or while a key is held: each save writes all there is. */
+export function saveSoon(key: string, value: string) {
+  clearTimeout(resting.get(key)?.timer);
+  resting.set(key, { value, timer: setTimeout(() => save(key, value), 400) });
+}
+
 export function saved(key: string): string {
+  const rests = resting.get(key);
+  if (rests) return rests.value;
   try {
     return api.getSetting(`ui_${key}`);
   } catch {
     return "";
   }
 }
-
-const readers: (() => void)[] = [];
-/** `read` takes a module's part of the saved settings; it runs again once a backup was read in. */
-export function onReread(read: () => void) {
-  readers.push(read);
-}
-export const reread = () => readers.forEach((read) => read());
 
 export type Appearance = "system" | "light" | "dark";
 export const appearance = signal<Appearance>("system");

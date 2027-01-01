@@ -1,6 +1,7 @@
 //! Public HTTPS tunnel manager (Cloudflare Quick Tunnel & Tailscale)
 //! so users can safely reach their home FluxPlay LAN Web PWA from anywhere.
 
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 
@@ -37,10 +38,16 @@ impl TunnelManager {
         Self { inner: Mutex::new(None) }
     }
 
+    /// Only looks: the settings ask for it while they are drawn.
     pub fn status(&self) -> TunnelStatus {
-        let has_cf = command_exists("cloudflared");
-        let has_ts = command_exists("tailscale");
-        if let Ok(g) = self.inner.lock() {
+        let has_cf = program("cloudflared").is_some();
+        let has_ts = program("tailscale").is_some();
+        let mut broke = false;
+        if let Ok(mut g) = self.inner.lock() {
+            broke = g.as_mut().and_then(|t| t.child.as_mut()).is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
+            if broke {
+                *g = None;
+            }
             if let Some(t) = g.as_ref() {
                 return TunnelStatus {
                     running: true,
@@ -49,7 +56,7 @@ impl TunnelManager {
                     qr_svg: t.qr_svg.clone(),
                     has_cloudflared: has_cf,
                     has_tailscale: has_ts,
-                    note: "公网隧道运行中，没有设置 PIN 码时，拿到链接的人都能访问".into(),
+                    note: "公网访问已开启，打开链接后要输入 PIN 码".into(),
                 };
             }
         }
@@ -60,21 +67,19 @@ impl TunnelManager {
             qr_svg: String::new(),
             has_cloudflared: has_cf,
             has_tailscale: has_ts,
-            note: if has_cf || has_ts {
-                "就绪：可一键开启公网 HTTPS 安全访问".into()
+            note: if broke {
+                "公网隧道已断开，请重新开启".into()
+            } else if has_cf || has_ts {
+                "可以开启：先设好至少 6 位的 PIN 码".into()
             } else {
-                "未检测到 cloudflared 或 tailscale（可执行 brew install cloudflared）".into()
+                format!("没有找到 cloudflared 或 tailscale，先安装一个{}", if cfg!(target_os = "macos") { "（brew install cloudflared）" } else if cfg!(windows) { "（winget install Cloudflare.cloudflared）" } else { "" })
             },
         }
     }
 
     pub fn stop(&self) -> TunnelStatus {
         if let Ok(mut g) = self.inner.lock() {
-            if let Some(mut t) = g.take() {
-                if let Some(mut child) = t.child.take() {
-                    let _ = child.start_kill();
-                }
-            }
+            *g = None;
         }
         self.status()
     }
@@ -82,7 +87,8 @@ impl TunnelManager {
     pub async fn start(&self, provider: &str, local_port: u16) -> FluxResult<TunnelStatus> {
         self.stop();
         if provider == "tailscale" {
-            let out = tokio::process::Command::new("tailscale")
+            let tailscale = program("tailscale").ok_or_else(|| FluxError::NotFound("没有找到 tailscale，请先安装并登录 Tailscale".into()))?;
+            let out = tokio::process::Command::new(tailscale)
                 .args(["ip", "-4"])
                 .output()
                 .await
@@ -113,18 +119,24 @@ impl TunnelManager {
         }
 
         // Default: Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:<port>`)
+        let cloudflared = program("cloudflared").ok_or_else(|| {
+            FluxError::NotFound(
+                "未安装 cloudflared。macOS 可运行 `brew install cloudflared`，Windows 可运行 `winget install Cloudflare.cloudflared`".into(),
+            )
+        })?;
+        self.open(&cloudflared, local_port).await
+    }
+
+    async fn open(&self, cloudflared: &Path, local_port: u16) -> FluxResult<TunnelStatus> {
         let target = format!("http://127.0.0.1:{local_port}");
-        let mut child = tokio::process::Command::new("cloudflared")
+        let mut child = tied(cloudflared)
             .args(["tunnel", "--no-autoupdate", "--url", &target])
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| {
-                FluxError::Network(
-                    "未安装 cloudflared。macOS 可运行 `brew install cloudflared`，Windows 可运行 `winget install Cloudflare.cloudflared`".into(),
-                )
-            })?;
+            .map_err(|e| FluxError::Network(format!("无法运行 cloudflared：{e}")))?;
 
         let stderr = child
             .stderr
@@ -133,15 +145,8 @@ impl TunnelManager {
         let mut lines = BufReader::new(stderr).lines();
         let found = tokio::time::timeout(std::time::Duration::from_secs(18), async {
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(pos) = line.find("https://") {
-                    let rest = &line[pos..];
-                    let end = rest
-                        .find(|c: char| c.is_whitespace() || c == '|' || c == '"' || c == '\'')
-                        .unwrap_or(rest.len());
-                    let cand = &rest[..end];
-                    if cand.contains("trycloudflare.com") {
-                        return Some(cand.to_string());
-                    }
+                if let Some(url) = quick_address(&line) {
+                    return Some(url);
                 }
             }
             None
@@ -151,8 +156,7 @@ impl TunnelManager {
         .flatten();
 
         let Some(url) = found else {
-            let _ = child.start_kill();
-            return Err(FluxError::Network("等待 Cloudflare 公网地址超时，请检查网络连接".into()));
+            return Err(FluxError::Network("没有拿到 Cloudflare 公网地址，请检查网络后再试".into()));
         };
 
         // Keep draining stderr in background so child doesn't block on pipe
@@ -173,13 +177,32 @@ impl TunnelManager {
     }
 }
 
-fn command_exists(bin: &str) -> bool {
-    std::process::Command::new(bin)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
+/// An app opened from the Finder has a short PATH.
+fn program(name: &str) -> Option<PathBuf> {
+    flux_stream::probe::tool(name).or_else(|| flux_stream::probe::tool(&format!("{name}.exe")))
+}
+
+/// Runs `program` until this process lets go of its input, however it ends: a public address must
+/// not outlive the app.
+#[cfg(unix)]
+fn tied(program: &Path) -> tokio::process::Command {
+    let mut shell = tokio::process::Command::new("/bin/sh");
+    shell.arg("-c").arg(r#"exec 3<&0; "$0" "$@" 3<&- & p=$!; { read _ <&3; kill $p; } & r=$!; wait $p; kill $r"#).arg(program);
+    shell
+}
+
+#[cfg(not(unix))]
+fn tied(program: &Path) -> tokio::process::Command {
+    tokio::process::Command::new(program)
+}
+
+/// The tunnel's address in a line cloudflared writes; `api.` is where it asks for one.
+fn quick_address(line: &str) -> Option<String> {
+    let from = &line[line.find("https://")?..];
+    let end = from.find(|c: char| c.is_whitespace() || "|\"'".contains(c)).unwrap_or(from.len());
+    let url = url::Url::parse(&from[..end]).ok()?;
+    let host = url.host_str().filter(|h| h.ends_with(".trycloudflare.com") && *h != "api.trycloudflare.com")?;
+    Some(format!("https://{host}"))
 }
 
 fn render_qr(text: &str) -> String {
@@ -192,4 +215,54 @@ fn render_qr(text: &str) -> String {
                 .build()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_tunnels_own_address_counts() {
+        let found = quick_address("2026 INF |  https://blue-sky.trycloudflare.com    |");
+        assert_eq!(found.as_deref(), Some("https://blue-sky.trycloudflare.com"));
+        assert_eq!(quick_address(r#"ERR Post "https://api.trycloudflare.com/tunnel": timeout"#), None);
+        assert_eq!(quick_address("INF see https://developers.cloudflare.com/x?u=.trycloudflare.com"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tunnel_ends_with_its_owner_and_is_seen_to_end() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("flux_tunnel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (fake, pid) = (dir.join("cloudflared"), dir.join("pid"));
+        let script = format!("#!/bin/sh\necho $$ > '{}'\necho 'INF | https://a-b.trycloudflare.com |' >&2\nexec sleep 60\n", pid.display());
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let signal = |how: &str| {
+            let id = std::fs::read_to_string(&pid).unwrap();
+            std::process::Command::new("/bin/kill").args([how, id.trim()]).stderr(Stdio::null()).status().unwrap().success()
+        };
+        async fn soon(mut done: impl FnMut() -> bool) -> bool {
+            for _ in 0..100 {
+                if done() {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            false
+        }
+
+        let tunnel = TunnelManager::new();
+        assert_eq!(tunnel.open(&fake, 1).await.unwrap().url, "https://a-b.trycloudflare.com");
+        assert!(tunnel.status().running && signal("-0"));
+        assert!(signal("-KILL"));
+        assert!(soon(|| !tunnel.status().running).await);
+
+        tunnel.open(&fake, 1).await.unwrap();
+        assert!(signal("-0"));
+        drop(tunnel);
+        assert!(soon(|| !signal("-0")).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

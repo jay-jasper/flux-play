@@ -28,9 +28,6 @@ pub enum FluxError {
     #[error("需要登录：{0}")]
     AuthRequired(String),
 
-    #[error("插件没有权限：{0}")]
-    PluginPermissionDenied(String),
-
     #[error("{0}")]
     InvalidArgument(String),
 
@@ -39,3 +36,12 @@ pub enum FluxError {
 }
 
 pub type FluxResult<T> = Result<T, FluxError>;
+
+/// How FFmpeg is installed on this system, for errors that ask for it.
+pub const GET_FFMPEG: &str = if cfg!(target_os = "macos") {
+    "brew install ffmpeg"
+} else if cfg!(windows) {
+    "winget install Gyan.FFmpeg"
+} else {
+    "用系统的软件包管理器"
+};

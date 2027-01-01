@@ -6,7 +6,7 @@ import { say } from "../stores/app";
 import { openProxy, unreached } from "../stores/reach";
 import { applyWallpaper, applying, chooseTarget, favs, forgetWalls, importWalls, loadMonitors, localWalls, monitors, pickWall, rotateMins, setRotate, targetMonitor, toggleFav } from "../stores/wallpaper";
 import { glass } from "../ui/glass";
-import { BOTTOM, Header, IconButton, Loading, SearchBox, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
+import { BOTTOM, Header, IconButton, Loading, Notice, SearchBox, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
 import { fileUrl } from "../utils/format";
 
 type WallTab = "browse" | "ambient" | "library";
@@ -65,9 +65,11 @@ const clockText = signal("");
 let motionRef: { seek: (s: number) => void } | null = null;
 
 let run = 0;
-async function fetchWalls(resetPage = false, append = false) {
+/** What was asked for last, to ask again when it failed. */
+let last: [page: number, append: boolean] = [1, false];
+async function fetchWalls(to = 1, append = false) {
   const mine = ++run;
-  if (resetPage) page.set(1);
+  last = [to, append];
   loading.set(true);
   error.set("");
   try {
@@ -79,10 +81,11 @@ async function fetchWalls(resetPage = false, append = false) {
       untracked(color),
       untracked(atleast),
       untracked(ratios),
-      untracked(page),
+      to,
     );
     // The user chose otherwise meanwhile.
     if (mine !== run) return;
+    page.set(to);
     items.set(append ? [...untracked(items), ...res] : res);
     if (!untracked(ambientUrl) && res[0]) ambientUrl.set(res[0].url);
   } catch (e) {
@@ -90,6 +93,12 @@ async function fetchWalls(resetPage = false, append = false) {
   } finally {
     if (mine === run) loading.set(false);
   }
+}
+
+/** Others are wanted: those that are there do not stand for them. */
+function anew() {
+  items.set([]);
+  return fetchWalls();
 }
 
 async function downloadOnly(url: string, name: string) {
@@ -147,7 +156,7 @@ export function WallpaperScreen() {
   const width = () => Math.min(1140, windowSize().width - roomLeft() - roomRight());
 
   void loadMonitors();
-  if (untracked(items).length === 0 && !untracked(loading)) void fetchWalls(true);
+  if (untracked(items).length === 0 && !untracked(loading)) void anew();
 
   const tick = () => {
     const d = new Date();
@@ -183,11 +192,11 @@ export function WallpaperScreen() {
               memory="wallpaper"
               onSubmit={(q) => {
                 query.set(q);
-                void fetchWalls(true);
+                void anew();
               }}
               width={210}
             />
-            <IconButton icon="refresh" label="刷新" onPress={() => void fetchWalls(false)} />
+            <IconButton icon="refresh" label="刷新" onPress={() => void fetchWalls()} />
           </>
         ) : tab() === "library" ? (
           <View class="flex-row" style={{ gap: 8 }}>
@@ -292,6 +301,7 @@ export function WallpaperScreen() {
             <View class="flex-row flex-wrap" style={{ gap: 12 }}>
               {favs().map((w) => (
                 <Button
+                  accessibilityLabel={`${w.resolution} 详情`}
                   onPress={() => selected.set(w)}
                   style={{ ...glass("panel"), width: "32%", borderRadius: 16, overflow: "hidden" }}
                 >
@@ -304,6 +314,7 @@ export function WallpaperScreen() {
               ))}
               {localWalls().map((p) => (
                 <Button
+                  accessibilityLabel={`把 ${p.split(/[\\/]/).at(-1) ?? p} 设为壁纸`}
                   onPress={() => void applyWallpaper(p, "local")}
                   style={{ ...glass("panel"), width: "32%", borderRadius: 16, overflow: "hidden" }}
                 >
@@ -325,7 +336,7 @@ export function WallpaperScreen() {
                   value={source()}
                   onChange={(v) => {
                     source.set(v);
-                    void fetchWalls(true);
+                    void anew();
                   }}
                 />
                 {source() === "wallhaven" ? (
@@ -339,7 +350,7 @@ export function WallpaperScreen() {
                     value={category()}
                     onChange={(v) => {
                       category.set(v);
-                      void fetchWalls(true);
+                      void anew();
                     }}
                   />
                 ) : null}
@@ -357,7 +368,7 @@ export function WallpaperScreen() {
                       value={sorting()}
                       onChange={(v) => {
                         sorting.set(v);
-                        void fetchWalls(true);
+                        void anew();
                       }}
                     />
                     <Tabs
@@ -365,7 +376,7 @@ export function WallpaperScreen() {
                       value={atleast()}
                       onChange={(v) => {
                         atleast.set(v);
-                        void fetchWalls(true);
+                        void anew();
                       }}
                     />
                     <Tabs
@@ -373,7 +384,7 @@ export function WallpaperScreen() {
                       value={ratios()}
                       onChange={(v) => {
                         ratios.set(v);
-                        void fetchWalls(true);
+                        void anew();
                       }}
                     />
                   </View>
@@ -381,9 +392,11 @@ export function WallpaperScreen() {
                     <Text class="text-[12px] text-muted-foreground">主色调：</Text>
                     {COLORS.map((c) => (
                       <Button
+                        accessibilityLabel={`主色调：${c.name}`}
+                        selected={color() === c.hex}
                         onPress={() => {
                           color.set(c.hex);
-                          void fetchWalls(true);
+                          void anew();
                         }}
                         class="flex-row items-center rounded-full"
                         style={{
@@ -406,21 +419,24 @@ export function WallpaperScreen() {
 
             {loading() && items().length === 0 ? (
               <Loading label="正在拉取高清壁纸…" />
-            ) : error() ? (
+            ) : error() && items().length === 0 ? (
               <View style={{ ...glass("panel"), borderRadius: 20, padding: 24, alignItems: "center", gap: 8 }}>
                 <Text class="text-[14px] font-semibold text-foreground">{far()?.title ?? "壁纸没能加载"}</Text>
                 <Text class="text-[13px] text-muted-foreground text-center" style={{ maxWidth: 440, lineHeight: 20 }}>{far() ? `${far()!.detail}Bing 的壁纸可以直接看。` : error()}</Text>
                 <View class="flex-row" style={{ gap: 8 }}>
-                  <TextButton kind="primary" label="看 Bing 的壁纸" onPress={() => { source.set("bing"); void fetchWalls(true); }} />
-                  <TextButton label="重试" onPress={() => void fetchWalls(false)} />
+                  <TextButton kind="primary" label="看 Bing 的壁纸" onPress={() => { source.set("bing"); void anew(); }} />
+                  <TextButton label="重试" onPress={() => void fetchWalls(...last)} />
                   {far() ? <TextButton label="代理设置" onPress={openProxy} /> : null}
                 </View>
               </View>
+            ) : items().length === 0 ? (
+              <Notice title="没有找到壁纸" detail="换个词或放宽筛选再试。" />
             ) : (
               <>
                 <View class="flex-row flex-wrap" style={{ gap: 12 }}>
                   {items().map((w) => (
                     <Button
+                      accessibilityLabel={`${w.resolution} ${w.category}`}
                       onPress={() => selected.set(w)}
                       style={{ ...glass("panel"), width: "32%", borderRadius: 18, overflow: "hidden" }}
                     >
@@ -432,11 +448,17 @@ export function WallpaperScreen() {
                     </Button>
                   ))}
                 </View>
+                {error() ? (
+                  <View class="flex-row items-center justify-center" style={{ gap: 10 }}>
+                    <Text class="text-[13px] text-destructive">{far()?.short ?? error()}</Text>
+                    <TextButton label="重试" onPress={() => void fetchWalls(...last)} />
+                  </View>
+                ) : null}
                 <View class="flex-row items-center justify-center" style={{ gap: 10, paddingTop: 6 }}>
-                  <TextButton label="上一页" disabled={page() <= 1 || loading()} onPress={() => { page.update((p) => Math.max(1, p - 1)); void fetchWalls(false); }} />
+                  <TextButton label="上一页" disabled={page() <= 1 || loading()} onPress={() => void fetchWalls(untracked(page) - 1)} />
                   <Text class="text-[13px] text-muted-foreground tabular-nums">{`第 ${page()} 页`}</Text>
-                  <TextButton label="下一页" disabled={loading()} onPress={() => { page.update((p) => p + 1); void fetchWalls(false); }} />
-                  <TextButton kind="primary" label={loading() ? "加载中…" : "追加加载更多"} disabled={loading()} onPress={() => { page.update((p) => p + 1); void fetchWalls(false, true); }} />
+                  <TextButton label="下一页" disabled={loading()} onPress={() => void fetchWalls(untracked(page) + 1)} />
+                  <TextButton kind="primary" label={loading() ? "加载中…" : "追加加载更多"} disabled={loading()} onPress={() => void fetchWalls(untracked(page) + 1, true)} />
                 </View>
               </>
             )}

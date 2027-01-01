@@ -636,9 +636,11 @@
   <dialog id="pinDialog" closedby="none" aria-labelledby="pinTitle">
     <h1 id="pinTitle" style="font-size:18px;">需要访问 PIN 码</h1>
     <p class="muted">请输入桌面端 FluxPlay 设置的局域网访问 PIN 码</p>
-    <input id="pinInput" type="password" inputmode="numeric" placeholder="输入 PIN 码" autofocus />
-    <p id="pinErr" style="color:var(--danger);font-size:12px;min-height:16px;"></p>
-    <button type="button" class="primary" onclick="submitPin()">解锁进入</button>
+    <form class="col" onsubmit="event.preventDefault(); submitPin();">
+      <input id="pinInput" type="password" autocomplete="current-password" placeholder="输入 PIN 码" aria-label="PIN 码" autofocus />
+      <p id="pinErr" role="alert" style="color:var(--danger);font-size:12px;min-height:16px;"></p>
+      <button type="submit" class="primary">解锁进入</button>
+    </form>
   </dialog>
 
   <!-- Native Modal: DLNA Cast Picker -->
@@ -669,7 +671,6 @@
   </svg>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js"></script>
   <script>
     const DAYS = ["周一","周二","周三","周四","周五","周六","周日"];
     const PLATFORMS = [
@@ -677,10 +678,7 @@
       { id: "mytv", name: "第三方源" },
       { id: "bilibili", name: "B站" },
       { id: "douyin", name: "抖音" },
-      { id: "xiaohongshu", name: "小红书" },
       { id: "youtube", name: "YouTube" },
-      { id: "ximalaya", name: "喜马拉雅" },
-      { id: "podcast", name: "播客" },
       { id: "local", name: "本地视频" },
     ];
 
@@ -692,6 +690,9 @@
     let hls = null, btTimer = null, historyTimer = null, dmTimer = null, remoteTimer = null, partyTimer = null, sleepTimer = null;
     let dmList = [], dmEnabled = true, dmIdx = 0;
     let curPlaying = null;
+    /** The episodes the list shows, of `plat` and `id`: where the next one comes from. */
+    let epList = { plat: "", id: "", eps: [] };
+    let speed = "1", sleepFor = "0";
     let mediaRec = null, recChunks = [], recAudioUrl = "";
     let activePartyRoom = "", partyRole = "guest", partyLastMsgId = 0;
     let skipSegs = [], subCues = [], subShiftSec = 0, sleepEndOfEp = false;
@@ -779,23 +780,69 @@
     }
 
     async function submitPin() {
-      const pin = document.getElementById("pinInput").value.trim();
-      const r = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin }),
-      });
-      const j = await r.json();
-      if (j.ok) {
-        document.getElementById("pinErr").textContent = "";
-        document.getElementById("pinDialog").close();
-        switchTab(activeTab);
-      } else {
-        document.getElementById("pinErr").textContent = j.error || "PIN 码不正确";
+      const input = document.getElementById("pinInput");
+      const err = document.getElementById("pinErr");
+      try {
+        const r = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: input.value.trim() }),
+        });
+        const j = await r.json();
+        if (!j.ok) throw new Error(j.error || "PIN 码不正确");
+      } catch (e) {
+        err.textContent = e instanceof TypeError ? "连不上电脑，请检查网络后再试" : e.message;
+        input.select();
+        return;
       }
+      err.textContent = input.value = "";
+      document.getElementById("pinDialog").close();
+      boot();
     }
 
-    function stopPlayer() {
+    // ==================== 返回键 ====================
+    /** While Back or Forward draws a screen: the history has it already. */
+    let going = false;
+    /** Called by each screen as it opens, with what `draw` needs to show it again. */
+    function visit(...v) {
+      const now = history.state;
+      if (going || (now && JSON.stringify(now.v) === JSON.stringify(v))) return;
+      const next = { v, n: now ? now.n + 1 : 0 };
+      // An invitation stays in the address until its video opens: the PIN may be asked for first.
+      if (now) history.pushState(next, "", location.pathname);
+      else history.replaceState(next, "");
+    }
+    function draw([name, ...args]) {
+      going = true;
+      try {
+        if (name === "item") openItem(...args);
+        else if (name === "search") showSearch(...args);
+        else if (name === "remote") openRemoteCompanion();
+        else switchTab(args[0]);
+      } finally {
+        going = false;
+      }
+    }
+    function goBack() {
+      if (history.state && history.state.n > 0) history.back();
+      else switchTab(activeTab);
+    }
+    window.addEventListener("popstate", (e) => { if (e.state) draw(e.state.v); });
+
+    /** hls.js, once a video needs it. */
+    let hlsLoading = null;
+    function needHls() {
+      hlsLoading ||= new Promise((done) => {
+        const el = document.createElement("script");
+        el.src = "/hls-1.5.18.min.js";
+        el.onload = done;
+        el.onerror = () => { hlsLoading = null; done(); };
+        document.head.append(el);
+      });
+      return hlsLoading;
+    }
+
+    function stopPlayer(keepSleep) {
       if (hls) { hls.destroy(); hls = null; }
       if (btTimer) { clearInterval(btTimer); btTimer = null; }
       if (window.__sid) { api(`/api/release?sid=${encodeURIComponent(window.__sid)}`).catch(() => {}); window.__sid = ""; }
@@ -803,13 +850,17 @@
       if (dmTimer) { clearInterval(dmTimer); dmTimer = null; }
       if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; }
       if (partyTimer) { clearInterval(partyTimer); partyTimer = null; }
-      if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+      if (!keepSleep) {
+        if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+        sleepEndOfEp = false;
+        sleepFor = "0";
+      }
       if (silenceTimer) { clearInterval(silenceTimer); silenceTimer = null; }
       dmList = [];
+      dmIdx = 0;
       skipSegs = [];
       subCues = [];
       subShiftSec = 0;
-      sleepEndOfEp = false;
       curPlaying = null;
       activePartyRoom = "";
       // They were of the last video's sound.
@@ -825,6 +876,7 @@
     }
 
     function switchTab(tab) {
+      visit("tab", tab);
       stopPlayer();
       setNav(tab);
       if (tab === "anime") showAnime();
@@ -840,11 +892,12 @@
       app.innerHTML = `
         <div class="tabs">${DAYS.map((d, i) => `<button type="button" class="pill ${String(i + 1) === currentDay ? "active" : ""}" onclick="pickDay('${i + 1}')">${d}</button>`).join("")}</div>
         <div class="grid-wrap"><div id="grid" class="grid"><p class="muted">加载放送表...</p></div></div>`;
+      const grid = document.getElementById("grid");
       try {
         const page = await api(`/api/week?day=${currentDay}`);
-        renderCards(page.items, "bangumi");
+        renderCards(page.items, "bangumi", grid);
       } catch (e) {
-        document.getElementById("grid").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+        grid.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
     }
     function pickDay(d) { currentDay = d; showAnime(); }
@@ -855,29 +908,34 @@
       app.innerHTML = `
         <div class="tabs">${PLATFORMS.map(p => `<button type="button" class="pill ${p.id === discoverPlat ? "active" : ""}" onclick="pickDiscover('${p.id}')">${p.name}</button>`).join("")}</div>
         <div class="grid-wrap"><div id="grid" class="grid"><p class="muted">加载中...</p></div></div>`;
+      const grid = document.getElementById("grid"), plat = discoverPlat;
       try {
-        const page = await api(`/api/feed?platform=${encodeURIComponent(discoverPlat)}`);
-        renderCards(page.items, discoverPlat);
+        const page = await api(`/api/feed?platform=${encodeURIComponent(plat)}`);
+        renderCards(page.items, plat, grid);
       } catch (e) {
-        document.getElementById("grid").innerHTML = `<p class="muted">${esc(e.message)}（可在顶部搜索框直接搜索）</p>`;
+        grid.innerHTML = `<p class="muted">${esc(e.message)}（可在顶部搜索框直接搜索）</p>`;
       }
     }
     function pickDiscover(p) { discoverPlat = p; showDiscover(); }
 
-    async function doSearch() {
-      stopPlayer();
+    function doSearch() {
       const q = document.getElementById("q").value.trim();
       if (!q) return switchTab(activeTab);
-      const plat = activeTab === "discover" ? discoverPlat : "bangumi";
+      showSearch(activeTab === "discover" ? discoverPlat : "bangumi", q);
+    }
+    async function showSearch(plat, q) {
+      visit("search", plat, q);
+      stopPlayer();
+      document.getElementById("q").value = q;
       const app = document.getElementById("app");
       app.innerHTML = `
         <div class="row between" style="margin-bottom:10px;">
-          <button type="button" onclick="switchTab('${activeTab}')">← 返回</button>
+          <button type="button" onclick="goBack()">← 返回</button>
           <select id="searchPlat" onchange="reSearch(this.value)" aria-label="切换搜索平台">
             ${PLATFORMS.map(p => `<option value="${p.id}" ${p.id === plat ? "selected" : ""}>${p.name}</option>`).join("")}
           </select>
         </div>
-        <div class="grid-wrap"><div id="grid" class="grid"><p class="muted">正在搜索「${esc(q)}」...</p></div></div>`;
+        <div class="grid-wrap"></div>`;
       await runSearch(plat, q);
     }
     function reSearch(plat) {
@@ -885,17 +943,18 @@
       if (q) runSearch(plat, q);
     }
     async function runSearch(plat, q) {
-      document.getElementById("grid").innerHTML = `<p class="muted">正在搜索...</p>`;
+      // A grid of its own, so that the answer of a slower platform does not take its place.
+      document.querySelector(".grid-wrap").innerHTML = `<div id="grid" class="grid"><p class="muted">正在搜索「${esc(q)}」...</p></div>`;
+      const grid = document.getElementById("grid");
       try {
         const page = await api(`/api/search?platform=${encodeURIComponent(plat)}&q=${encodeURIComponent(q)}`);
-        renderCards(page.items, plat);
+        renderCards(page.items, plat, grid);
       } catch (e) {
-        document.getElementById("grid").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+        grid.innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
     }
 
-    function renderCards(items, plat) {
-      const grid = document.getElementById("grid");
+    function renderCards(items, plat, grid) {
       if (!items || !items.length) {
         grid.innerHTML = `<p class="muted">暂无内容</p>`;
         return;
@@ -917,13 +976,14 @@
     /** The title an anime has in its own language, by which others know it; empty for other videos. */
     let animeName = "";
     async function openItem(plat, id, title, coverUrl) {
+      visit("item", plat, id, title, coverUrl);
       stopPlayer();
       animeName = "";
       if (plat === "bangumi") api(`/api/detail?platform=bangumi&id=${encodeURIComponent(id)}`).then(d => { animeName = (d.extra && d.extra.original) || d.item.title; }).catch(() => {});
       const app = document.getElementById("app");
       app.innerHTML = `
         <div class="row between" style="margin-bottom:10px;">
-          <button type="button" onclick="switchTab('${activeTab}')">← 返回</button>
+          <button type="button" onclick="goBack()">← 返回</button>
           <button type="button" id="favBtn" onclick='toggleFav(${js(plat)}, ${js(id)}, ${js(title)}, ${js(coverUrl || "")})'>♡ 收藏</button>
         </div>
         <h2 style="font-size:17px;margin-bottom:10px;">${esc(title)}</h2>
@@ -933,24 +993,32 @@
           <div id="sources" class="row" style="margin-top:10px;"></div>
           <div id="eps" class="ep-grid"></div>
         </div>`;
+      const srcTitle = document.getElementById("srcTitle"), box = document.getElementById("sources"), favBtn = document.getElementById("favBtn");
+      api("/api/favorites").then(all => showFav(favBtn, all.some(f => f.platform === plat && f.item_id === id))).catch(() => {});
       if (plat === "bangumi") {
         const [mytv, bili] = await Promise.all([
           api(`/api/search?platform=mytv&q=${encodeURIComponent(title)}`).catch(() => ({ items: [] })),
           api(`/api/search?platform=bilibili&q=${encodeURIComponent(title)}`).catch(() => ({ items: [] })),
         ]);
+        // Another screen is open by now.
+        if (!box.isConnected) return;
         const all = [...(mytv.items || []), ...(bili.items || []).slice(0, 2)];
-        const box = document.getElementById("sources");
         if (!all.length) {
-          document.getElementById("srcTitle").textContent = "未找到可用片源（请在桌面端「添加片源」添加规则）";
+          srcTitle.textContent = "未找到可用片源（请在桌面端「添加片源」添加规则）";
           return;
         }
-        document.getElementById("srcTitle").textContent = `找到 ${all.length} 个片源`;
+        srcTitle.textContent = `找到 ${all.length} 个片源`;
         box.innerHTML = all.map(s => `<button type="button" class="pill" onclick='loadEpisodes(${js(s.platform)}, ${js(s.id)}, ${js(s.author || s.title)}, ${js(title)}, ${js(coverUrl || "")})'>${esc(s.author || s.platform)} · ${esc(s.title.slice(0, 14))}</button>`).join("");
         loadEpisodes(all[0].platform, all[0].id, all[0].author || all[0].title, title, coverUrl || "");
       } else {
-        document.getElementById("srcTitle").textContent = "剧集列表";
+        srcTitle.textContent = "剧集列表";
         loadEpisodes(plat, id, title, title, coverUrl || "");
       }
+    }
+
+    function showFav(btn, on) {
+      btn.textContent = on ? "♥ 已收藏" : "♡ 收藏";
+      btn.setAttribute("aria-pressed", on);
     }
 
     async function toggleFav(plat, id, title, cover) {
@@ -964,7 +1032,7 @@
           cover_url: cover,
         });
         const btn = document.getElementById("favBtn");
-        if (btn) btn.textContent = on ? "♥ 已收藏" : "♡ 收藏";
+        if (btn) showFav(btn, on);
         toast(on ? "已加入收藏" : "已取消收藏");
       } catch (e) {
         toast("收藏失败：" + e.message);
@@ -974,24 +1042,60 @@
     async function loadEpisodes(plat, id, label, displayTitle, coverUrl) {
       const box = document.getElementById("eps");
       box.innerHTML = `<span class="muted">加载 ${esc(label)} 剧集中...</span>`;
+      const mine = epList = { plat, id, eps: [] };
       try {
         const eps = await api(`/api/episodes?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}`);
+        // Another source was chosen meanwhile.
+        if (epList !== mine) return;
+        mine.eps = eps || [];
         if (!eps || !eps.length) {
           box.innerHTML = `<button type="button" class="primary" onclick='playEpisode(${js(plat)}, ${js(id)}, "", 0, ${js(displayTitle || label)}, ${js(coverUrl || "")})'>直接播放</button>`;
           return;
         }
         box.innerHTML = eps.map(e => `<button type="button" onclick='playEpisode(${js(plat)}, ${js(id)}, ${js(e.id)}, 0, ${js(displayTitle || label)}, ${js(coverUrl || "")}, ${Number(e.index) || 1})'>${esc(e.title || ("第" + e.index + "话"))}</button>`).join("");
       } catch (e) {
-        box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+        if (epList === mine) box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
       }
     }
 
-    async function playEpisode(plat, id, ep, seekSec, title, coverUrl, number) {
-      // The host goes on to another episode with everybody.
-      const party = activePartyRoom && partyRole === "host" ? activePartyRoom : "";
-      stopPlayer();
-      curPlaying = { platform: plat, item_id: id, episode_id: ep || "", title: title || "正在播放", cover_url: coverUrl || "" };
+    /** The episode after the one that plays, where the list shows it. */
+    function nextEpisode() {
+      const { platform, item_id, episode_id } = curPlaying;
+      if (epList.plat !== platform || epList.id !== item_id) return null;
+      // Without a name it was the first.
+      const at = episode_id ? epList.eps.findIndex(e => e.id === episode_id) : 0;
+      return (at >= 0 && epList.eps[at + 1]) || null;
+    }
+
+    function playNext() {
+      const next = nextEpisode();
+      if (!next) return toast("已经播完了");
+      toast(`接着播放：${next.title || `第${next.index}话`}`);
+      playEpisode(curPlaying.platform, curPlaying.item_id, next.id, 0, curPlaying.title, curPlaying.cover_url, Number(next.index) || undefined);
+    }
+
+    /** The same video again from where it is, after a failure or in another quality. */
+    function playAgain(quality) {
+      const c = curPlaying, vid = document.getElementById("vid");
+      if (!c) return;
+      playEpisode(c.platform, c.item_id, c.episode_id, (vid && vid.currentTime) || c.from, c.title, c.cover_url, c.number, quality === undefined ? c.quality : quality);
+    }
+
+    function playFailed(why) {
+      if (hls) { hls.destroy(); hls = null; }
+      const status = document.getElementById("playStatus");
+      if (status) status.innerHTML = `<span style="color:var(--danger);">播放失败：${esc(why)}</span> <button type="button" class="pill" onclick="playAgain()">重试</button>`;
+    }
+
+    /** Whether it is still what the user wants to see once it is ready. */
+    async function playEpisode(plat, id, ep, seekSec, title, coverUrl, number, quality) {
       const area = document.getElementById("playerArea");
+      if (!area) return false;
+      // The host goes on to another episode with everybody; a guest stays for the same one.
+      const same = curPlaying && curPlaying.platform === plat && curPlaying.item_id === id && curPlaying.episode_id === (ep || "");
+      const party = activePartyRoom && (partyRole === "host" || same) ? activePartyRoom : "", role = partyRole;
+      stopPlayer(true);
+      const mine = curPlaying = { platform: plat, item_id: id, episode_id: ep || "", title: title || "正在播放", cover_url: coverUrl || "", from: seekSec, number, quality };
       area.innerHTML = `
         <div class="panel">
           <div class="video-wrap" id="vidWrap">
@@ -1005,19 +1109,12 @@
           <div class="row" style="margin-top:10px;">
             <button type="button" class="pill" onclick="skipOp()">跳片头 +85s</button>
             <select id="speedSel" onchange="setSpeed(this.value)" aria-label="播放倍速">
-              <option value="0.75">0.75x</option>
-              <option value="1" selected>1.0x</option>
-              <option value="1.25">1.25x</option>
-              <option value="1.5">1.5x</option>
-              <option value="2">2.0x</option>
+              ${[["0.75", "0.75x"], ["1", "1.0x"], ["1.25", "1.25x"], ["1.5", "1.5x"], ["2", "2.0x"]].map(([v, name]) => `<option value="${v}" ${v === speed ? "selected" : ""}>${name}</option>`).join("")}
             </select>
             <select id="sleepSel" onchange="setSleepTimer(this.value)" aria-label="睡眠定时">
-              <option value="0">睡眠定时</option>
-              <option value="15">15分钟</option>
-              <option value="30">30分钟</option>
-              <option value="60">60分钟</option>
-              <option value="ep">播完本集</option>
+              ${[["0", "睡眠定时"], ["15", "15分钟"], ["30", "30分钟"], ["60", "60分钟"], ["ep", "播完本集"]].map(([v, name]) => `<option value="${v}" ${v === sleepFor ? "selected" : ""}>${name}</option>`).join("")}
             </select>
+            <span id="choices" class="row"></span>
             <button type="button" class="pill ${dmEnabled ? "active" : ""}" id="dmBtn" onclick="toggleDm()">弹幕</button>
             <button type="button" class="pill ${sharpenOn ? "active" : ""}" id="a4kBtn" onclick="toggleSharpen()">锐化</button>
             <button type="button" class="pill ${voiceBoostOn ? "active" : ""}" id="vbBtn" onclick="toggleVoiceBoost()">🎙️ 人声增强</button>
@@ -1083,22 +1180,43 @@
       });
 
       try {
-        const p = await api(`/api/resolve?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep || "")}`);
+        const p = await api(`/api/resolve?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(id)}&ep=${encodeURIComponent(ep || "")}&quality=${encodeURIComponent(quality || "")}`);
+        const isList = p.url.includes(".m3u8");
+        if (isList) await needHls();
+        if (curPlaying !== mine) {
+          if (p.session_id) api(`/api/release?sid=${encodeURIComponent(p.session_id)}`).catch(() => {});
+          return false;
+        }
+        window.__sid = p.session_id || "";
         window.__lastMediaUrl = p.url;
         const vid = document.getElementById("vid");
         const status = document.getElementById("playStatus");
         if (p.page) {
           status.innerHTML = `该片源仅支持网页播放：<a href="${/^https?:/i.test(p.url) ? esc(p.url) : "#"}" target="_blank" rel="noopener" style="color:var(--accent)">在新标签打开</a>`;
-          return;
+          return true;
         }
         status.textContent = p.quality_label || "正在播放";
-        if (p.url.includes(".m3u8") && window.Hls && Hls.isSupported()) {
-          hls = new Hls();
-          hls.loadSource(p.url);
-          hls.attachMedia(vid);
+        showChoices(p, quality);
+        vid.addEventListener("error", () => { if (curPlaying === mine) playFailed("视频打不开或中断了"); });
+        if (isList && window.Hls && Hls.isSupported()) {
+          const player = hls = new Hls();
+          let recovered = false;
+          player.on(Hls.Events.ERROR, (_, err) => {
+            if (!err.fatal || hls !== player) return;
+            if (err.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
+              recovered = true;
+              player.recoverMediaError();
+            } else {
+              playFailed(err.type === Hls.ErrorTypes.NETWORK_ERROR ? "视频加载不出来，请检查网络" : "这个浏览器放不了这个视频");
+            }
+          });
+          player.loadSource(p.url);
+          player.attachMedia(vid);
         } else {
           vid.src = p.url;
         }
+        // Loading sets the speed back to the default.
+        vid.defaultPlaybackRate = vid.playbackRate = Number(speed);
         if (seekSec > 5) {
           vid.addEventListener("loadedmetadata", () => { vid.currentTime = seekSec; }, { once: true });
         }
@@ -1114,7 +1232,7 @@
           navigator.mediaSession.setActionHandler("seekforward", () => { vid.currentTime += 10; });
         }
 
-        if (party) startPartySession(party, "host");
+        if (party) startPartySession(party, role);
         // Where the opening and the ending of an anime are
         const playing = curPlaying;
         if (animeName && number) api(`/api/skip_times?title=${encodeURIComponent(animeName)}&ep=${number}`)
@@ -1145,14 +1263,23 @@
         vid.addEventListener("ended", () => {
           if (sleepEndOfEp) {
             sleepEndOfEp = false;
+            sleepFor = "0";
+            document.getElementById("sleepSel").value = "0";
             toast("本集已播完，睡眠定时已暂停播放");
+          } else if (!activePartyRoom || partyRole === "host") {
+            playNext();
           }
+        });
+        // Comments come again after going back, and not all at once after going on.
+        vid.addEventListener("seeking", () => {
+          const at = dmList.findIndex(d => (d.time_ms || 0) >= vid.currentTime * 1000);
+          dmIdx = at < 0 ? dmList.length : at;
         });
 
         // Load Danmaku in background
         api(`/api/danmaku?platform=${encodeURIComponent(plat)}&id=${encodeURIComponent(ep || id)}`)
           .then(list => {
-            if (Array.isArray(list) && list.length) {
+            if (curPlaying === mine && Array.isArray(list) && list.length) {
               dmList = list.sort((a, b) => (a.time_ms || 0) - (b.time_ms || 0));
               dmIdx = 0;
               startDanmakuLoop(vid);
@@ -1174,7 +1301,6 @@
           }).catch(() => {});
         }, 10000);
 
-        window.__sid = p.session_id || "";
         // BT stats HUD
         if (p.session_id && p.session_id.startsWith("t")) {
           const hud = document.getElementById("btHud");
@@ -1191,8 +1317,31 @@
           }, 1500);
         }
       } catch (e) {
-        document.getElementById("playStatus").textContent = "播放失败：" + e.message;
+        if (curPlaying === mine) playFailed(e.message);
       }
+      return curPlaying === mine;
+    }
+
+    /** The qualities and subtitles that came with the video. */
+    function showChoices(p, quality) {
+      const box = document.getElementById("choices");
+      const qualities = p.qualities || [], subs = (p.subtitles || []).filter(s => s.url);
+      box.innerHTML = (qualities.length > 1 ? `
+        <select onchange="playAgain(this.value)" aria-label="画质或音轨">
+          ${qualities.some(q => q.id === quality || q.label === p.quality_label) ? "" : `<option value="">${esc(p.quality_label || "画质")}</option>`}
+          ${qualities.map(q => `<option value="${esc(q.id)}" ${q.id === quality || (!quality && q.label === p.quality_label) ? "selected" : ""} ${q.locked ? "disabled" : ""}>${esc(q.label)}${q.locked ? "（需要登录或会员）" : ""}</option>`).join("")}
+        </select>` : "") + (subs.length ? `
+        <select id="subSel" aria-label="字幕">
+          <option value="">字幕：关</option>
+          ${subs.map((s, i) => `<option value="${i}">${esc(s.label || s.lang)}</option>`).join("")}
+        </select>` : "");
+      const sel = document.getElementById("subSel");
+      if (sel) sel.onchange = () => {
+        const s = subs[Number(sel.value)];
+        if (sel.value && s) return mountOnlineSub(s.url, s.label || s.lang);
+        subCues = [];
+        document.getElementById("subOverlay").innerHTML = "";
+      };
     }
 
     function startDanmakuLoop(vid) {
@@ -1227,6 +1376,7 @@
     }
 
     function setSpeed(val) {
+      speed = val;
       const vid = document.getElementById("vid");
       if (vid) vid.playbackRate = Number(val) || 1;
     }
@@ -1381,8 +1531,8 @@
 
     function setSleepTimer(val) {
       if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
-      if (silenceTimer) { clearInterval(silenceTimer); silenceTimer = null; }
       sleepEndOfEp = false;
+      sleepFor = val;
       if (val === "ep") {
         sleepEndOfEp = true;
         toast("已设置：播完本集后停止");
@@ -1393,6 +1543,9 @@
         sleepTimer = setTimeout(() => {
           const vid = document.getElementById("vid");
           if (vid && !vid.paused) vid.pause();
+          sleepFor = "0";
+          const sel = document.getElementById("sleepSel");
+          if (sel) sel.value = "0";
           toast(`睡眠定时（${mins}分钟）已自动暂停`);
         }, mins * 60_000);
         toast(`已设置睡眠定时：${mins} 分钟后暂停`);
@@ -1429,8 +1582,10 @@
 
     async function mountOnlineSub(url, title) {
       toast("正在下载并解析字幕...");
+      const playing = curPlaying;
       try {
         const cues = await api(`/api/subtitles/load?url=${encodeURIComponent(url)}`);
+        if (curPlaying !== playing) return;
         if (!cues || !cues.length) return toast("字幕解析为空");
         subCues = cues;
         toast(`已挂载字幕：${title}（${cues.length} 条）`);
@@ -1555,7 +1710,7 @@
       try {
         const h = await api("/api/handoff");
         if (!h || !h.item_id) return toast("桌面端当前没有正在播放的视频");
-        await openItem(h.platform, h.item_id, h.title || "接力续播", "");
+        openItem(h.platform, h.item_id, h.title || "接力续播", "");
         await playEpisode(h.platform, h.item_id, h.episode_id || "", h.seconds || 0, h.title || "接力续播", "");
       } catch (e) {
         toast("接力失败：" + e.message);
@@ -1673,12 +1828,12 @@
     function pickLib(s) { librarySub = s; showLibrary(); }
 
     async function resumeHistory(plat, id, ep, sec, title, cover) {
-      await openItem(plat, id, title, cover);
+      openItem(plat, id, title, cover);
       await playEpisode(plat, id, ep, sec, title, cover);
     }
 
     async function playLocalPath(path, title) {
-      await openItem("local", path, title, "");
+      openItem("local", path, title, "");
       await playEpisode("local", path, "", 0, title, "");
     }
 
@@ -1717,7 +1872,7 @@
         else if (studySub === "ai") renderStudyAi();
         else if (studySub === "roleplay") renderStudyRoleplay();
         else if (studySub === "report") renderStudyReport();
-        else renderStudyVocab("");
+        else renderStudyVocab();
       } catch (e) {
         document.getElementById("studyBody").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
       }
@@ -2013,13 +2168,22 @@
       }
     }
 
-    function renderStudyVocab(filter) {
-      const cards = window.__studyCards || [];
-      const q = (filter || "").toLowerCase();
-      const filtered = q ? cards.filter(c => (c.word || "").toLowerCase().includes(q) || (c.meaning || "").toLowerCase().includes(q) || (c.sentence || "").toLowerCase().includes(q)) : cards;
+    function renderStudyVocab() {
       document.getElementById("studyBody").innerHTML = `
         <div class="col">
-          <input type="search" value="${esc(filter || "")}" placeholder="搜索生词、释义或例句..." oninput="renderStudyVocab(this.value)" />
+          <input id="vocabQ" type="search" placeholder="搜索生词、释义或例句..." aria-label="搜索生词" oninput="listVocab()" />
+          <div id="vocabList" class="col"></div>
+        </div>`;
+      listVocab();
+    }
+
+    /** The field stays as it is: a new one would lose the keyboard and what an IME composes. */
+    function listVocab() {
+      const filter = document.getElementById("vocabQ").value.trim();
+      const cards = window.__studyCards || [];
+      const q = filter.toLowerCase();
+      const filtered = q ? cards.filter(c => (c.word || "").toLowerCase().includes(q) || (c.meaning || "").toLowerCase().includes(q) || (c.sentence || "").toLowerCase().includes(q)) : cards;
+      document.getElementById("vocabList").innerHTML = `
           ${!filtered.length ? `<p class="muted">没有匹配的生词卡片</p>` : filtered.map(c => `
             <div class="list-item">
               <div class="list-body">
@@ -2027,8 +2191,7 @@
                 <div class="muted">${esc(c.meaning)} · ${esc(c.animeTitle || "")}</div>
               </div>
               <button type="button" class="danger" onclick="deleteCard(${js(c.id)})">删除</button>
-            </div>`).join("")}
-        </div>`;
+            </div>`).join("")}`;
     }
 
     async function deleteCard(id) {
@@ -2039,7 +2202,7 @@
       }
       window.__studyCards = (window.__studyCards || []).filter(c => c.id !== id);
       toast("已删除生词卡");
-      renderStudyVocab("");
+      if (document.getElementById("vocabQ")) listVocab();
     }
 
     // ==================== 5. 更多（遥控老板键 / 手机伪装 / 片源管理） ====================
@@ -2173,11 +2336,12 @@
 
     // ==================== 6. 桌面遥控器 + 双屏台词/AI 副屏 ====================
     function openRemoteCompanion() {
+      visit("remote");
       stopPlayer();
       const app = document.getElementById("app");
       app.innerHTML = `
         <div class="row between" style="margin-bottom:10px;">
-          <button type="button" onclick="switchTab('more')">← 返回</button>
+          <button type="button" onclick="goBack()">← 返回</button>
           <span class="badge">双屏实时同步中</span>
         </div>
         <div class="panel col">
@@ -2216,7 +2380,11 @@
         try {
           const st = await api("/api/remote/now_playing");
           if (!st || !st.title) {
-            document.getElementById("rcTitle").textContent = "桌面端当前未播放视频";
+            window.__liveSubtitle = "";
+            document.getElementById("rcTitle").textContent = "没有在播放";
+            document.getElementById("rcMeta").textContent = "在电脑上打开一个视频，就能在这里控制";
+            document.getElementById("rcPlayBtn").textContent = "⏯ 播放/暂停";
+            document.getElementById("rcSub").textContent = document.getElementById("rcNearby").textContent = "";
             return;
           }
           window.__liveSubtitle = st.subtitle_text || "";
@@ -2300,9 +2468,9 @@
       try {
         const room = await api(`/api/party/state?room=${encodeURIComponent(roomId)}`);
         if (!room || !room.item_id) return toast("未找到该房间或房主尚未开始播放");
-        await openItem(room.platform, room.item_id, room.title || "一起看", "");
-        await playEpisode(room.platform, room.item_id, room.episode_id || "", room.seconds || 0, room.title || "一起看", "");
-        startPartySession(roomId, "guest");
+        openItem(room.platform, room.item_id, room.title || "一起看", "");
+        const on = await playEpisode(room.platform, room.item_id, room.episode_id || "", room.seconds || 0, room.title || "一起看", "");
+        if (on) startPartySession(roomId, "guest");
       } catch (e) {
         toast("加入房间失败：" + e.message);
       }
@@ -2360,8 +2528,8 @@
           if (!st) return;
           if (partyRole === "guest" && curPlaying && (st.item_id !== curPlaying.item_id || (st.episode_id || "") !== curPlaying.episode_id)) {
             const room = activePartyRoom;
-            await playEpisode(st.platform, st.item_id, st.episode_id || "", st.seconds || 0, st.title || "一起看", "");
-            return startPartySession(room, "guest");
+            const on = await playEpisode(st.platform, st.item_id, st.episode_id || "", st.seconds || 0, st.title || "一起看", "");
+            return on && startPartySession(room, "guest");
           }
           if (partyRole === "guest") {
             if (st.paused && !vid.paused) vid.pause();
@@ -2484,7 +2652,7 @@
     // TV D-Pad keyboard focus navigation
     document.addEventListener("keydown", (e) => {
       if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
-      if (e.key === "Escape" && !document.querySelector("dialog[open]")) return switchTab(activeTab);
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) return goBack();
       if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
       const focusables = [...document.querySelectorAll(".card, button")].filter(el => el.offsetParent !== null);
       if (!focusables.length) return;
@@ -2494,9 +2662,15 @@
       if (next) { e.preventDefault(); next.focus(); }
     });
 
-    if (location.hash === "#handoff") openHandoff();
-    else if (location.hash.startsWith("#party=")) joinPartyRoom(decodeURIComponent(location.hash.slice(7)));
-    else showAnime();
+    /** Also after the PIN: the screen that was open, or what the address invites to. */
+    function boot() {
+      if (history.state) draw(history.state.v);
+      else switchTab("anime");
+      const at = location.hash;
+      if (at === "#handoff") openHandoff();
+      else if (at.startsWith("#party=")) joinPartyRoom(decodeURIComponent(at.slice(7)));
+    }
+    boot();
   </script>
 </body>
 </html>

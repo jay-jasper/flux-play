@@ -28,6 +28,18 @@ test("under the disguise only its own key is heard: the video neither goes on no
   await app.waitUntil(() => app.count("暂停画面") === 0);
 });
 
+test("space plays and pauses the radio too", async () => {
+  const app = await start();
+  await app.press("id:rail >> 娱乐广场");
+  await app.waitUntil(() => app.count("收听 lofi电台1-2") === 1);
+  await app.press("收听 lofi电台1-2");
+  await app.waitUntil(() => app.count("暂停收听") === 1);
+  await app.keyboard.press("space");
+  await app.waitUntil(() => app.count("继续收听") === 1);
+  await app.keyboard.press("space");
+  await app.waitUntil(() => app.count("暂停收听") === 1);
+});
+
 test("the disguise lies over the palette and closes the small window", async () => {
   const app = await start();
   await app.waitUntil(() => app.texts().includes("视频1"));

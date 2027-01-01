@@ -3,11 +3,12 @@ mod guard;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use flux_core::{FluxError, FluxResult, RoutePolicy};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE, USER_AGENT};
+pub use reqwest::Response;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RANGE, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 
@@ -46,13 +47,35 @@ pub struct HttpResponse {
 /// The most a body held in memory may have, so that no answer fills it all.
 const MOST: usize = 96 << 20;
 
+/// Headers every server may see, for they say nothing of an account.
+fn is_ordinary(name: &str) -> bool {
+    const ORDINARY: &[&str] = &["user-agent", "referer", "origin", "range", "if-range", "content-type", "cache-control", "pragma", "dnt", "x-requested-with"];
+    let name = name.to_ascii_lowercase();
+    ORDINARY.contains(&name.as_str()) || name.starts_with("accept") || name.starts_with("sec-")
+}
+
+/// `headers`, which are for the server of `own`, as they may be sent to `to`: another server hears nothing of an account.
+pub fn headers_for(headers: &HashMap<String, String>, own: &str, to: &str) -> HashMap<String, String> {
+    let of = |url: &str| url::Url::parse(url).ok().map(|u| u.origin());
+    let same = of(own).is_some_and(|o| Some(o) == of(to));
+    headers.iter().filter(|(name, _)| same || is_ordinary(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// The same connection settings twice.
+#[derive(Clone)]
+struct Clients {
+    follows: reqwest::Client,
+    /// Gives redirects back instead of following them.
+    stays: reqwest::Client,
+}
+
 pub struct NetworkRouter {
-    direct_client: reqwest::Client,
+    direct_client: Clients,
     /// Hands bodies over as sent, for servers that mislabel their compression.
     undecoded_client: reqwest::Client,
     /// Speaks HTTP/1.1 alone, from which a connection can go on as a socket.
     socket_client: reqwest::Client,
-    proxy_state: Arc<RwLock<(Option<ProxyConfig>, reqwest::Client)>>,
+    proxy_state: Arc<RwLock<(Option<ProxyConfig>, Clients)>>,
     /// The most a body may have.
     most: usize,
     /// Refuses the addresses of this computer and its network.
@@ -61,8 +84,8 @@ pub struct NetworkRouter {
 
 impl NetworkRouter {
     pub fn new(overseas_proxy: Option<ProxyConfig>) -> FluxResult<Self> {
-        let direct_client = build_client(None)?;
-        let proxy_client = build_client(overseas_proxy.as_ref())?;
+        let direct_client = build_client(None, None)?;
+        let proxy_client = build_client(overseas_proxy.as_ref(), None)?;
         Ok(Self {
             direct_client,
             socket_client: reqwest::Client::builder()
@@ -100,7 +123,20 @@ impl NetworkRouter {
     /// For code that is not the app's own: it reaches public addresses alone, also where a name or a
     /// redirect leads, and always directly.
     pub fn public_only(&self, most: usize) -> FluxResult<Self> {
-        let guard = guard::Guard::default();
+        Self::guarded(guard::Guard::default(), None, most)
+    }
+
+    /// For addresses that someone else's list names: as `public_only`, but by the user's proxy where a request asks for it.
+    pub fn outward(&self) -> FluxResult<Self> {
+        Self::guarded(guard::Guard::outward(), self.overseas_proxy(), self.most)
+    }
+
+    /// Whether an address leads out of this computer and its network.
+    pub async fn leads_out(url: &str) -> bool {
+        guard::Guard::outward().leads_out(url).await
+    }
+
+    fn guarded(guard: guard::Guard, proxy: Option<ProxyConfig>, most: usize) -> FluxResult<Self> {
         let build = |b: reqwest::ClientBuilder| {
             b.connect_timeout(Duration::from_secs(5))
                 .no_proxy()
@@ -109,12 +145,11 @@ impl NetworkRouter {
                 .build()
                 .map_err(|e| FluxError::Internal(format!("failed to build http client: {e}")))
         };
-        let client = build(reqwest::Client::builder())?;
         Ok(Self {
             undecoded_client: build(reqwest::Client::builder().no_gzip().no_brotli().no_deflate())?,
             socket_client: build(reqwest::Client::builder().http1_only())?,
-            proxy_state: Arc::new(RwLock::new((None, client.clone()))),
-            direct_client: client,
+            direct_client: build_client(None, Some(&guard))?,
+            proxy_state: Arc::new(RwLock::new((proxy.clone(), build_client(proxy.as_ref(), Some(&guard))?))),
             most,
             guard: Some(guard),
         })
@@ -137,7 +172,7 @@ impl NetworkRouter {
     }
 
     pub fn set_overseas_proxy(&self, proxy: Option<ProxyConfig>) -> FluxResult<()> {
-        let client = build_client(proxy.as_ref())?;
+        let client = build_client(proxy.as_ref(), self.guard.as_ref())?;
         let mut guard = self
             .proxy_state
             .write()
@@ -153,7 +188,44 @@ impl NetworkRouter {
             .and_then(|g| g.0.clone())
     }
 
-    pub fn client_for(&self, policy: RoutePolicy) -> reqwest::Client {
+    fn client_for(&self, policy: RoutePolicy) -> reqwest::Client {
+        self.clients_for(policy).follows
+    }
+
+    /// Asks for `url`. The client follows redirects itself and keeps logins from other servers, as far as it knows
+    /// them; with headers it does not know each redirect is followed here. The second part of an error tells
+    /// whether there was no connection.
+    async fn ask(&self, policy: RoutePolicy, url: &str, mut headers: HeaderMap, timeout: Option<Duration>) -> Result<reqwest::Response, (FluxError, bool)> {
+        let plain = |e: FluxError| (e, false);
+        let failed = |e: reqwest::Error| {
+            let connecting = e.is_connect();
+            (map_reqwest_error(e), connecting)
+        };
+        self.may(url).map_err(plain)?;
+        let clients = self.clients_for(policy);
+        let known = ["authorization", "cookie", "cookie2", "proxy-authorization", "www-authenticate"];
+        if headers.keys().all(|k| is_ordinary(k.as_str()) || known.contains(&k.as_str())) {
+            let ask = clients.follows.get(url).headers(headers);
+            return timeout.into_iter().fold(ask, |a, t| a.timeout(t)).send().await.map_err(failed);
+        }
+        let start = Instant::now();
+        let mut at = url::Url::parse(url).map_err(|_| plain(FluxError::InvalidArgument("地址不对".to_string())))?;
+        for _ in 0..10 {
+            let ask = clients.stays.get(at.clone()).headers(headers.clone());
+            let got = timeout.into_iter().fold(ask, |a, t| a.timeout(t.saturating_sub(start.elapsed()))).send().await.map_err(failed)?;
+            let to = got.headers().get(LOCATION).filter(|_| got.status().is_redirection()).and_then(|l| std::str::from_utf8(l.as_bytes()).ok());
+            let Some(next) = to.and_then(|l| at.join(l).ok()) else { return Ok(got) };
+            self.may(next.as_str()).map_err(plain)?;
+            if next.origin() != at.origin() {
+                let secret: Vec<HeaderName> = headers.keys().filter(|k| !is_ordinary(k.as_str())).cloned().collect();
+                secret.iter().for_each(|k| { headers.remove(k); });
+            }
+            at = next;
+        }
+        Err(plain(FluxError::Network("too many redirects".to_string())))
+    }
+
+    fn clients_for(&self, policy: RoutePolicy) -> Clients {
         match policy {
             RoutePolicy::Direct => self.direct_client.clone(),
             RoutePolicy::Proxy => self
@@ -170,19 +242,12 @@ impl NetworkRouter {
         url: &str,
         opts: &RequestOptions,
     ) -> FluxResult<HttpResponse> {
-        self.may(url)?;
-        let client = self.client_for(policy);
         let header_map = build_headers(&opts.headers)?;
 
         let mut last_err = None;
         let attempts = opts.max_retries.saturating_add(1);
         for attempt in 0..attempts {
-            let req = client
-                .get(url)
-                .headers(header_map.clone())
-                .timeout(opts.timeout);
-
-            match req.send().await {
+            match self.ask(policy, url, header_map.clone(), Some(opts.timeout)).await {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if (status == 502 || status == 503 || status == 504 || status == 429)
@@ -200,11 +265,11 @@ impl NetworkRouter {
                         done => return done,
                     }
                 }
-                Err(err) => {
+                Err((mapped, connecting)) => {
                     // Where a network lets nothing through, asking on and on only keeps the user waiting.
-                    let shut = policy == RoutePolicy::Proxy && err.is_connect() && attempt > 0;
-                    let mapped = map_reqwest_error(err);
-                    if attempt + 1 < attempts && !shut {
+                    let shut = policy == RoutePolicy::Proxy && connecting && attempt > 0;
+                    let refused = matches!(mapped, FluxError::InvalidArgument(_));
+                    if attempt + 1 < attempts && !shut && !refused {
                         last_err = Some(mapped);
                         tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
                         continue;
@@ -253,8 +318,6 @@ impl NetworkRouter {
         headers: &HashMap<String, String>,
         timeout: Duration,
     ) -> FluxResult<HttpResponse> {
-        self.may(url)?;
-        let client = self.client_for(policy);
         let mut header_map = build_headers(headers)?;
         let range_val = match end {
             Some(e) => format!("bytes={start}-{e}"),
@@ -266,14 +329,7 @@ impl NetworkRouter {
                 .map_err(|e| FluxError::InvalidArgument(format!("bad range header: {e}")))?,
         );
 
-        let resp = client
-            .get(url)
-            .headers(header_map)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(map_reqwest_error)?;
-
+        let resp = self.ask(policy, url, header_map, Some(timeout)).await.map_err(|(e, _)| e)?;
         collect_response(resp, self.most).await
     }
 
@@ -285,13 +341,7 @@ impl NetworkRouter {
         url: &str,
         headers: &HashMap<String, String>,
     ) -> FluxResult<reqwest::Response> {
-        self.may(url)?;
-        self.client_for(policy)
-            .get(url)
-            .headers(build_headers(headers)?)
-            .send()
-            .await
-            .map_err(map_reqwest_error)
+        self.ask(policy, url, build_headers(headers)?, None).await.map_err(|(e, _)| e)
     }
 
     /// Opens a WebSocket at `url` (`https`), directly: the connection after its handshake.
@@ -331,8 +381,9 @@ impl NetworkRouter {
             return Err(FluxError::Network(format!("HTTP {} for {url}", resp.status)));
         }
         let mut text = String::new();
-        // A plain body stays as it is.
-        match flate2::read::DeflateDecoder::new(&resp.body[..]).read_to_string(&mut text) {
+        // A plain body stays as it is. A small one may unpack to more than there is memory.
+        match flate2::read::DeflateDecoder::new(&resp.body[..]).take(self.most as u64 + 1).read_to_string(&mut text) {
+            Ok(n) if n > self.most => Err(too_long(self.most)),
             Ok(_) => Ok(text),
             Err(_) => String::from_utf8(resp.body.to_vec())
                 .map_err(|e| FluxError::ParseError(e.to_string())),
@@ -430,7 +481,13 @@ impl NetworkRouter {
     }
 }
 
-fn build_client(proxy: Option<&ProxyConfig>) -> FluxResult<reqwest::Client> {
+fn build_client(proxy: Option<&ProxyConfig>, guard: Option<&guard::Guard>) -> FluxResult<Clients> {
+    let built = |b: reqwest::ClientBuilder| b.build().map_err(|e| FluxError::Internal(format!("failed to build http client: {e}")));
+    let plain = || client_builder(proxy, guard);
+    Ok(Clients { follows: built(plain()?)?, stays: built(plain()?.redirect(reqwest::redirect::Policy::none()))? })
+}
+
+fn client_builder(proxy: Option<&ProxyConfig>, guard: Option<&guard::Guard>) -> FluxResult<reqwest::ClientBuilder> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .pool_idle_timeout(Duration::from_secs(45))
@@ -440,17 +497,25 @@ fn build_client(proxy: Option<&ProxyConfig>) -> FluxResult<reqwest::Client> {
         Some(cfg) if !cfg.url.trim().is_empty() => {
             let p = reqwest::Proxy::all(cfg.url.trim())
                 .map_err(|e| FluxError::InvalidArgument(format!("invalid proxy url: {e}")))?;
+            // The names are the proxy's to look up, and its own may be of this computer.
             builder = builder.proxy(p);
         }
         _ => {
             // Direct domestic pool explicitly bypasses OS proxy to avoid domestic slowdown.
             builder = builder.no_proxy();
+            if let Some(guard) = guard {
+                builder = builder.dns_resolver(Arc::new(guard.clone()));
+            }
         }
     }
+    Ok(match guard {
+        Some(guard) => builder.redirect(guard.redirects()),
+        None => builder,
+    })
+}
 
-    builder
-        .build()
-        .map_err(|e| FluxError::Internal(format!("failed to build http client: {e}")))
+fn too_long(most: usize) -> FluxError {
+    FluxError::ParseError(format!("对方的回答太大（超过 {} MB）", most >> 20))
 }
 
 fn build_headers(extra: &HashMap<String, String>) -> FluxResult<HeaderMap> {
@@ -487,14 +552,13 @@ async fn collect_response(mut resp: reqwest::Response, most: usize) -> FluxResul
             }
         }
     }
-    let too_long = || FluxError::ParseError(format!("对方的回答太大（超过 {} MB）", most >> 20));
     if resp.content_length().is_some_and(|n| n > most as u64) {
-        return Err(too_long());
+        return Err(too_long(most));
     }
     let mut body = bytes::BytesMut::new();
     while let Some(part) = resp.chunk().await.map_err(map_reqwest_error)? {
         if body.len() + part.len() > most {
-            return Err(too_long());
+            return Err(too_long(most));
         }
         body.extend_from_slice(&part);
     }
@@ -640,6 +704,85 @@ mod tests {
         assert!(router.get_text(RoutePolicy::Direct, &url, &once).await.is_err());
         router.allow_for_test(secret);
         assert_eq!(router.get_text(RoutePolicy::Direct, &url, &once).await.expect("allowed"), "secret");
+    }
+
+    /// Answers the request for each path, and tells what was asked.
+    async fn answers(pages: Vec<(&'static str, String)>) -> (std::net::SocketAddr, Arc<RwLock<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let asked = Arc::new(RwLock::new(String::new()));
+        let heard = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let answer = pages.iter().find(|(path, _)| head.starts_with(&format!("get {path} "))).map_or("HTTP/1.1 404 No\r\nContent-Length: 0\r\n", |(_, a)| a.as_str());
+                heard.write().unwrap().push_str(&head);
+                let _ = socket.write_all(format!("{answer}Connection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        (addr, asked)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_takes_no_login_to_another_server() {
+        let fine = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n".to_string();
+        let (other, heard) = answers(vec![("/film", fine)]).await;
+        let to = |at: &str| format!("HTTP/1.1 302 Found\r\nLocation: {at}\r\nContent-Length: 0\r\n");
+        let (own, told) = answers(vec![("/a", to("/b")), ("/b", to(&format!("http://{other}/film")))]).await;
+        let headers = HashMap::from([("X-Emby-Token", "tok"), ("Authorization", "auth"), ("Referer", "https://page.example/"), ("User-Agent", "me")].map(|(k, v)| (k.to_string(), v.to_string())));
+        let router = NetworkRouter::new(None).expect("router");
+        let got = router.open_stream(RoutePolicy::Direct, &format!("http://{own}/a"), &headers).await.expect("answer");
+        assert_eq!((got.status().as_u16(), got.url().as_str()), (200, format!("http://{other}/film").as_str()));
+        let (own, other) = (told.read().unwrap().clone(), heard.read().unwrap().clone());
+        // Its own server hears it on every page.
+        assert_eq!(own.matches("x-emby-token: tok").count(), 2);
+        assert!(!other.contains("tok") && !other.contains("auth"), "{other}");
+        assert!(other.contains("referer: https://page.example/") && other.contains("user-agent: me"), "{other}");
+
+        let same = headers_for(&headers, "https://a.example/x", "https://a.example/y");
+        assert_eq!(same.len(), 4);
+        for to in ["https://b.example/y", "http://a.example/y", "https://a.example:8443/y", "nonsense"] {
+            assert_eq!(headers_for(&headers, "https://a.example/x", to).len(), 2, "{to}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_small_body_that_unpacks_to_too_much_is_given_up() {
+        use std::io::Write;
+        let mut packed = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::best());
+        packed.write_all(&vec![b'a'; 3 << 20]).unwrap();
+        let packed = packed.finish().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", packed.len()).as_bytes()).await;
+                let _ = socket.write_all(&packed).await;
+            }
+        });
+        let router = NetworkRouter::new(None).expect("router");
+        assert!(router.at_most(1 << 20).get_raw_deflate_text(&url).await.unwrap_err().to_string().contains("太大"));
+        assert_eq!(router.at_most(4 << 20).get_raw_deflate_text(&url).await.expect("fits").len(), 3 << 20);
+    }
+
+    #[tokio::test]
+    async fn what_a_list_names_leads_out_alone() {
+        let secret = serve("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".to_string()).await;
+        // A proxy of this computer would reach this computer.
+        let proxy = ProxyConfig { url: format!("http://{secret}") };
+        let router = NetworkRouter::new(Some(proxy)).expect("router").outward().expect("guarded");
+        for host in ["127.0.0.1", "localhost", "nas.local", "[::1]", "192.168.1.1"] {
+            let url = format!("http://{host}:{}/", secret.port());
+            for policy in [RoutePolicy::Direct, RoutePolicy::Proxy] {
+                assert!(router.open_stream(policy, &url, &HashMap::new()).await.is_err(), "{host}");
+            }
+        }
+        assert!(router.open_stream(RoutePolicy::Proxy, "http://video.example/", &HashMap::new()).await.is_ok(), "by the proxy");
+        assert!(!NetworkRouter::leads_out("http://127.0.0.1/").await && !NetworkRouter::leads_out("http://localhost/").await);
+        assert!(NetworkRouter::leads_out("http://93.184.216.34/").await);
     }
 
     #[tokio::test]

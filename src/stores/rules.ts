@@ -5,6 +5,7 @@ import { api, message, type RulesFound, type SourceRule } from "../bridge/engine
 import { rulesChanged } from "./anime";
 import { say } from "./app";
 import { chosenSites, toggleSite } from "./sites";
+import { carriesSecret } from "./sync";
 
 /** The sources the user added as rules, for every place that shows or changes them. */
 export const rules = signal<SourceRule[]>([]);
@@ -151,10 +152,10 @@ export async function findRules() {
   if (!what) return findError.set("先填写地址，或粘贴规则");
   const mine = run;
   finding.set(true);
-  const own = ownSites(what);
+  const { sites: own = [], rules: theirs = [] } = ownList(what);
   try {
     // A list may be of licensed sites alone.
-    const all = own.length > 0 && !/"rules":\[\{/.test(what) ? { entries: [], skipped: 0 } : await api.rulesFind(what);
+    const all = own.length > 0 && theirs.length === 0 ? { entries: [], skipped: 0 } : await api.rulesFind(what);
     if (mine !== run) return;
     foundSites.set(own);
     found.set(all);
@@ -172,12 +173,13 @@ export function choose(name: string) {
 }
 /** The licensed sites in a list that was exported, which are added with it. */
 export const foundSites = signal<string[]>([]);
-function ownSites(text: string): string[] {
+/** What `exported` wrote; nothing for any other text. */
+function ownList(text: string): { sites?: string[]; rules?: unknown[] } {
   try {
-    const all = JSON.parse(text) as { fluxplay?: string; sites?: string[] };
-    return all.fluxplay === "sources" ? (all.sites ?? []) : [];
+    const all = JSON.parse(text) as { fluxplay?: string; sites?: string[]; rules?: unknown[] };
+    return all.fluxplay === "sources" ? all : {};
   } catch {
-    return [];
+    return {};
   }
 }
 
@@ -205,18 +207,15 @@ export async function openRulesFile() {
 export function exported(): string {
   return JSON.stringify({ ...(JSON.parse(api.rulesExport()) as object), sites: untracked(chosenSites) }, null, 1);
 }
-/** How many of the sources in an export carry the key to a drive of the user's. */
-export function tokensIn(text: string): number {
-  const all = (JSON.parse(text) as { rules?: { rule?: { token?: string } }[] }).rules ?? [];
-  return all.filter((r) => r.rule?.token).length;
-}
+/** How many of the sources in an export carry a key, a login or a token of the user's. */
+export const tokensIn = (text: string): number => ((JSON.parse(text) as { rules?: unknown[] }).rules ?? []).filter(carriesSecret).length;
 export async function saveRulesFile() {
   try {
     const path = await FileDialog.saveFile({ title: "导出片源", fileName: "FluxPlay 片源.json", filters: FILES });
     if (!path) return;
     await writeFile(path, exported());
     const keys = tokensIn(exported());
-    say(keys > 0 ? `片源已导出。里面有 ${keys} 个网盘的登录令牌，发给别人前请先删掉` : "片源已导出");
+    say(keys > 0 ? `片源已导出。里面有 ${keys} 个片源带着你的密钥或登录，发给别人前请先删掉` : "片源已导出");
   } catch (e) {
     say(message(e));
   }

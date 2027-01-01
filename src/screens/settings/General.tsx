@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { LAST, SCREEN_TITLES, appearance, setAppearance, setStartScreen, startScreen, type Appearance, type Screen } from "../../stores/app";
+import { hotkeyName } from "../../stores/office";
 import * as prefs from "../../stores/prefs";
 import { fontSize, resizeText } from "../../stores/reader";
 import { lit, unlit } from "../../ui/glass";
@@ -85,7 +86,7 @@ export function General() {
         <PrefRow title="收到边缘" hint="平时只留一条短线，鼠标移到那一侧边缘时滑出；关掉后一直显示图标" of={prefs.railHides} />
       </Group>
       <Group title="侧栏里显示哪些">
-        <Note text="点一下拿掉或放回。拿掉的仍能用 ⌘K 打开。" />
+        <Note text={`点一下拿掉或放回。拿掉的仍能用 ${hotkeyName("mod+k")} 打开。`} />
         <View class="flex-row flex-wrap" style={{ gap: 8, paddingTop: 8, paddingBottom: 16 }}>{PLACES.map((s) => <Place of={s} />)}</View>
       </Group>
       <Group title="启动和阅读">

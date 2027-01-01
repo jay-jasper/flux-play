@@ -26,20 +26,26 @@ function readScraped(): Record<string, ScrapedMeta> {
     return {};
   }
 }
-export const scrapedPosters = signal<Record<string, ScrapedMeta>>(readScraped());
+export const scrapedPosters = signal<Record<string, ScrapedMeta>>({});
+export const restorePosters = () => scrapedPosters.set(readScraped());
 export const scraping = signal(false);
+/** Titles nothing was found for, which are not asked for again before the next start. */
+const unknown = new Set<string>();
+const AT_ONCE = 25;
 
 export async function scrapeItems(items: MediaItem[]) {
-  const titles = items.map((i) => i.title).filter((t) => t && !untracked(scrapedPosters)[t]);
+  const titles = items.map((i) => i.title).filter((t) => t && !untracked(scrapedPosters)[t] && !unknown.has(t));
   if (titles.length === 0) return say("当前列表已全部刮削完成");
   scraping.set(true);
   try {
-    const res = await api.scrapeLocalMetadata(titles.slice(0, 25));
+    const asked = titles.slice(0, AT_ONCE);
+    const res = await api.scrapeLocalMetadata(asked);
     const next = { ...untracked(scrapedPosters) };
     for (const m of res) next[m.query] = m;
+    for (const t of asked) if (!next[t]) unknown.add(t);
     scrapedPosters.set(next);
     save(SCRAPE_KEY, JSON.stringify(next));
-    say(`智能刮削完成：成功匹配 ${res.length} 部作品海报`);
+    say(`智能刮削完成：成功匹配 ${res.length} 部作品海报${titles.length > AT_ONCE ? `，还有 ${titles.length - AT_ONCE} 部，再点一次继续` : ""}`);
   } catch (e) {
     say(`刮削失败：${message(e)}`);
   } finally {
