@@ -1861,7 +1861,7 @@ mod tests {
         assert!(saved.contains("\"ok\":true"));
         let folder = dir.join("films").display().to_string();
         assert!(engine.set_download_dir(folder.clone()).contains("\"ok\":true"));
-        assert!(engine.set_download_dir("/dev/null/x".into()).contains("\"ok\":false"));
+        assert!(engine.set_download_dir(std::env::current_exe().unwrap().join("x").display().to_string()).contains("\"ok\":false"));
         drop(engine);
 
         let engine = FluxEngine::new(path);

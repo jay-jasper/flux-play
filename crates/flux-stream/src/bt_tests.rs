@@ -194,7 +194,10 @@ async fn only_the_wanted_file_is_loaded() {
     assert!(get(&router, &stream.local_url).await == *at("E02.mp4"));
     let stats = proxy.torrent_stats(&stream.session_id).unwrap();
     assert_eq!((stats.progress_bytes, stats.total_bytes), (two.len() as u64, two.len() as u64));
-    assert!(stats.disk_bytes >= two.len() as u64 && stats.disk_bytes < 1_200_000, "{} bytes on the disk", stats.disk_bytes);
+    // Windows gives a file its room only once it writes it out.
+    let on_disk = || proxy.torrent_stats(&stream.session_id).unwrap().disk_bytes;
+    until("the file is on the disk", async || on_disk() >= two.len() as u64).await;
+    assert!(on_disk() < 1_200_000, "{} bytes on the disk", on_disk());
     proxy.unregister(&stream.session_id);
     let folder = dir.join(&of.hash);
     until("the folder goes", async || !folder.exists()).await;
