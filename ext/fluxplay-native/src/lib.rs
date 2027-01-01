@@ -1867,7 +1867,7 @@ mod tests {
         let engine = FluxEngine::new(path);
         assert!(engine.has_login("douyin".into()).contains("\"data\":true"));
         assert!(engine.list_history().contains("\"position_ms\":1500"));
-        assert!(engine.paths().contains(&folder));
+        assert!(engine.paths().contains(&serde_json::to_string(&folder).unwrap()));
         engine.remove_history("bilibili".into(), "BV1".into());
         assert!(engine.list_history().contains("\"data\":[]"));
         assert_eq!(filters(r#"{"sort":"new"}"#).unwrap()["sort"], "new");
