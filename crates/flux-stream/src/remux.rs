@@ -2,7 +2,7 @@
 //!
 //! The playlist of the whole file is told at once, so the player can jump anywhere. FFmpeg writes
 //! segments from where the player is, starts anew after a far jump, and rests when it is well ahead.
-//! H.264 and HEVC pictures are only repacked; others are encoded anew by the system's encoder.
+//! H.264 and HEVC pictures are only repacked; others are encoded anew, by the system's own encoder on macOS and by x264 elsewhere.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -175,7 +175,9 @@ impl Remux {
                     _ => "3M",
                 };
                 let keys = format!("expr:gte(t,{:.6}+n_forced*{PART})", start + self.clock);
-                add(&["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-pix_fmt", "yuv420p", "-b:v", rate, "-force_key_frames", &keys]);
+                // VideoToolbox is there on macOS only; which hardware another computer has is not known.
+                add(if cfg!(target_os = "macos") { &["-c:v", "h264_videotoolbox", "-allow_sw", "1"] } else { &["-c:v", "libx264", "-preset", "veryfast"] });
+                add(&["-pix_fmt", "yuv420p", "-b:v", rate, "-force_key_frames", &keys]);
             }
         }
         match self.audio {
