@@ -4,7 +4,13 @@ on:
   push:
     tags:
       - "v*"
+  # By hand it only packages, unless the tests are asked for. A tag always runs both.
   workflow_dispatch:
+    inputs:
+      tests:
+        description: Run the tests too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,6 +18,7 @@ permissions:
 jobs:
   test-rust:
     name: Rust Tests (${{ matrix.os }})
+    if: github.event_name == 'push' || inputs.tests
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,6 +66,11 @@ jobs:
       - name: Install Linux desktop dependencies
         if: matrix.target == 'linux'
         run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev ffmpeg
+      # As nsh's own builds do: rustc runs out of stack in the Windows bindings, and bindgen needs libclang.
+      - name: Set up the Windows compilers
+        if: matrix.target == 'windows'
+        shell: bash
+        run: printf '%s\n' 'RUST_MIN_STACK=268435456' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
       - name: The tag is the version of the app
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
