@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Tests of other crates may let the guarded router reach the servers they start. Never for the app.
+test-allowance = []
+
 [dependencies]
 bytes.workspace = true
 flate2 = "1"

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,9 +9,14 @@ use flux_core::{FluxError, FluxResult, RoutePolicy};
 use flux_net::NetworkRouter;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Semaphore;
 
 /// A server that sends nothing for this long has stalled.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The pieces of a torrent may be long in coming.
+const TORRENT_STALL: Duration = Duration::from_secs(15 * 60);
+/// So many torrents are downloaded at once.
+const TORRENTS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +63,16 @@ pub struct DownloadManager {
     router: Arc<NetworkRouter>,
     download_dir: RwLock<PathBuf>,
     tasks: Arc<TaskList>,
+    torrents: Arc<Semaphore>,
+}
+
+/// A torrent's video that is ready to be downloaded.
+pub struct Opened {
+    pub url: String,
+    /// How its name ends, with the dot.
+    pub ext: String,
+    /// Runs once the download is over.
+    pub done: Box<dyn FnOnce() + Send>,
 }
 
 struct TaskList {
@@ -104,6 +120,7 @@ impl DownloadManager {
             router,
             download_dir: RwLock::new(download_dir),
             tasks: Arc::new(TaskList { items: RwLock::new(items), file }),
+            torrents: Arc::new(Semaphore::new(TORRENTS)),
         }
     }
 
@@ -130,6 +147,55 @@ impl DownloadManager {
         req: DownloadRequest,
         on_end: impl FnOnce() + Send + 'static,
     ) -> FluxResult<DownloadTask> {
+        let url = req.url.clone();
+        let (router, tasks) = (self.router.clone(), self.tasks.clone());
+        let task = self.note(req)?;
+        let started = task.clone();
+        tokio::spawn(async move {
+            fetch(&router, &tasks, &started, &url, STALL_TIMEOUT).await;
+            on_end();
+        });
+        Ok(task)
+    }
+
+    /// Downloads a video of a torrent when its turn comes: only then is it opened, by `open`.
+    pub fn enqueue_torrent(&self, req: DownloadRequest, open: impl Future<Output = FluxResult<Opened>> + Send + 'static) -> FluxResult<DownloadTask> {
+        let (router, tasks, turns) = (self.router.clone(), self.tasks.clone(), self.torrents.clone());
+        let task = self.note(req)?;
+        let mut started = task.clone();
+        tokio::spawn(async move {
+            let _turn = turns.acquire_owned().await;
+            if tasks.status(&started.id) != Some(DownloadStatus::Queued) {
+                return;
+            }
+            match open.await {
+                Ok(opened) => {
+                    // It keeps the kind of file it is.
+                    let path = Path::new(&started.save_path).with_extension(opened.ext.trim_start_matches('.'));
+                    if !opened.ext.is_empty() && !path.exists() {
+                        started.save_path = path.display().to_string();
+                        let to = started.save_path.clone();
+                        tasks.update(&started.id, |t| t.save_path = to);
+                    }
+                    fetch(&router, &tasks, &started, &opened.url, TORRENT_STALL).await;
+                    (opened.done)();
+                }
+                Err(e) => {
+                    tasks.update(&started.id, |t| {
+                        if t.status != DownloadStatus::Cancelled {
+                            t.status = DownloadStatus::Failed;
+                            t.error = Some(e.to_string());
+                        }
+                    });
+                    tasks.save();
+                }
+            }
+        });
+        Ok(task)
+    }
+
+    /// Puts it on the list.
+    fn note(&self, req: DownloadRequest) -> FluxResult<DownloadTask> {
         let dir = self.download_dir();
         fs::create_dir_all(&dir)
             .map_err(|e| FluxError::Internal(format!("create download dir failed: {e}")))?;
@@ -156,30 +222,6 @@ impl DownloadManager {
         drop(items);
         self.tasks.save();
 
-        let (router, tasks, started) = (self.router.clone(), self.tasks.clone(), task.clone());
-        tokio::spawn(async move {
-            let part = format!("{}.part", started.save_path);
-            let result = fetch_to_file(&router, &tasks, &started.id, &req.url, &part).await;
-            let result = match result {
-                Ok(true) => fs::rename(&part, &started.save_path)
-                    .map(|()| true)
-                    .map_err(|e| FluxError::Internal(format!("保存文件失败：{e}"))),
-                other => other,
-            };
-            if !matches!(result, Ok(true)) {
-                let _ = fs::remove_file(&part);
-            }
-            tasks.update(&started.id, |t| match result {
-                Ok(true) => t.status = DownloadStatus::Completed,
-                Ok(false) => t.status = DownloadStatus::Cancelled,
-                Err(e) => {
-                    t.status = DownloadStatus::Failed;
-                    t.error = Some(e.to_string());
-                }
-            });
-            tasks.save();
-            on_end();
-        });
         Ok(task)
     }
 
@@ -206,6 +248,29 @@ impl DownloadManager {
     }
 }
 
+/// Downloads `url` to where the task says, and notes how it went.
+async fn fetch(router: &NetworkRouter, tasks: &TaskList, started: &DownloadTask, url: &str, stall: Duration) {
+    let part = format!("{}.part", started.save_path);
+    let result = match fetch_to_file(router, tasks, &started.id, url, &part, stall).await {
+        Ok(true) => fs::rename(&part, &started.save_path)
+            .map(|()| true)
+            .map_err(|e| FluxError::Internal(format!("保存文件失败：{e}"))),
+        other => other,
+    };
+    if !matches!(result, Ok(true)) {
+        let _ = fs::remove_file(&part);
+    }
+    tasks.update(&started.id, |t| match result {
+        Ok(true) => t.status = DownloadStatus::Completed,
+        Ok(false) => t.status = DownloadStatus::Cancelled,
+        Err(e) => {
+            t.status = DownloadStatus::Failed;
+            t.error = Some(e.to_string());
+        }
+    });
+    tasks.save();
+}
+
 /// Writes the body to `path` as it arrives; `Ok(false)` when the task was cancelled meanwhile.
 async fn fetch_to_file(
     router: &NetworkRouter,
@@ -213,6 +278,7 @@ async fn fetch_to_file(
     id: &str,
     url: &str,
     path: &str,
+    stall: Duration,
 ) -> FluxResult<bool> {
     let io = |e: std::io::Error| FluxError::Internal(format!("写入文件失败：{e}"));
     if tasks.status(id) == Some(DownloadStatus::Cancelled) {
@@ -230,12 +296,16 @@ async fn fetch_to_file(
         t.total_bytes = total;
     });
     let mut file = tokio::fs::File::create(path).await.map_err(io)?;
-    let mut done = 0u64;
+    let (mut done, mut since) = (0u64, std::time::Instant::now());
     loop {
-        let chunk = tokio::time::timeout(STALL_TIMEOUT, resp.chunk())
-            .await
-            .map_err(|_| FluxError::NetworkTimeout("30 秒没有收到数据".to_string()))?
-            .map_err(|e| FluxError::Network(e.to_string()))?;
+        // Looks up now and then whether it is still wanted.
+        let chunk = match tokio::time::timeout(Duration::from_secs(2), resp.chunk()).await {
+            Ok(chunk) => chunk.map_err(|e| FluxError::Network(e.to_string()))?,
+            Err(_) if tasks.status(id) == Some(DownloadStatus::Cancelled) => return Ok(false),
+            Err(_) if since.elapsed() < stall => continue,
+            Err(_) => return Err(FluxError::NetworkTimeout(format!("{} 秒没有收到数据", stall.as_secs()))),
+        };
+        since = std::time::Instant::now();
         if tasks.status(id) == Some(DownloadStatus::Cancelled) {
             return Ok(false);
         }

@@ -113,8 +113,14 @@ pub struct Preview {
     pub skipped: usize,
 }
 
+/// The most a page or list of a site may have.
+const PAGE: usize = 16 << 20;
+
 pub struct Rules {
     router: Arc<NetworkRouter>,
+    /// For what scripts ask for: it does not lead into the user's own network.
+    scripts: Arc<NetworkRouter>,
+    debrid: debrid::Services,
     auth: Arc<LocalAuthStore>,
     all: RwLock<Vec<Rule>>,
     titles: String,
@@ -236,7 +242,8 @@ pub(super) fn options(headers: HashMap<String, String>) -> RequestOptions {
 impl Rules {
     pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
         let saved = auth.get_setting(SETTING).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        Self { router, auth, all: RwLock::new(saved), titles: TITLES.to_string(), seen: Mutex::new(vec![]) }
+        let scripts = router.public_only(js::PAGE).unwrap_or_else(|_| router.at_most(0));
+        Self { router: Arc::new(router.at_most(PAGE)), scripts: Arc::new(scripts), debrid: debrid::Services::default(), auth, all: RwLock::new(saved), titles: TITLES.to_string(), seen: Mutex::new(vec![]) }
     }
 
     fn rules(&self) -> Vec<Rule> {
@@ -308,8 +315,11 @@ impl Rules {
     }
 
     async fn read(&self, what: &str) -> FluxResult<(Vec<Rule>, usize)> {
-        if let Some(rule) = js::from_script(what, "", "", "") {
-            return Ok((vec![rule], 0));
+        // A list of rules may hold scripts: only what is no list is one itself.
+        if serde_json::from_str::<Value>(what).is_err() {
+            if let Some(rule) = js::from_script(what, "", "", "") {
+                return Ok((vec![rule], 0));
+            }
         }
         let mut all = vec![];
         let mut skipped = 0;
@@ -554,7 +564,7 @@ impl Rules {
         let rest = async {
             let all = self.episodes(&first.id).await?;
             let ask = PlaybackRequest { item_id: first.id.clone(), episode_id: all.first().map(|e| e.id.clone()), quality: None };
-            Ok((all.len().max(1), self.playback(&ask).await?))
+            Ok((all.len().max(1), self.look(&ask).await?))
         };
         match tokio::time::timeout(PATIENCE * 2, rest).await.map_err(late).and_then(|r| r) {
             Ok((episodes, source)) => {
@@ -564,6 +574,11 @@ impl Rules {
             Err(e) => told.why = e.to_string(),
         }
         Ok(told)
+    }
+
+    /// How many titles a rule finds for these words.
+    pub async fn titles(&self, name: &str, words: &str) -> FluxResult<usize> {
+        Ok(self.search_in(&self.rule(name)?, words).await?.len())
     }
 
     fn rule(&self, name: &str) -> FluxResult<Rule> {
@@ -696,6 +711,17 @@ impl Rules {
 
     /// The stream of an episode, from the first line that has one; or its page, which plays it.
     pub async fn playback(&self, req: &PlaybackRequest) -> FluxResult<PlayableSource> {
+        let found = self.look(req).await?;
+        if found.mime_type != TORRENT {
+            return Ok(found);
+        }
+        // One of the user's services may have it already.
+        let direct = self.debrid.find(&self.router, &self.auth, &found.urls[0]).await;
+        Ok(direct.map_or(found, |url| stream(url, HashMap::new())))
+    }
+
+    /// As `playback`, but nothing is asked of the user's services: for what is only checked.
+    pub async fn look(&self, req: &PlaybackRequest) -> FluxResult<PlayableSource> {
         let (rule, at) = self.find(&req.item_id)?;
         let episode = match req.episode_id.clone().filter(|e| !e.is_empty()) {
             Some(id) => id,
@@ -710,11 +736,14 @@ impl Rules {
         let mut failed = None;
         for line in episode.lines().take(6) {
             if rss::is_torrent_url(line) {
-                let target = line.trim();
-                if let Some(direct) = debrid::try_resolve_magnet(&self.router, &self.auth, target).await {
-                    return Ok(stream(direct, HashMap::new()));
+                return Ok(torrent_source(line.trim().to_string()));
+            }
+            if let Some(path) = line.strip_prefix(debrid::ALIST_FILE) {
+                match debrid::alist_link(self, &rule, path).await {
+                    Ok(url) => return Ok(PlayableSource { mime_type: "video/mp4".to_string(), ..stream(url, HashMap::new()) }),
+                    Err(e) => failed = Some(e),
                 }
-                return Ok(torrent_source(target.to_string()));
+                continue;
             }
             if let Some(ep_url) = line.strip_prefix(js::JS_PLAY) {
                 match js::play_stream(self, &rule, ep_url).await {
@@ -722,7 +751,8 @@ impl Rules {
                         if rss::is_torrent_url(&url) {
                             return Ok(torrent_source(url));
                         }
-                        if self.answers(&url, &headers).await {
+                        // What a script names is asked for as the script itself may ask.
+                        if answers(&self.scripts, &url, &headers).await {
                             return Ok(stream(url, headers));
                         }
                         failed = Some(FluxError::Network("这条线路放不了".to_string()));
@@ -939,7 +969,12 @@ impl Rules {
                     .iter()
                     .filter_map(|v| v.as_str().and_then(|s| s.strip_prefix("tracker:")).map(str::to_string))
                     .collect();
-                torrent = Some(rss::magnet_from_hash(&hash, &text(s, "/title"), &trackers));
+                let link = rss::magnet_from_hash(&hash, &text(s, "/title"), &trackers);
+                // Of a torrent with many episodes, which file it is.
+                torrent = Some(match s.get("fileIdx").and_then(Value::as_u64) {
+                    Some(at) => format!("{link}&so={at}"),
+                    None => link,
+                });
             }
             // Both are pages that play it themselves.
             let other = match text(s, "/ytId") {
@@ -959,18 +994,22 @@ impl Rules {
     }
 
     /// Whether a video is there for these headers.
-    pub(super) async fn answers(&self, url: &str, headers: &HashMap<String, String>) -> bool {
-        let mut ask = headers.clone();
-        let is_list = url.split('?').next().is_some_and(|u| u.to_ascii_lowercase().ends_with(".m3u8"));
-        if !is_list {
-            ask.insert("Range".to_string(), "bytes=0-1".to_string());
-            // A server without ranges would send it all: its first words are enough.
-            let got = tokio::time::timeout(Duration::from_secs(8), self.router.open_stream(RoutePolicy::Direct, url, &ask)).await;
-            return got.is_ok_and(|r| r.is_ok_and(|r| r.status().is_success()));
-        }
-        let got = self.router.get_response(RoutePolicy::Direct, url, &options(ask)).await;
-        got.is_ok_and(|r| r.status < 400 && r.body.windows(7).take(64).any(|w| w == b"#EXTM3U"))
+    pub async fn answers(&self, url: &str, headers: &HashMap<String, String>) -> bool {
+        answers(&self.router, url, headers).await
     }
+}
+
+async fn answers(router: &NetworkRouter, url: &str, headers: &HashMap<String, String>) -> bool {
+    let mut ask = headers.clone();
+    let is_list = url.split('?').next().is_some_and(|u| u.to_ascii_lowercase().ends_with(".m3u8"));
+    if !is_list {
+        ask.insert("Range".to_string(), "bytes=0-1".to_string());
+        // A server without ranges would send it all: its first words are enough.
+        let got = tokio::time::timeout(Duration::from_secs(8), router.open_stream(RoutePolicy::Direct, url, &ask)).await;
+        return got.is_ok_and(|r| r.is_ok_and(|r| r.status().is_success()));
+    }
+    let got = router.get_response(RoutePolicy::Direct, url, &options(ask)).await;
+    got.is_ok_and(|r| r.status < 400 && r.body.windows(7).take(64).any(|w| w == b"#EXTM3U"))
 }
 
 pub(super) fn or(v: &Value, pointer: &str, or: &str) -> String {
@@ -986,9 +1025,12 @@ pub(super) fn stream(url: String, headers: HashMap<String, String>) -> PlayableS
     }
 }
 
+/// The kind of a source that is a torrent.
+pub const TORRENT: &str = "application/x-bittorrent";
+
 pub(super) fn torrent_source(url: String) -> PlayableSource {
     PlayableSource {
-        mime_type: "application/x-bittorrent".to_string(),
+        mime_type: TORRENT.to_string(),
         ..PlayableSource::page(url, RoutePolicy::Direct)
     }
 }

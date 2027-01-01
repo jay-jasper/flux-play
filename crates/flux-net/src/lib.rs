@@ -1,6 +1,8 @@
+mod guard;
+
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -41,13 +43,20 @@ pub struct HttpResponse {
     pub final_url: String,
 }
 
+/// The most a body held in memory may have, so that no answer fills it all.
+const MOST: usize = 96 << 20;
+
 pub struct NetworkRouter {
     direct_client: reqwest::Client,
     /// Hands bodies over as sent, for servers that mislabel their compression.
     undecoded_client: reqwest::Client,
     /// Speaks HTTP/1.1 alone, from which a connection can go on as a socket.
     socket_client: reqwest::Client,
-    proxy_state: RwLock<(Option<ProxyConfig>, reqwest::Client)>,
+    proxy_state: Arc<RwLock<(Option<ProxyConfig>, reqwest::Client)>>,
+    /// The most a body may have.
+    most: usize,
+    /// Refuses the addresses of this computer and its network.
+    guard: Option<guard::Guard>,
 }
 
 impl NetworkRouter {
@@ -70,8 +79,61 @@ impl NetworkRouter {
                 .no_deflate()
                 .build()
                 .map_err(map_reqwest_error)?,
-            proxy_state: RwLock::new((overseas_proxy, proxy_client)),
+            proxy_state: Arc::new(RwLock::new((overseas_proxy, proxy_client))),
+            most: MOST,
+            guard: None,
         })
+    }
+
+    /// The same connections, for answers of at most `most` bytes.
+    pub fn at_most(&self, most: usize) -> Self {
+        Self {
+            direct_client: self.direct_client.clone(),
+            undecoded_client: self.undecoded_client.clone(),
+            socket_client: self.socket_client.clone(),
+            proxy_state: self.proxy_state.clone(),
+            most,
+            guard: self.guard.clone(),
+        }
+    }
+
+    /// For code that is not the app's own: it reaches public addresses alone, also where a name or a
+    /// redirect leads, and always directly.
+    pub fn public_only(&self, most: usize) -> FluxResult<Self> {
+        let guard = guard::Guard::default();
+        let build = |b: reqwest::ClientBuilder| {
+            b.connect_timeout(Duration::from_secs(5))
+                .no_proxy()
+                .dns_resolver(Arc::new(guard.clone()))
+                .redirect(guard.redirects())
+                .build()
+                .map_err(|e| FluxError::Internal(format!("failed to build http client: {e}")))
+        };
+        let client = build(reqwest::Client::builder())?;
+        Ok(Self {
+            undecoded_client: build(reqwest::Client::builder().no_gzip().no_brotli().no_deflate())?,
+            socket_client: build(reqwest::Client::builder().http1_only())?,
+            proxy_state: Arc::new(RwLock::new((None, client.clone()))),
+            direct_client: client,
+            most,
+            guard: Some(guard),
+        })
+    }
+
+    /// Lets tests reach the server they started themselves. Not in the app: only the tests of other
+    /// crates ask for the feature.
+    #[cfg(any(test, feature = "test-allowance"))]
+    pub fn allow_for_test(&self, at: std::net::SocketAddr) {
+        if let Some(guard) = &self.guard {
+            guard.allow(at);
+        }
+    }
+
+    fn may(&self, url: &str) -> FluxResult<()> {
+        match &self.guard {
+            Some(guard) => guard.check(url),
+            None => Ok(()),
+        }
     }
 
     pub fn set_overseas_proxy(&self, proxy: Option<ProxyConfig>) -> FluxResult<()> {
@@ -108,6 +170,7 @@ impl NetworkRouter {
         url: &str,
         opts: &RequestOptions,
     ) -> FluxResult<HttpResponse> {
+        self.may(url)?;
         let client = self.client_for(policy);
         let header_map = build_headers(&opts.headers)?;
 
@@ -129,8 +192,8 @@ impl NetworkRouter {
                         continue;
                     }
                     // A body that breaks off is asked for again too.
-                    match collect_response(resp).await {
-                        Err(err) if attempt + 1 < attempts => {
+                    match collect_response(resp, self.most).await {
+                        Err(err) if attempt + 1 < attempts && !matches!(err, FluxError::ParseError(_)) => {
                             last_err = Some(err);
                             tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
                         }
@@ -138,8 +201,10 @@ impl NetworkRouter {
                     }
                 }
                 Err(err) => {
+                    // Where a network lets nothing through, asking on and on only keeps the user waiting.
+                    let shut = policy == RoutePolicy::Proxy && err.is_connect() && attempt > 0;
                     let mapped = map_reqwest_error(err);
-                    if attempt + 1 < attempts {
+                    if attempt + 1 < attempts && !shut {
                         last_err = Some(mapped);
                         tokio::time::sleep(Duration::from_millis(120 * (1 << attempt))).await;
                         continue;
@@ -188,6 +253,7 @@ impl NetworkRouter {
         headers: &HashMap<String, String>,
         timeout: Duration,
     ) -> FluxResult<HttpResponse> {
+        self.may(url)?;
         let client = self.client_for(policy);
         let mut header_map = build_headers(headers)?;
         let range_val = match end {
@@ -208,7 +274,7 @@ impl NetworkRouter {
             .await
             .map_err(map_reqwest_error)?;
 
-        collect_response(resp).await
+        collect_response(resp, self.most).await
     }
 
     /// Opens a response without reading its body, for bodies too large to hold in memory.
@@ -219,6 +285,7 @@ impl NetworkRouter {
         url: &str,
         headers: &HashMap<String, String>,
     ) -> FluxResult<reqwest::Response> {
+        self.may(url)?;
         self.client_for(policy)
             .get(url)
             .headers(build_headers(headers)?)
@@ -229,6 +296,7 @@ impl NetworkRouter {
 
     /// Opens a WebSocket at `url` (`https`), directly: the connection after its handshake.
     pub async fn open_socket(&self, url: &str, headers: &HashMap<String, String>) -> FluxResult<reqwest::Upgraded> {
+        self.may(url)?;
         let answer = self
             .socket_client
             .get(url)
@@ -249,6 +317,7 @@ impl NetworkRouter {
 
     /// The text of a body sent as raw DEFLATE (HTTP's `deflate` means zlib, which `get_text` reads).
     pub async fn get_raw_deflate_text(&self, url: &str) -> FluxResult<String> {
+        self.may(url)?;
         let resp = self
             .undecoded_client
             .get(url)
@@ -257,7 +326,7 @@ impl NetworkRouter {
             .send()
             .await
             .map_err(map_reqwest_error)?;
-        let resp = collect_response(resp).await?;
+        let resp = collect_response(resp, self.most).await?;
         if resp.status >= 400 {
             return Err(FluxError::Network(format!("HTTP {} for {url}", resp.status)));
         }
@@ -272,6 +341,7 @@ impl NetworkRouter {
 
     /// Lists a WebDAV collection one level deep.
     pub async fn propfind(&self, policy: RoutePolicy, url: &str) -> FluxResult<HttpResponse> {
+        self.may(url)?;
         let method = reqwest::Method::from_bytes(b"PROPFIND")
             .map_err(|e| FluxError::Internal(e.to_string()))?;
         let resp = self
@@ -283,7 +353,7 @@ impl NetworkRouter {
             .send()
             .await
             .map_err(map_reqwest_error)?;
-        collect_response(resp).await
+        collect_response(resp, self.most).await
     }
 
     /// Posts `form` as a web form.
@@ -294,6 +364,7 @@ impl NetworkRouter {
         form: &[(&str, &str)],
         opts: &RequestOptions,
     ) -> FluxResult<HttpResponse> {
+        self.may(url)?;
         let resp = self
             .client_for(policy)
             .post(url)
@@ -303,7 +374,13 @@ impl NetworkRouter {
             .send()
             .await
             .map_err(map_reqwest_error)?;
-        collect_response(resp).await
+        collect_response(resp, self.most).await
+    }
+
+    pub async fn delete(&self, policy: RoutePolicy, url: &str, opts: &RequestOptions) -> FluxResult<HttpResponse> {
+        self.may(url)?;
+        let ask = self.client_for(policy).delete(url).headers(build_headers(&opts.headers)?).timeout(opts.timeout);
+        collect_response(ask.send().await.map_err(map_reqwest_error)?, self.most).await
     }
 
     pub async fn post_json(
@@ -313,6 +390,7 @@ impl NetworkRouter {
         body: &serde_json::Value,
         opts: &RequestOptions,
     ) -> FluxResult<HttpResponse> {
+        self.may(url)?;
         let client = self.client_for(policy);
         let header_map = build_headers(&opts.headers)?;
         let resp = client
@@ -323,7 +401,7 @@ impl NetworkRouter {
             .send()
             .await
             .map_err(map_reqwest_error)?;
-        collect_response(resp).await
+        collect_response(resp, self.most).await
     }
 
     pub async fn post_bytes(
@@ -334,6 +412,7 @@ impl NetworkRouter {
         body: Vec<u8>,
         opts: &RequestOptions,
     ) -> FluxResult<HttpResponse> {
+        self.may(url)?;
         let client = self.client_for(policy);
         let mut header_map = build_headers(&opts.headers)?;
         if let Ok(val) = HeaderValue::from_str(content_type) {
@@ -347,7 +426,7 @@ impl NetworkRouter {
             .send()
             .await
             .map_err(map_reqwest_error)?;
-        collect_response(resp).await
+        collect_response(resp, self.most).await
     }
 }
 
@@ -387,7 +466,7 @@ fn build_headers(extra: &HashMap<String, String>) -> FluxResult<HeaderMap> {
     Ok(map)
 }
 
-async fn collect_response(resp: reqwest::Response) -> FluxResult<HttpResponse> {
+async fn collect_response(mut resp: reqwest::Response, most: usize) -> FluxResult<HttpResponse> {
     let status = resp.status().as_u16();
     let final_url = resp.url().to_string();
     let mut headers = HashMap::new();
@@ -408,11 +487,21 @@ async fn collect_response(resp: reqwest::Response) -> FluxResult<HttpResponse> {
             }
         }
     }
-    let body = resp.bytes().await.map_err(map_reqwest_error)?;
+    let too_long = || FluxError::ParseError(format!("对方的回答太大（超过 {} MB）", most >> 20));
+    if resp.content_length().is_some_and(|n| n > most as u64) {
+        return Err(too_long());
+    }
+    let mut body = bytes::BytesMut::new();
+    while let Some(part) = resp.chunk().await.map_err(map_reqwest_error)? {
+        if body.len() + part.len() > most {
+            return Err(too_long());
+        }
+        body.extend_from_slice(&part);
+    }
     Ok(HttpResponse {
         status,
         headers,
-        body,
+        body: body.freeze(),
         final_url,
     })
 }
@@ -505,6 +594,52 @@ mod tests {
             .await
             .expect("whole on the second try");
         assert_eq!(body, "ok");
+    }
+
+    /// Answers every request with `answer`.
+    async fn serve(answer: String) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_body_without_end_is_given_up() {
+        // Its length is not told: only reading shows it.
+        let addr = serve(format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}", "x".repeat(5000))).await;
+        let router = NetworkRouter::new(None).expect("router");
+        let url = format!("http://{addr}/");
+        let ask = |r: NetworkRouter| { let url = url.clone(); async move { r.get_text(RoutePolicy::Direct, &url, &RequestOptions::default()).await } };
+        assert!(ask(router.at_most(4096)).await.unwrap_err().to_string().contains("太大"));
+        assert_eq!(ask(router.at_most(8192)).await.expect("fits").len(), 5000);
+    }
+
+    #[tokio::test]
+    async fn what_is_not_ours_reaches_public_addresses_alone() {
+        let secret = serve("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".to_string()).await;
+        let router = NetworkRouter::new(None).expect("router").public_only(1 << 20).expect("guarded");
+        let once = RequestOptions { max_retries: 0, ..Default::default() };
+        let port = secret.port();
+        for host in ["127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]", "2130706433", "0.0.0.0", "192.168.1.1", "10.0.0.1", "169.254.169.254", "[fd00::1]"] {
+            let url = format!("http://{host}:{port}/");
+            assert!(router.get_text(RoutePolicy::Direct, &url, &once).await.is_err(), "{host}");
+            assert!(router.get_text(RoutePolicy::Proxy, &url, &once).await.is_err(), "{host}");
+            assert!(router.post_form(RoutePolicy::Direct, &url, &[], &once).await.is_err(), "{host}");
+            assert!(router.open_stream(RoutePolicy::Direct, &url, &HashMap::new()).await.is_err(), "{host}");
+        }
+        // A server that may be asked leads to one that may not.
+        let leads = serve(format!("HTTP/1.1 302 Found\r\nLocation: http://{secret}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).await;
+        router.allow_for_test(leads);
+        let url = format!("http://{leads}/");
+        assert!(router.get_text(RoutePolicy::Direct, &url, &once).await.is_err());
+        router.allow_for_test(secret);
+        assert_eq!(router.get_text(RoutePolicy::Direct, &url, &once).await.expect("allowed"), "secret");
     }
 
     #[tokio::test]

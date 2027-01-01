@@ -1,3 +1,5 @@
+mod secrets;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -312,19 +314,26 @@ impl LocalAuthStore {
         self.flush()
     }
 
-    /// Writes the history, favorites and settings to a file; logins stay out of it.
-    pub fn export_to(&self, file: &Path) -> FluxResult<()> {
+    /// Writes the history, favorites and settings to a file; logins stay out of it. So do the keys,
+    /// tokens and passwords among the settings, unless `with_secrets`.
+    pub fn export_to(&self, file: &Path, with_secrets: bool) -> FluxResult<()> {
         let json = {
             let g = self.state.read().map_err(|e| FluxError::Internal(format!("auth lock poisoned: {e}")))?;
+            let settings = g.settings.iter();
+            let settings = if with_secrets {
+                settings.map(|(k, v)| (k.clone(), v.clone())).collect()
+            } else {
+                settings.filter_map(|(k, v)| Some((k.clone(), secrets::without(k, v)?))).collect()
+            };
             serde_json::to_string_pretty(&Backup {
                 app: APP.to_string(),
                 history: g.history.clone(),
                 favorites: g.favorites.clone(),
-                settings: g.settings.clone(),
+                settings,
             })
             .map_err(|e| FluxError::Internal(e.to_string()))?
         };
-        fs::write(file, json).map_err(|e| FluxError::Internal(format!("备份没能写入：{e}")))
+        write_private(file, &json).map_err(|e| FluxError::Internal(format!("备份没能写入：{e}")))
     }
 
     /// Adds what `export_to` wrote to what is here; its settings replace the ones here.
@@ -513,12 +522,30 @@ mod tests {
 
         // A backup has all but the login, and brings back what is missing.
         let file = dir.join("backup.json");
-        reopened.export_to(&file).expect("export");
+        reopened.export_to(&file, false).expect("export");
         assert!(!fs::read_to_string(&file).expect("backup").contains("sessionid"));
         let fresh = LocalAuthStore::in_memory();
         assert_eq!(fresh.import_from(&file), Ok((1, 1)));
         assert_eq!(fresh.import_from(&file), Ok((0, 0)));
         assert_eq!(fresh.get_setting("overseas_proxy").as_deref(), Some("http://127.0.0.1:7890"));
+
+        // Keys and tokens only go along when asked for; those here stay when the backup has none.
+        for (key, value) in [("ui_ai_api_key", "sk-one"), ("ui_volume", "0.5"), ("ui_webdav", "https://me:pw@nas.example/dav")] {
+            reopened.set_setting(key, value).expect("set");
+        }
+        fresh.set_setting("ui_ai_api_key", "sk-mine").expect("set");
+        reopened.export_to(&file, false).expect("export");
+        let text = fs::read_to_string(&file).expect("backup");
+        assert!(!text.contains("sk-one") && !text.contains("me:pw"));
+        fresh.import_from(&file).expect("import");
+        assert_eq!(fresh.get_setting("ui_ai_api_key").as_deref(), Some("sk-mine"));
+        assert_eq!(fresh.get_setting("ui_volume").as_deref(), Some("0.5"));
+        assert_eq!(fresh.get_setting("ui_webdav"), None);
+        reopened.export_to(&file, true).expect("export");
+        fresh.import_from(&file).expect("import");
+        assert_eq!(fresh.get_setting("ui_ai_api_key").as_deref(), Some("sk-one"));
+        assert_eq!(fresh.get_setting("ui_webdav").as_deref(), Some("https://me:pw@nas.example/dav"));
+
         fs::write(&file, "{}").expect("write");
         assert!(fresh.import_from(&file).is_err());
 

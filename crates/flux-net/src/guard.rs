@@ -1,0 +1,114 @@
+//! Keeps requests of code that is not the app's own away from this computer and the network it is in.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(any(test, feature = "test-allowance"))]
+use std::sync::{Arc, RwLock};
+
+use flux_core::{FluxError, FluxResult};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
+const REFUSED: &str = "扩展不能访问本机和局域网的地址";
+
+#[derive(Clone, Default)]
+pub struct Guard {
+    #[cfg(any(test, feature = "test-allowance"))]
+    allowed: Arc<RwLock<Vec<SocketAddr>>>,
+}
+
+fn public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_multicast()
+        || a == 0
+        || a >= 240
+        // Carriers' own networks (Tailscale uses them too), protocol assignments, benchmarks.
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19)))
+}
+
+fn public_v6(ip: Ipv6Addr) -> bool {
+    // Addresses that hold one of the older kind lead there.
+    let s = ip.segments();
+    let inner = |a: u16, b: u16| public_v4(Ipv4Addr::from((u32::from(a) << 16) | u32::from(b)));
+    if let Some(old) = ip.to_ipv4() {
+        return public_v4(old) && ip.to_ipv4_mapped().is_some();
+    }
+    match s[0] {
+        0x0064 if s[1] == 0xff9b => s[2] == 0 && inner(s[6], s[7]),
+        0x2002 => inner(s[1], s[2]),
+        0x2001 if s[1] == 0 || s[1] == 0x0db8 => false,
+        first => first & 0xe000 == 0x2000,
+    }
+}
+
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => public_v6(ip),
+    }
+}
+
+impl Guard {
+    #[cfg(any(test, feature = "test-allowance"))]
+    pub fn allow(&self, at: SocketAddr) {
+        self.allowed.write().expect("allowance").push(at);
+    }
+
+    fn lets(&self, ip: IpAddr, port: u16) -> bool {
+        #[cfg(any(test, feature = "test-allowance"))]
+        if self.allowed.read().expect("allowance").contains(&SocketAddr::new(ip, port)) {
+            return true;
+        }
+        let _ = port;
+        is_public(ip)
+    }
+
+    /// An address written as numbers is never looked up: it is judged here, names where they are looked up.
+    fn lets_url(&self, url: &url::Url) -> bool {
+        let port = url.port_or_known_default().unwrap_or(0);
+        matches!(url.scheme(), "http" | "https" | "ws" | "wss")
+            && match url.host() {
+                Some(url::Host::Ipv4(ip)) => self.lets(ip.into(), port),
+                Some(url::Host::Ipv6(ip)) => self.lets(ip.into(), port),
+                Some(url::Host::Domain(_)) => true,
+                None => false,
+            }
+    }
+
+    pub fn check(&self, url: &str) -> FluxResult<()> {
+        let url = url::Url::parse(url).map_err(|_| FluxError::InvalidArgument("地址不对".to_string()))?;
+        if self.lets_url(&url) { Ok(()) } else { Err(FluxError::InvalidArgument(REFUSED.to_string())) }
+    }
+
+    pub fn redirects(&self) -> reqwest::redirect::Policy {
+        let guard = self.clone();
+        reqwest::redirect::Policy::custom(move |to| {
+            if !guard.lets_url(to.url()) {
+                to.error(REFUSED)
+            } else if to.previous().len() > 8 {
+                to.error("too many redirects")
+            } else {
+                to.follow()
+            }
+        })
+    }
+}
+
+impl Resolve for Guard {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            // What it connects to is what was judged: a name cannot lead elsewhere in between.
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let good: Vec<SocketAddr> = found.filter(|a| is_public(a.ip())).collect();
+            if good.is_empty() {
+                return Err(REFUSED.into());
+            }
+            Ok(Box::new(good.into_iter()) as Addrs)
+        })
+    }
+}

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json::{encode, list, text};
-pub use rules::{Preview, RULE, RuleInfo, Rules};
+pub use rules::{Preview, RULE, RuleInfo, Rules, TORRENT};
 pub use server::{MediaServer, SERVER, SERVER_CHANNEL};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

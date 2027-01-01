@@ -14,6 +14,8 @@ use crate::json::text;
 use super::read::{escape, fill};
 use super::{Format, Line, Rule, Rules};
 
+pub(super) use flux_stream::is_torrent_url;
+
 /// Public trackers appended when building a magnet URI from a bare infoHash.
 pub(super) const PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
@@ -26,16 +28,6 @@ pub(super) const PUBLIC_TRACKERS: &[&str] = &[
 pub(super) struct RssEntry {
     pub title: String,
     pub magnet_or_torrent: String,
-}
-
-/// Returns true if a URL is a magnet URI or points to a `.torrent` file.
-pub(super) fn is_torrent_url(url: &str) -> bool {
-    let u = url.trim();
-    if u.starts_with("magnet:") {
-        return true;
-    }
-    let path = u.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-    u.starts_with("http") && path.ends_with(".torrent")
 }
 
 /// Builds a magnet URI from a hex or base32 `infoHash` plus optional tracker list.
@@ -178,7 +170,22 @@ async fn fetch_entries(rules: &Rules, rule: &Rule, words: &str) -> FluxResult<Ve
     };
     let page = rules.page(&url, rule.headers()).await?;
     let body = page.body.trim_start_matches('\u{feff}').trim();
-    parse_rss_entries(body)
+    let mut entries = parse_rss_entries(body)?;
+    // A feed that is not told where the words go may answer with all it has.
+    if !tpl.contains("{keyword}") {
+        entries.retain(|e| names(&e.title, words));
+    }
+    Ok(entries)
+}
+
+/// Whether a release's title has all of the words, but for the season.
+fn names(title: &str, words: &str) -> bool {
+    let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let season = Regex::new(r"(?i)第\s*[一二三四五六七八九十\d]+\s*[季期部]|season\s*\d+|\d+(st|nd|rd|th)\s+season").ok();
+    let base = season.map_or_else(|| words.to_string(), |r| r.replace_all(words, " ").into_owned());
+    let title = plain(title);
+    let mut parts = base.split(|c: char| !c.is_alphanumeric()).map(plain).filter(|w| !w.is_empty()).peekable();
+    parts.peek().is_some() && parts.all(|w| title.contains(&w))
 }
 
 fn is_rss_xml(body: &str) -> bool {

@@ -27,3 +27,6 @@ sha2 = "0.10"
 tokio.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false }
 url.workspace = true
+
+[dev-dependencies]
+flux-net = { path = "../flux-net", features = ["test-allowance"] }

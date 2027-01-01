@@ -38,8 +38,13 @@ struct Job {
     resting: bool,
 }
 
+/// How long a segment of a file of this computer may take.
+const PATIENCE: Duration = Duration::from_secs(40);
+
 pub struct Remux {
-    file: PathBuf,
+    /// The file, or the address it is read from.
+    input: String,
+    patience: Duration,
     dir: PathBuf,
     picture: Picture,
     hevc: bool,
@@ -77,15 +82,18 @@ fn fit(marks: &[f64]) -> bool {
 impl Remux {
     /// Prepares `file` with one of its sounds, by its stream's index.
     pub async fn open(file: &Path, found: &Probe, audio: Option<usize>, dir: PathBuf) -> FluxResult<Arc<Self>> {
+        let keys = if found.video().is_some() && found.picture_plays() { key_frames(file, found).await } else { None };
+        Self::of(file.to_string_lossy().into_owned(), found, keys, audio, dir, PATIENCE).await
+    }
+
+    /// Prepares what is read from `input`. `keys` are the times of all its key frames: without them,
+    /// or where the system cannot show the picture, it is encoded anew.
+    pub async fn of(input: String, found: &Probe, keys: Option<Vec<f64>>, audio: Option<usize>, dir: PathBuf, patience: Duration) -> FluxResult<Arc<Self>> {
         if found.secs <= 0.0 {
             return Err(FluxError::ParseError("读不出这个文件有多长".to_string()));
         }
         tokio::fs::create_dir_all(&dir).await.map_err(|e| FluxError::Internal(e.to_string()))?;
-        let mut keys = None;
-        if found.video().is_some() && found.picture_plays() {
-            let marks = key_frames(file, found).await.map(|k| marks_of(Some(&k), found.start, found.secs));
-            keys = marks.filter(|m| fit(m));
-        }
+        let keys = keys.filter(|_| found.picture_plays()).map(|k| marks_of(Some(&k), found.start, found.secs)).filter(|m| fit(m));
         let picture = match (found.video(), &keys) {
             (None, _) => Picture::None,
             (_, Some(_)) => Picture::Copied,
@@ -93,7 +101,8 @@ impl Remux {
         };
         let sound = found.of("audio").find(|a| audio.is_none_or(|i| a.index == i)).map(|a| (a.index, a.codec == "aac"));
         let this = Arc::new(Self {
-            file: file.to_path_buf(),
+            input,
+            patience,
             dir,
             hevc: found.video().is_some_and(|v| v.codec == "hevc"),
             video: found.video().map(|v| v.index),
@@ -106,6 +115,11 @@ impl Remux {
         });
         tokio::spawn(keep_pace(Arc::downgrade(&this)));
         Ok(this)
+    }
+
+    /// Where its segments are.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The pictures are not encoded anew.
@@ -135,7 +149,7 @@ impl Remux {
             let at = if self.is_copy() { start + 0.02 } else { start };
             add(&["-ss", &format!("{at:.6}")]);
         }
-        add(&["-i", &self.file.to_string_lossy(), "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"]);
+        add(&["-i", &self.input, "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"]);
         if let Some(v) = self.video {
             add(&["-map", &format!("0:{v}")]);
         }
@@ -165,7 +179,8 @@ impl Remux {
             }
         }
         match self.audio {
-            Some((_, true)) => add(&["-c:a", "copy"]),
+            // In MPEG-TS each packet has a header that MP4 has no place for; from others they pass as they are.
+            Some((_, true)) => add(&["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]),
             Some(_) => add(&["-c:a", "aac", "-b:a", "192k", "-ac", "2"]),
             None => {}
         }
@@ -199,6 +214,11 @@ impl Remux {
         Ok(Job { child, next: from, resting: false })
     }
 
+    /// The segment that holds this second.
+    pub fn at(&self, seconds: f64) -> usize {
+        self.marks.partition_point(|m| *m <= seconds).saturating_sub(1).min(self.marks.len() - 2)
+    }
+
     /// The start of every segment: what the tracks are.
     pub async fn init(&self) -> FluxResult<Vec<u8>> {
         let at = self.wanted.load(Ordering::Relaxed);
@@ -217,7 +237,7 @@ impl Remux {
 
     /// Waits until segment `n` is there, moving FFmpeg to it when it is elsewhere.
     async fn made(&self, n: usize) -> FluxResult<()> {
-        let until = Instant::now() + Duration::from_secs(40);
+        let until = Instant::now() + self.patience;
         let mut starts = 0;
         while Instant::now() < until {
             if self.part(n).exists() {
@@ -330,6 +350,7 @@ mod tests {
         let remux = Remux::open(&file, &found, None, dir.clone()).await.expect("open");
         assert_eq!(remux.is_copy(), copied);
         let count = remux.marks.len() - 1;
+        assert_eq!([0.0, remux.marks[1] + 0.01, 1e9].map(|s| remux.at(s)), [0, 1, count - 1]);
         assert!(remux.playlist("t=x").contains(&format!("\n{}.m4s?t=x\n", count - 1)));
         // From the middle, then back, then the end.
         for n in [count / 2, 0, count - 1] {

@@ -585,6 +585,7 @@ async function extractStreamUrl(url) {{
 async fn js_sandbox_runs_miru_and_sora_extensions_end_to_end() {
     let at = site(js_pages).await;
     let rules = rules();
+    let_scripts_ask(&rules, &at);
 
     // 1. Pasted Miru extension script using Extension.request + querySelectorAll + watch headers
     let miru_script = format!(r#"
@@ -659,4 +660,210 @@ async fn rule_debugger_extracts_css_xpath_json_and_regex() {
         .unwrap();
     assert_eq!(rx_hits.len(), 1);
     assert!(rx_hits[0].ends_with("/media/101-1.m3u8"));
+}
+
+/// Scripts reach no server of this computer, but for the one a test names.
+fn let_scripts_ask(rules: &Rules, at: &str) {
+    rules.scripts.allow_for_test(at.trim_start_matches("http://").parse().unwrap());
+}
+
+fn sora(search: &str) -> String {
+    format!("async function searchResults(k) {{ {search} }}\nasync function extractEpisodes(u) {{ return []; }}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_without_end_is_stopped() {
+    let rules = rules();
+    for (name, body) in [
+        ("loop", "while (true) {}"),
+        ("jobs", "const again = () => Promise.resolve().then(again); await again();"),
+        ("regex", "/(a+)+$/.test('a'.repeat(40) + 'b'); while (true) {}"),
+        ("caught", "while (true) { try { while (true) {} } catch (e) {} }"),
+    ] {
+        let rule = js::from_script(&sora(body), "", name, "").unwrap();
+        let start = std::time::Instant::now();
+        // More than may run at once: were one not stopped, the last would never have a turn.
+        let all = join_all((0..14).map(|_| js::run_for(rules.scripts.clone(), &rule, "searchResults('x')", Duration::from_millis(300)))).await;
+        // The endless jobs may fill their memory before their time is over: that ends them as well.
+        let stopped = |r: &FluxResult<serde_json::Value>| match r {
+            Err(FluxError::NetworkTimeout(_)) => true,
+            Err(FluxError::ParseError(why)) => name == "jobs" && why.contains("内存用完了"),
+            _ => false,
+        };
+        assert!(all.iter().all(stopped), "{name}: {all:?}");
+        assert!(start.elapsed() < Duration::from_secs(12), "{name} took {:?}", start.elapsed());
+    }
+    let rule = js::from_script(&sora("return 'x'.repeat(10)"), "", "good", "").unwrap();
+    assert_eq!(js::run_for(rules.scripts.clone(), &rule, "searchResults('x')", Duration::from_secs(5)).await.unwrap(), "xxxxxxxxxx");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_reaches_neither_this_computer_nor_its_network() {
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let at = site(|path, _| {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (path == "/secret").then(|| "secret".to_string())
+    })
+    .await;
+    let port = at.rsplit(':').next().unwrap().to_string();
+    let rules = rules();
+    for host in ["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "2130706433", "192.168.0.1", "169.254.169.254"] {
+        for method in ["GET", "POST"] {
+            let body = format!("const r = await fetch('http://{host}:{port}/secret', {{ method: '{method}', body: '{{}}' }}); return [r.status, await r.text()];");
+            let rule = js::from_script(&sora(&body), "", "x", "").unwrap();
+            let got = js::run_for(rules.scripts.clone(), &rule, "searchResults('x')", Duration::from_secs(5)).await.unwrap();
+            assert_eq!(got, json!([0, ""]), "{method} {host}");
+        }
+    }
+    // Nor does what it names as a video.
+    let script = format!("async function searchResults(k) {{ return []; }}\nasync function extractEpisodes(u) {{ return []; }}\nasync function extractStreamUrl(u) {{ return '{at}/secret'; }}");
+    rules.preview(&script).await.unwrap();
+    rules.add(&["JS 扩展".to_string()]).unwrap();
+    let item = format!("{RULE}{}:x", escape("JS 扩展"));
+    assert!(play(&rules, &item, "jsplay:x").await.is_err());
+    assert_eq!(ASKED.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    // With leave it gets there, but not without end.
+    let_scripts_ask(&rules, &at);
+    let body = format!("let n = 0; for (let i = 0; i < 90; i++) {{ const r = await fetch('{at}/secret'); if (r.ok) n++; }} return n;");
+    let rule = js::from_script(&sora(&body), "", "x", "").unwrap();
+    assert_eq!(js::run_for(rules.scripts.clone(), &rule, "searchResults('x')", Duration::from_secs(14)).await.unwrap(), 40);
+}
+
+#[tokio::test]
+async fn all_that_is_exported_can_be_read_again() {
+    let at = site(kept_pages).await;
+    let from = rules();
+    let miru = "// ==MiruExtension==\n// @name 甲扩展\n// @type bangumi\n// ==/MiruExtension==\nexport default class extends Extension {}";
+    for what in [
+        sora("return []"),
+        miru.to_string(),
+        json!({ "format": "js", "name": "乙扩展", "script": sora("return 1") }).to_string(),
+        json!({ "format": "rss", "name": "丙", "url": format!("{at}/rss") }).to_string(),
+        json!({ "format": "alist", "name": "丁", "url": at, "token": "t" }).to_string(),
+        json!({ "name": "戊", "api": format!("{at}/api.php") }).to_string(),
+        kazumi(&at, "己", json!({})),
+    ] {
+        assert_eq!(bring(&from, &what).await, (1, 0), "{what}");
+    }
+    from.set_off("丙", true).unwrap();
+    let to = rules();
+    assert_eq!(bring(&to, &from.export()).await, (7, 0));
+    assert_eq!(serde_json::from_str::<Value>(&to.export()).unwrap(), serde_json::from_str::<Value>(&from.export()).unwrap());
+    // Written for people to read, as the app saves it, and as a list alone.
+    let pretty = serde_json::to_string_pretty(&serde_json::from_str::<Value>(&from.export()).unwrap()).unwrap();
+    assert_eq!(bring(&rules(), &pretty).await, (7, 0));
+}
+
+fn kept_pages(_: &str, _: &str) -> Option<String> {
+    None
+}
+
+#[tokio::test]
+async fn a_feed_that_answers_with_all_it_has_is_looked_through() {
+    let at = site(rss_pages).await;
+    let rules = rules();
+    // It takes no words.
+    bring(&rules, &json!({ "format": "rss", "name": "全部", "url": format!("{at}/mikan/rss") }).to_string()).await;
+    assert_eq!(rules.search("葬送的芙莉莲 第二季").await.len(), 1);
+    assert!(rules.search("海贼王").await.is_empty());
+    assert!(rules.search("第二季").await.is_empty());
+}
+
+fn addon_pages(path: &str, _: &str) -> Option<String> {
+    Some(match path {
+        "/manifest.json" => r#"{"id":"a","name":"合集","resources":["stream"],"types":["series"],"idPrefixes":["tt"],"catalogs":[]}"#.into(),
+        "/stream/series/tt1%3A1%3A5.json" => r#"{"streams":[{"infoHash":"cccccccccccccccccccccccccccccccccccccccc","fileIdx":4,"sources":["tracker:udp://t.example:1"]}]}"#.into(),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn an_addon_names_the_file_of_an_episode() {
+    let at = site(addon_pages).await;
+    let rules = rules();
+    assert_eq!(bring(&rules, &format!("{at}/manifest.json")).await, (1, 0));
+    let found = play(&rules, &format!("{RULE}{}:series/tt1#1", escape("合集")), "tt1:1:5").await.unwrap();
+    assert!(found.urls[0].contains("btih:cccc") && found.urls[0].ends_with("&so=4"), "{}", found.urls[0]);
+}
+
+static SERVICE: Mutex<Vec<String>> = Mutex::new(vec![]);
+fn service_pages(path: &str, got: &str) -> Option<String> {
+    let host = got.to_lowercase().lines().find_map(|l| l.strip_prefix("host: ").map(str::to_string)).unwrap_or_default();
+    let body = got.rsplit("\r\n\r\n").next().unwrap_or_default();
+    SERVICE.lock().unwrap().push(format!("{} {path} {body}", got.split(' ').next().unwrap_or_default()));
+    let files = |id: &str, name: &str, size: &str| {
+        let of = |n: u32, f: &str, s: u32| format!(r#"{{"{id}":{n},"{name}":"{f}","{size}":{s}}}"#);
+        [of(1, "/a/E01.mkv", 900), of(2, "/a/E02.mkv", 800), of(3, "/a/x.zip", 9000)].join(",")
+    };
+    Some(match path.split('?').next()? {
+        "/rd/torrents/addMagnet" if got.contains("Bearer good") => r#"{"id":"R1"}"#.into(),
+        "/rd/torrents/info/R1" => {
+            let link = if SERVICE.lock().unwrap().iter().any(|l| l.contains("selectFiles") && l.contains("files=2")) { r#""http://rd.example/2""# } else { "" };
+            format!(r#"{{"files":[{}],"links":[{link}]}}"#, files("id", "path", "bytes"))
+        }
+        "/rd/torrents/selectFiles/R1" => "{}".into(),
+        "/rd/unrestrict/link" => format!(r#"{{"download":"http://{host}/direct.mkv"}}"#),
+        "/tb/torrents/createtorrent" => r#"{"data":{"torrent_id":7}}"#.into(),
+        "/tb/torrents/mylist" => format!(r#"{{"data":{{"files":[{}]}}}}"#, files("id", "name", "size")),
+        "/tb/torrents/requestdl" => format!(r#"{{"data":"http://{host}/tb.mkv?{}"}}"#, path.split("file_id=").nth(1)?),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn services_of_the_user_find_the_right_file_and_are_left_alone_by_checks() {
+    let at = site(service_pages).await;
+    let auth = Arc::new(LocalAuthStore::in_memory());
+    let mut rules = Rules::new(Arc::new(NetworkRouter::new(None).unwrap()), auth.clone());
+    rules.debrid = debrid::Services { real_debrid: format!("{at}/rd"), torbox: format!("{at}/tb") };
+    bring(&rules, &json!({ "format": "rss", "name": "源", "url": "http://a.example/{keyword}" }).to_string()).await;
+    let ask = |episode: &str| PlaybackRequest { item_id: format!("{RULE}{}:x", escape("源")), episode_id: Some(episode.to_string()), quality: None };
+    let link = format!("magnet:?xt=urn:btih:{}", "d".repeat(40));
+    let asked = || SERVICE.lock().unwrap().drain(..).collect::<Vec<_>>();
+
+    // Without a service, and while it is only looked at, nothing is asked.
+    assert_eq!(rules.playback(&ask(&link)).await.unwrap().mime_type, TORRENT);
+    auth.set_setting("debrid_rd_token", "good").unwrap();
+    assert_eq!(rules.look(&ask(&link)).await.unwrap().mime_type, TORRENT);
+    assert!(asked().is_empty());
+
+    let found = rules.playback(&ask(&format!("{link}&so=1"))).await.unwrap();
+    assert_eq!(found.urls, [format!("{at}/direct.mkv")]);
+    assert!(!asked().iter().any(|l| l.starts_with("DELETE")));
+
+    // Not there yet: the largest is chosen, nothing comes, and the task goes again.
+    assert_eq!(rules.playback(&ask(&link)).await.unwrap().mime_type, TORRENT);
+    let all = asked();
+    assert!(all.iter().any(|l| l.contains("selectFiles") && l.ends_with("files=1")), "{all:?}");
+    assert!(all.iter().any(|l| l.starts_with("DELETE /rd/torrents/delete/R1")));
+
+    auth.set_setting("debrid_rd_token", "").unwrap();
+    auth.set_setting("debrid_tb_token", "secret-token").unwrap();
+    assert_eq!(rules.playback(&ask(&format!("{link}&so=1"))).await.unwrap().urls, [format!("{at}/tb.mkv?2")]);
+}
+
+static DRIVE: Mutex<Vec<String>> = Mutex::new(vec![]);
+fn drive_pages(path: &str, got: &str) -> Option<String> {
+    DRIVE.lock().unwrap().push(path.to_string());
+    let content = r#"{"code":200,"data":{"content":[{"name":"番 02.mkv","parent":"/a"},{"name":"番 01.mp4","parent":"/a"},{"name":"番 01.ass","parent":"/a"},{"name":"番","parent":"/","is_dir":true}]}}"#;
+    Some(match path {
+        "/api/fs/search" => content.into(),
+        "/api/fs/get" if got.contains("/a/番 01.mp4") => r#"{"code":200,"data":{"raw_url":"http://drive.example/signed?x=1"}}"#.into(),
+        "/api/fs/get" => r#"{"code":500,"message":"object not found"}"#.into(),
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn files_on_a_drive_are_asked_for_when_they_play() {
+    let at = site(drive_pages).await;
+    let rules = rules();
+    bring(&rules, &json!({ "format": "alist", "name": "盘", "url": at }).to_string()).await;
+    let found = rules.search("番").await;
+    let eps = rules.episodes(&found[0].id).await.unwrap();
+    assert_eq!(eps.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["番 01.mp4", "番 02.mkv"]);
+    assert!(!DRIVE.lock().unwrap().iter().any(|p| p.ends_with("/get")));
+    assert_eq!(play(&rules, &found[0].id, &eps[0].id).await.unwrap().urls, ["http://drive.example/signed?x=1"]);
+    assert!(play(&rules, &found[0].id, &eps[1].id).await.unwrap_err().to_string().contains("object not found"));
 }

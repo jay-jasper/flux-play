@@ -1,10 +1,13 @@
 //! Built-in QuickJS sandbox for Miru & Sora third-party anime JS extensions.
-//! Runs each invocation inside an isolated `rquickjs` runtime (32 MiB memory cap,
-//! no filesystem/process APIs) with controlled HTTP, CSS selector, and base64 bridges.
+//!
+//! Each call runs in a runtime of its own, without files or processes. It is stopped once its time is
+//! over, may ask for so many pages of so many bytes, and reaches public addresses alone: never this
+//! computer nor the network it is in.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use flux_core::{FluxError, FluxResult, RoutePolicy};
@@ -12,6 +15,7 @@ use flux_net::NetworkRouter;
 use rquickjs::{Context, Function, Runtime};
 use scraper::Html;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 use url::Url;
 
 use crate::json::{first_text, list, text};
@@ -22,7 +26,18 @@ use super::{Format, Line, Rule, Rules, header_list, nothing, options, read_page}
 /// Prefix for episode URLs that must be resolved through the JS extension's watch/extractStreamUrl hook.
 pub(super) const JS_PLAY: &str = "jsplay:";
 
+/// How long a call may take, waiting for its turn included.
 const JS_TIMEOUT: Duration = Duration::from_secs(16);
+/// How long it may run.
+const RUNS: Duration = Duration::from_secs(14);
+/// So many run at once.
+const AT_ONCE: usize = 6;
+/// The most requests a call may make, and bytes each may bring.
+const REQUESTS: usize = 40;
+pub(super) const PAGE: usize = 4 << 20;
+/// The most a selection may bring, in bytes and elements.
+const SELECTED: usize = 4 << 20;
+const ELEMENTS: usize = 3000;
 
 const PRELUDE: &str = r#"
 var console = { log: function(){}, warn: function(){}, error: function(){}, info: function(){} };
@@ -221,7 +236,7 @@ pub(super) async fn search(rules: &Rules, rule: &Rule, words: &str) -> FluxResul
     } else {
         format!("searchResults({})", json!(words))
     };
-    let val = run_js(rules.router.clone(), rule, &invoke).await?;
+    let val = run_js(rules.scripts.clone(), rule, &invoke).await?;
     let val = unwrap_json_string(val);
     let items = val.as_array().cloned().unwrap_or_default();
     let base = rule.get("/website");
@@ -255,7 +270,7 @@ pub(super) async fn episodes(rules: &Rules, rule: &Rule, at: &str) -> FluxResult
     } else {
         format!("extractEpisodes({})", json!(at))
     };
-    let val = run_js(rules.router.clone(), rule, &invoke).await?;
+    let val = run_js(rules.scripts.clone(), rule, &invoke).await?;
     let val = unwrap_json_string(val);
 
     let mut lines = vec![];
@@ -305,7 +320,7 @@ pub(super) async fn play_stream(rules: &Rules, rule: &Rule, ep_url: &str) -> Flu
     } else {
         format!("extractStreamUrl({})", json!(ep_url))
     };
-    let val = run_js(rules.router.clone(), rule, &invoke).await?;
+    let val = run_js(rules.scripts.clone(), rule, &invoke).await?;
     let val = unwrap_json_string(val);
 
     let mut headers = rule.video_headers();
@@ -337,18 +352,54 @@ pub(super) async fn play_stream(rules: &Rules, rule: &Rule, ep_url: &str) -> Flu
     Ok((url, headers))
 }
 
+/// Tells a call that it is over.
+#[derive(Clone)]
+struct Clock {
+    until: Instant,
+    over: Arc<AtomicBool>,
+}
+
+impl Clock {
+    fn left(&self) -> Option<Duration> {
+        if self.over.load(Ordering::Relaxed) { None } else { self.until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) }
+    }
+}
+
+/// Ends the call when who asked is gone.
+struct Ender(Arc<AtomicBool>);
+
+impl Drop for Ender {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 async fn run_js(router: Arc<NetworkRouter>, rule: &Rule, invoke_expr: &str) -> FluxResult<Value> {
+    run_for(router, rule, invoke_expr, RUNS).await
+}
+
+pub(super) async fn run_for(router: Arc<NetworkRouter>, rule: &Rule, invoke_expr: &str, runs: Duration) -> FluxResult<Value> {
+    static TURNS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(AT_ONCE)));
     let kind = rule.get_or("/kind", "sora");
     let website = rule.get("/website");
     let script = prepare_script(&rule.get("/script"), &kind);
     let invoke = invoke_expr.to_string();
     let handle = tokio::runtime::Handle::current();
+    let late = || FluxError::NetworkTimeout("JS 扩展执行超时".to_string());
 
-    let task = tokio::task::spawn_blocking(move || eval_in_sandbox(router, handle, &website, &script, &invoke));
-    tokio::time::timeout(JS_TIMEOUT, task)
-        .await
-        .map_err(|_| FluxError::NetworkTimeout("JS 扩展执行超时".to_string()))?
-        .map_err(|e| FluxError::Internal(format!("JS 沙箱线程错误：{e}")))?
+    let work = async move {
+        let turn = TURNS.clone().acquire_owned().await.map_err(|e| FluxError::Internal(e.to_string()))?;
+        let clock = Clock { until: Instant::now() + runs, over: Arc::default() };
+        let _ender = Ender(clock.over.clone());
+        let task = tokio::task::spawn_blocking(move || {
+            // The place is taken until the thread is truly free.
+            let _turn = turn;
+            let done = eval_in_sandbox(router, handle, &website, &script, &invoke, &clock);
+            if clock.left().is_none() { Err(FluxError::NetworkTimeout("JS 扩展执行超时".to_string())) } else { done }
+        });
+        task.await.map_err(|e| FluxError::Internal(format!("JS 沙箱线程错误：{e}")))?
+    };
+    tokio::time::timeout(JS_TIMEOUT, work).await.map_err(|_| late())?
 }
 
 fn eval_in_sandbox(
@@ -357,15 +408,20 @@ fn eval_in_sandbox(
     website: &str,
     script: &str,
     invoke: &str,
+    clock: &Clock,
 ) -> FluxResult<Value> {
     let rt = Runtime::new().map_err(|e| FluxError::Internal(format!("初始化 JS 引擎失败：{e}")))?;
     rt.set_memory_limit(32 * 1024 * 1024);
     rt.set_max_stack_size(1024 * 1024);
+    let ticking = clock.clone();
+    rt.set_interrupt_handler(Some(Box::new(move || ticking.left().is_none())));
     let ctx = Context::full(&rt).map_err(|e| FluxError::Internal(format!("创建 JS 上下文失败：{e}")))?;
 
     let http_router = router.clone();
     let http_handle = handle.clone();
     let website_owned = website.to_string();
+    let http_clock = clock.clone();
+    let asked = AtomicUsize::new(0);
 
     ctx.with(|ctx| -> FluxResult<()> {
         let globals = ctx.globals();
@@ -380,8 +436,13 @@ fn eval_in_sandbox(
                     headers.insert(k, said(&v));
                 }
             }
+            let refused = |why: &str| json!({ "status": 0, "url": url, "body": "", "error": why }).to_string();
+            let Some(left) = http_clock.left() else { return refused("超时") };
+            if asked.fetch_add(1, Ordering::Relaxed) >= REQUESTS {
+                return refused("请求太多");
+            }
             let opts = options(headers);
-            let res = http_handle.block_on(async {
+            let work = async {
                 let resp = if method.eq_ignore_ascii_case("post") {
                     if let Ok(json_body) = serde_json::from_str::<Value>(&body) {
                         http_router.post_json(RoutePolicy::Direct, &url, &json_body, &opts).await
@@ -402,25 +463,33 @@ fn eval_in_sandbox(
                         let text = read_page(got).map(|p| p.body).unwrap_or_default();
                         json!({ "status": status, "url": final_url, "body": text }).to_string()
                     }
-                    Err(e) => json!({ "status": 0, "url": url, "body": "", "error": e.to_string() }).to_string(),
+                    Err(e) => refused(&e.to_string()),
                 }
-            });
-            res
+            };
+            http_handle.block_on(async { tokio::time::timeout(left, work).await }).unwrap_or_else(|_| refused("超时"))
         })
         .map_err(|e| FluxError::Internal(e.to_string()))?;
 
-        let select_fn = Function::new(ctx.clone(), |html: String, selector: String, all: bool| -> String {
+        let select_clock = clock.clone();
+        let select_fn = Function::new(ctx.clone(), move |html: String, selector: String, all: bool| -> String {
             let Ok(sel) = css(&selector) else { return "[]".to_string() };
             let doc = Html::parse_document(&html);
             let mut nodes = vec![];
-            for elem in doc.select(&sel) {
+            let mut size = 0;
+            for elem in doc.select(&sel).take(ELEMENTS) {
                 let mut attrs = serde_json::Map::new();
                 for (k, v) in elem.value().attrs() {
                     attrs.insert(k.to_string(), Value::String(v.to_string()));
                 }
+                let (text, inner) = (text_of(elem), elem.inner_html());
+                // What stands within others is told again with each of them.
+                size += text.len() + inner.len();
+                if size > SELECTED || select_clock.left().is_none() {
+                    break;
+                }
                 nodes.push(json!({
-                    "text": text_of(elem),
-                    "html": elem.inner_html(),
+                    "text": text,
+                    "html": inner,
                     "attrs": attrs,
                 }));
                 if !all {
@@ -463,7 +532,9 @@ fn eval_in_sandbox(
         let globals = ctx.globals();
         if let Ok(err) = globals.get::<_, String>("__flux_error") {
             if !err.is_empty() {
-                return Err(FluxError::ParseError(format!("JS 扩展运行报错：{err}")));
+                // Out of memory, the engine has no room left for an error of its own.
+                let why = if err == "null" { "内存用完了" } else { &err };
+                return Err(FluxError::ParseError(format!("JS 扩展运行报错：{why}")));
             }
         }
         let raw: String = globals

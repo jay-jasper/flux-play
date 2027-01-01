@@ -123,6 +123,9 @@ fn decrypt_sample_overlap(
     }
 }
 
+/// The most samples a track may tell of: a day of sound has fewer.
+const MOST_SAMPLES: usize = 8_000_000;
+
 /// Parses ISO BMFF `moov` boxes from a probe buffer to build the CENC sample & patch index.
 pub fn parse_mp4_cenc(base_offset: u64, data: &[u8]) -> FluxResult<Mp4CencIndex> {
     let mut index = Mp4CencIndex::default();
@@ -221,7 +224,7 @@ fn parse_trak(base_offset: u64, data: &[u8], index: &mut Mp4CencIndex) -> FluxRe
                         let default_size = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
                         let count = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
                         if default_size > 0 {
-                            sample_sizes.extend(std::iter::repeat_n(default_size, count));
+                            sample_sizes.extend(std::iter::repeat_n(default_size, count.min(MOST_SAMPLES.saturating_sub(sample_sizes.len()))));
                         } else {
                             for i in 0..count {
                                 let p = 12 + i * 4;
@@ -421,7 +424,8 @@ fn read_box_header(data: &[u8], pos: usize) -> Option<(usize, usize, [u8; 4])> {
             data[pos + 14],
             data[pos + 15],
         ]);
-        Some((size64 as usize, 16, box_type))
+        // One shorter than its own header is broken.
+        (size64 >= 16).then_some((size64 as usize, 16, box_type))
     } else if size32 == 0 {
         Some((data.len() - pos, 8, box_type))
     } else if (size32 as usize) < 8 {
@@ -522,6 +526,25 @@ pub(crate) mod tests {
         mp4.extend_from_slice(&moov);
         mp4.extend_from_slice(&mdat);
         (mp4, mdat_payload_offset)
+    }
+
+    #[test]
+    fn broken_boxes_are_left_alone() {
+        for size in [0u64, 4, 8, 15, 16, u64::MAX] {
+            let mut data = vec![0, 0, 0, 1];
+            data.extend(b"moov");
+            data.extend(size.to_be_bytes());
+            data.extend([0u8; 32]);
+            let _ = parse_mp4_cenc(0, &data);
+            // Also within one another.
+            let _ = parse_mp4_cenc(0, &make_box(b"moov", &make_box(b"trak", &data)));
+        }
+        // Four billion samples of one size, told in twenty bytes.
+        let mut stsz = vec![0u8; 12];
+        stsz[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stsz[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        let all: Vec<u8> = make_box(b"stsz", &stsz).repeat(4);
+        assert!(parse_mp4_cenc(0, &make_box(b"moov", &make_box(b"trak", &all))).is_ok());
     }
 
     #[test]

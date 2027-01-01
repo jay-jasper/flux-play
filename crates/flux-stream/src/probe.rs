@@ -157,9 +157,13 @@ pub fn parse_probe(json: &Value) -> Probe {
 }
 
 pub async fn probe(file: &Path) -> FluxResult<Probe> {
-    let name = file.to_string_lossy();
-    let args = ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", &name];
-    let out = run_tool("ffprobe", &args, Duration::from_secs(20)).await?;
+    probe_at(&file.to_string_lossy(), Duration::from_secs(20)).await
+}
+
+/// What is in the file or at the address `input`, told within `limit`.
+pub async fn probe_at(input: &str, limit: Duration) -> FluxResult<Probe> {
+    let args = ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", input];
+    let out = run_tool("ffprobe", &args, limit).await?;
     let json: Value = serde_json::from_slice(&out).map_err(|e| FluxError::ParseError(e.to_string()))?;
     let found = parse_probe(&json);
     if found.streams.is_empty() {
@@ -175,12 +179,9 @@ const SCANNED: u64 = 4 << 30;
 pub async fn key_frames(file: &Path, found: &Probe) -> Option<Vec<f64>> {
     if found.container.contains("matroska") {
         let path = file.to_path_buf();
-        let cues = tokio::task::spawn_blocking(move || matroska_cues(&path)).await.ok().flatten();
+        let cues = tokio::task::spawn_blocking(move || matroska_cues(std::fs::File::open(path).ok()?)).await.ok().flatten();
         if let Some(cues) = cues {
-            let start = packets(file, Some(60)).await?;
-            let told: Vec<f64> = cues.iter().copied().filter(|t| *t < 50.0).collect();
-            let real: Vec<f64> = start.into_iter().filter(|t| *t < 50.0).collect();
-            if told.len() == real.len() && told.iter().zip(&real).all(|(a, b)| (a - b).abs() < 0.05) {
+            if cues_hold(&cues, &file.to_string_lossy(), 60, Duration::from_secs(40)).await? {
                 return Some(cues);
             }
         }
@@ -188,19 +189,27 @@ pub async fn key_frames(file: &Path, found: &Probe) -> Option<Vec<f64>> {
     if std::fs::metadata(file).ok()?.len() > SCANNED {
         return None;
     }
-    let all = packets(file, None).await?;
+    let all = packets(&file.to_string_lossy(), None, Duration::from_secs(40)).await?;
     (!all.is_empty()).then_some(all)
 }
 
-async fn packets(file: &Path, first_secs: Option<u32>) -> Option<Vec<f64>> {
-    let name = file.to_string_lossy();
+/// Whether the list a file has of its key frames is whole, as its first `secs` seconds tell.
+pub(crate) async fn cues_hold(cues: &[f64], input: &str, secs: u32, limit: Duration) -> Option<bool> {
+    let until = f64::from(secs) * 5.0 / 6.0;
+    let start = packets(input, Some(secs), limit).await?;
+    let told: Vec<f64> = cues.iter().copied().filter(|t| *t < until).collect();
+    let real: Vec<f64> = start.into_iter().filter(|t| *t < until).collect();
+    Some(told.len() == real.len() && told.iter().zip(&real).all(|(a, b)| (a - b).abs() < 0.05))
+}
+
+async fn packets(name: &str, first_secs: Option<u32>, limit: Duration) -> Option<Vec<f64>> {
     let part = format!("%+{}", first_secs.unwrap_or(0));
     let mut args = vec!["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"];
     if first_secs.is_some() {
         args.extend(["-read_intervals", &part]);
     }
-    args.push(&name);
-    let out = run_tool("ffprobe", &args, Duration::from_secs(40)).await.ok()?;
+    args.push(name);
+    let out = run_tool("ffprobe", &args, limit).await.ok()?;
     let text = String::from_utf8_lossy(&out);
     let mut times: Vec<f64> = text
         .lines()
@@ -255,12 +264,11 @@ fn uint(data: &[u8]) -> u64 {
     data.iter().take(8).fold(0, |n, b| n << 8 | u64::from(*b))
 }
 
-fn matroska_cues(path: &Path) -> Option<Vec<f64>> {
-    let mut file = std::fs::File::open(path).ok()?;
+pub(crate) fn matroska_cues(mut file: impl Read + Seek) -> Option<Vec<f64>> {
     let mut element = |at: u64, with_content: bool| -> Option<(Element, Vec<u8>)> {
         let mut head = [0u8; 12];
         file.seek(SeekFrom::Start(at)).ok()?;
-        let n = file.read(&mut head).ok()?;
+        let n = Read::by_ref(&mut file).take(12).read(&mut head).ok()?;
         let e = header(&head[..n], at)?;
         let mut content = Vec::new();
         if with_content && e.len < 64 << 20 {
