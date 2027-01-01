@@ -28,11 +28,11 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked
       - name: Run fluxplay-native tests
+        if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path ext/fluxplay-native/Cargo.toml
 
   package:
     name: Package (${{ matrix.target }})
-    needs: test-rust
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -85,7 +85,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: package
+    needs: [test-rust, package]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
