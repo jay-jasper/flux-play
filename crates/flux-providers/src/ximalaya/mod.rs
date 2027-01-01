@@ -3,12 +3,15 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use flux_auth::LocalAuthStore;
 use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
 use futures_util::future::join_all;
 use serde_json::Value;
 use tokio::sync::OnceCell;
 
+use crate::accounts::signed_in;
+use crate::bilibili::mine::MINE;
 use crate::json::{encode, first_text, list, number, text};
 
 const SITE: &str = "https://www.ximalaya.com/";
@@ -16,14 +19,15 @@ const SITE: &str = "https://www.ximalaya.com/";
 /// Ximalaya audiobook & podcast provider with transcript & persistent mini-player support.
 pub struct XimalayaProvider {
     router: Arc<NetworkRouter>,
+    auth: Arc<LocalAuthStore>,
     /// Audio urls by track id, from the album lists.
     urls: RwLock<HashMap<String, Vec<String>>>,
     categories: OnceCell<Value>,
 }
 
 impl XimalayaProvider {
-    pub fn new(router: Arc<NetworkRouter>) -> Self {
-        Self { router, urls: RwLock::new(HashMap::new()), categories: OnceCell::new() }
+    pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
+        Self { router, auth, urls: RwLock::new(HashMap::new()), categories: OnceCell::new() }
     }
 
     async fn categories(&self) -> FluxResult<&Value> {
@@ -35,6 +39,20 @@ impl XimalayaProvider {
     async fn albums(&self, url: &str) -> FluxResult<Vec<AudioAlbum>> {
         let json: Value = self.router.get_json(RoutePolicy::Direct, url, &RequestOptions::default()).await?;
         Ok(parse_ximalaya_albums(&json))
+    }
+
+    /// As the user's account, if there is one.
+    fn as_user(&self) -> RequestOptions {
+        let mut headers = signed_in(&self.auth, "ximalaya");
+        headers.insert("Referer".to_string(), SITE.to_string());
+        RequestOptions { headers, ..Default::default() }
+    }
+
+    /// The albums the user follows, or has bought.
+    async fn mine(&self, which: &str, page: u32) -> FluxResult<Vec<AudioAlbum>> {
+        let list = if which == "follow" { "getSubscriptionSynthesize" } else { "getHasBroughtAlbums" };
+        let url = format!("{SITE}revision/my/{list}?pageNum={}&pageSize=30", page.max(1));
+        parse_mine(&self.router.get_json(RoutePolicy::Direct, &url, &self.as_user()).await?)
     }
 
     /// A page of a list. The free albums are picked out here, so a page of them is made of five.
@@ -51,9 +69,12 @@ impl XimalayaProvider {
 
 #[async_trait]
 impl AudioProvider for XimalayaProvider {
-    /// `category` is one of `list_categories`.
+    /// `category` is one of `list_categories`, or `my:follow` and `my:bought`.
     async fn fetch_discover(&self, category: Option<String>, filters: &Filters, page: u32) -> FluxResult<Vec<AudioAlbum>> {
         let category = category.unwrap_or_else(|| "youshengshu".to_string());
+        if let Some(which) = category.strip_prefix(MINE) {
+            return self.mine(which, page).await;
+        }
         let base = format!(
             "{SITE}revision/category/queryCategoryPageAlbums?category={}&subcategory={}&meta=&sort={}&perPage=30",
             encode(&category),
@@ -79,6 +100,9 @@ impl AudioProvider for XimalayaProvider {
     }
 
     async fn list_filters(&self, scope: &str) -> FluxResult<Vec<FilterGroup>> {
+        if scope.starts_with(MINE) {
+            return Ok(vec![]);
+        }
         let price = FilterGroup::new("price", "费用", [("", "全部"), ("free", "只看免费")]);
         if scope == "search" {
             let sort = FilterGroup::new("sort", "排序", [("relation", "最相关"), ("play", "最多播放"), ("recent", "最近更新")]);
@@ -115,12 +139,10 @@ impl AudioProvider for XimalayaProvider {
             page.max(1)
         );
         // The service now and then answers "busy" to a request it takes a moment later.
-        for wait in [0, 400, 1200] {
+        // The last time as a visitor: an expired account must not keep the free tracks away.
+        for (wait, options) in [(0, self.as_user()), (400, self.as_user()), (1200, RequestOptions::default())] {
             tokio::time::sleep(Duration::from_millis(wait)).await;
-            let json: Value = self
-                .router
-                .get_json(RoutePolicy::Direct, &url, &RequestOptions::default())
-                .await?;
+            let json: Value = self.router.get_json(RoutePolicy::Direct, &url, &options).await?;
             if json.get("ret").and_then(Value::as_i64) == Some(0) {
                 let list = parse_ximalaya_tracks(album_id, page.max(1), &json);
                 if let Ok(mut known) = self.urls.write() {
@@ -139,7 +161,7 @@ impl AudioProvider for XimalayaProvider {
             .ok()
             .and_then(|known| known.get(track_id).cloned())
             .filter(|urls| !urls.is_empty())
-            .ok_or_else(|| FluxError::NotFound("这一集需要在喜马拉雅付费收听".to_string()))?;
+            .ok_or_else(|| FluxError::NotFound("喜马拉雅没有给出这一集的声音，要会员或购买后才能听".to_string()))?;
         let mime_type = if urls[0].ends_with(".mp3") { "audio/mpeg" } else { "audio/mp4" };
         Ok(AudioStreamSource {
             track_id: track_id.to_string(),
@@ -152,6 +174,28 @@ impl AudioProvider for XimalayaProvider {
             transcript: None,
         })
     }
+}
+
+/// The user's own albums, which say who made them in a part of their own.
+fn parse_mine(json: &Value) -> FluxResult<Vec<AudioAlbum>> {
+    match text(json, "/ret").as_str() {
+        "200" | "0" => {}
+        "401" => return Err(FluxError::AuthRequired("喜马拉雅的登录过期了，请重新登录".to_string())),
+        ret => return Err(FluxError::Network(format!("喜马拉雅没有给出你的列表（{ret}）：{}", text(json, "/msg")))),
+    }
+    let found = ["albumsInfo", "albumList", "albums", "list"].iter().find_map(|k| json.pointer(&format!("/data/{k}"))?.as_array());
+    let found = found.ok_or_else(|| FluxError::ParseError("喜马拉雅的列表换了格式".to_string()))?;
+    let own = found.iter().map(|a| {
+        let mut a = a.clone();
+        for (key, from) in [("nickname", ["/anchor/anchorNickName", "/anchor/nickName"]), ("anchorUid", ["/anchor/anchorUid", "/anchor/id"])] {
+            let told = first_text(&a, &from);
+            if !told.is_empty() {
+                a[key] = Value::String(told);
+            }
+        }
+        a
+    });
+    Ok(parse_ximalaya_albums(&serde_json::json!({ "data": { "albums": own.collect::<Vec<_>>() } })))
 }
 
 pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
@@ -172,6 +216,7 @@ pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
                 .get("albumCoverPath")
                 .or_else(|| a.get("coverPath"))
                 .or_else(|| a.get("cover_path"))
+                .or_else(|| a.get("cover"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let cover_url = if raw_cover.is_empty() {
@@ -200,7 +245,7 @@ pub fn parse_ximalaya_albums(json: &Value) -> Vec<AudioAlbum> {
                     .unwrap_or("主播")
                     .to_string(),
                 cover_url,
-                summary: a.get("intro").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                summary: first_text(a, &["/intro", "/description", "/subTitle"]),
                 track_count: number(a, "/albumTrackCount").max(number(a, "/trackCount")).max(number(a, "/tracks")) as u32,
                 play_count: number(a, "/albumPlayCount").max(number(a, "/playCount")).max(number(a, "/play")),
                 author_id: first_text(a, &["/uid", "/anchorUid"]),
@@ -241,6 +286,18 @@ pub fn parse_ximalaya_tracks(album_id: &str, page: u32, json: &Value) -> Vec<(Au
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_albums_name_their_maker() {
+        let json = serde_json::json!({ "ret": 200, "data": { "albumsInfo": [
+            { "id": 5, "title": "专辑", "coverPath": "//x/a.jpg", "isPaid": true, "trackCount": 9, "anchor": { "anchorNickName": "主播甲", "anchorUid": 8 } }
+        ]}});
+        let album = &parse_mine(&json).unwrap()[0];
+        assert_eq!((album.id.as_str(), album.author.as_str(), album.author_id.as_str()), ("5", "主播甲", "8"));
+        assert!(album.is_paid && album.track_count == 9);
+        assert!(matches!(parse_mine(&serde_json::json!({ "ret": 401 })), Err(FluxError::AuthRequired(_))));
+        assert!(parse_mine(&serde_json::json!({ "ret": 200, "data": {} })).is_err());
+    }
 
     #[test]
     fn tracks_know_whether_they_play() {

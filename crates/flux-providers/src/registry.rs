@@ -5,7 +5,7 @@ use flux_auth::LocalAuthStore;
 use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
 
-use crate::accounts::{Profile, passport_profile, signed_in};
+use crate::accounts::{Profile, passport_profile, signed_in, ximalaya_profile};
 use crate::bangumi::{BangumiProvider, PlaceIndex};
 use crate::bilibili::BilibiliProvider;
 use crate::douyin::DouyinProvider;
@@ -27,6 +27,7 @@ pub struct ProviderRegistry {
     auth: Arc<LocalAuthStore>,
     bilibili: Arc<BilibiliProvider>,
     douyin: Arc<DouyinProvider>,
+    renren: Arc<RenrenProvider>,
     live: Arc<MyLiveAggregator>,
     reader: Arc<FanqieProvider>,
     audio: Arc<XimalayaProvider>,
@@ -55,10 +56,8 @@ impl ProviderRegistry {
             PlatformId::YouTube,
             Arc::new(YouTubeProvider::new(router.clone())),
         );
-        media.insert(
-            PlatformId::Renren,
-            Arc::new(RenrenProvider::new(router.clone())),
-        );
+        let renren = Arc::new(RenrenProvider::new(router.clone(), auth.clone()));
+        media.insert(PlatformId::Renren, renren.clone());
 
         let mytv = Arc::new(MyTvProvider::new(router.clone(), auth.clone()));
         media.insert(PlatformId::MyTv, mytv.clone());
@@ -72,7 +71,7 @@ impl ProviderRegistry {
 
         let live = Arc::new(MyLiveAggregator::new(router.clone(), bilibili.clone()));
         let reader = Arc::new(FanqieProvider::new(router.clone(), auth.clone()));
-        let audio = Arc::new(XimalayaProvider::new(router.clone()));
+        let audio = Arc::new(XimalayaProvider::new(router.clone(), auth.clone()));
         let podcasts = Arc::new(PodcastProvider::new(router.clone()));
 
         Self {
@@ -81,6 +80,7 @@ impl ProviderRegistry {
             auth,
             bilibili,
             douyin,
+            renren,
             live,
             reader,
             audio,
@@ -101,6 +101,12 @@ impl ProviderRegistry {
         let (route, url) = match platform {
             "bilibili" => return self.bilibili.profile().await,
             "douyin" => return self.douyin.profile().await,
+            "renren" => return self.renren.profile().await,
+            "ximalaya" => {
+                let options = RequestOptions { headers: signed_in(&self.auth, platform), ..Default::default() };
+                let url = "https://www.ximalaya.com/revision/main/getCurrentUser";
+                return ximalaya_profile(&self.router.get_json(RoutePolicy::Direct, url, &options).await?);
+            }
             "tiktok" => (RoutePolicy::Proxy, "https://www.tiktok.com/passport/web/account/info/?aid=1459"),
             "fanqie" => (RoutePolicy::Direct, "https://fanqienovel.com/passport/web/account/info/?aid=2503"),
             _ => return Ok(Some(Profile::default())),

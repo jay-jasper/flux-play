@@ -1,4 +1,4 @@
-//! 人人视频 through its web player's API, as a visitor.
+//! 人人视频 through its web player's API, as a visitor or with the token its page gave the user.
 //!
 //! The requests follow `internal/rr` of https://github.com/margbug01/MyDouyin (Apache-2.0).
 
@@ -9,11 +9,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use flux_auth::{LocalAuthStore, SecretStore};
 use flux_core::*;
 use flux_net::{NetworkRouter, RequestOptions};
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
+use crate::accounts::{Profile, Site, renren_profile};
+use crate::bilibili::mine::MINE;
 use crate::json::{encode, first_text, list, now_ms, number, plain, random, text};
 
 const API: [&str; 2] = ["https://api.yichengwlkj.com", "https://api.rrmj.plus"];
@@ -32,18 +35,21 @@ const EPISODE: char = 'e';
 
 pub struct RenrenProvider {
     router: Arc<NetworkRouter>,
+    auth: Arc<LocalAuthStore>,
     device: String,
     next_play: Mutex<Instant>,
-    /// The page of a drama has its details, episodes and first stream: loaded once for all of them.
+    /// The page of a drama has its details, episodes and first stream: loaded once for all of them,
+    /// for each account.
     pages: Mutex<HashMap<String, (Instant, Arc<Value>)>>,
     filters: OnceCell<Value>,
 }
 
 impl RenrenProvider {
-    pub fn new(router: Arc<NetworkRouter>) -> Self {
+    pub fn new(router: Arc<NetworkRouter>, auth: Arc<LocalAuthStore>) -> Self {
         let (a, b) = (random(), random());
         Self {
             router,
+            auth,
             device: format!(
                 "{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}",
                 a >> 32,
@@ -58,15 +64,56 @@ impl RenrenProvider {
         }
     }
 
-    /// Asks the API: the whole answer, whose code says it worked.
+    /// The signed-in user's; empty for a visitor.
+    fn token(&self) -> String {
+        let saved = self.auth.get("renren_cookie").ok().flatten().unwrap_or_default();
+        Site::of("renren").ok().and_then(|s| s.session_of(&saved)).unwrap_or("").to_string()
+    }
+
+    /// Whose account is saved; `None` once it has expired.
+    pub async fn profile(&self) -> FluxResult<Option<Profile>> {
+        match self.call_as(&self.token(), "/m-station/user/profile", &[], None).await {
+            Ok(json) => Ok(Some(renren_profile(&json))),
+            Err(FluxError::AuthRequired(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// What the user follows, or has watched: 30 a page.
+    async fn mine(&self, which: &str, page: u64) -> FluxResult<FeedPage> {
+        let (number, rows) = (page.to_string(), ROWS.to_string());
+        let token = self.token();
+        let json = if which == "follow" {
+            let query = [("order", "DESC"), ("page", &*number), ("rows", &*rows), ("sort", "CreateTime")];
+            self.call_as(&token, "/m-station/user/behavior/page", &query, None).await
+        } else {
+            self.call_as(&token, "/user/history/list", &[("pageNum", &*number), ("pageSize", &*rows)], None).await
+        };
+        let json = json.map_err(|e| match e {
+            FluxError::AuthRequired(_) => FluxError::AuthRequired("人人视频的登录过期了，请重新登录".to_string()),
+            e => e,
+        })?;
+        Ok(parse_mine(&json, page))
+    }
+
+    /// Asks the API: the whole answer, whose code says it worked. What anyone may see is there for an
+    /// expired account too.
     async fn call(&self, path: &str, query: &[(&str, &str)], body: Option<Value>) -> FluxResult<Value> {
+        let token = self.token();
+        match self.call_as(&token, path, query, body.clone()).await {
+            Err(FluxError::AuthRequired(_)) if !token.is_empty() => self.call_as("", path, query, body).await,
+            answer => answer,
+        }
+    }
+
+    async fn call_as(&self, token: &str, path: &str, query: &[(&str, &str)], body: Option<Value>) -> FluxResult<Value> {
         let mut query = query.to_vec();
         query.sort_unstable();
         let query: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
         let target = if query.is_empty() { path.to_string() } else { format!("{path}?{}", query.join("&")) };
         let mut last = FluxError::Network("人人视频没有回应".to_string());
         for base in API {
-            match self.call_at(base, &target, body.as_ref()).await {
+            match self.call_at(token, base, &target, body.as_ref()).await {
                 Err(e @ (FluxError::Network(_) | FluxError::NetworkTimeout(_))) => last = e,
                 answer => return answer,
             }
@@ -74,7 +121,7 @@ impl RenrenProvider {
         Err(last)
     }
 
-    async fn call_at(&self, base: &str, target: &str, body: Option<&Value>) -> FluxResult<Value> {
+    async fn call_at(&self, token: &str, base: &str, target: &str, body: Option<&Value>) -> FluxResult<Value> {
         let time = now_ms();
         let method = if body.is_some() { "POST" } else { "GET" };
         let mut headers = media_headers();
@@ -89,7 +136,7 @@ impl RenrenProvider {
             ("umid", &self.device),
             ("aliId", &self.device),
             ("uet", "9"),
-            ("token", ""),
+            ("token", token),
             ("t", &time.to_string()),
             ("x-ca-sign", &crypto::sign(method, &self.device, time, target)),
         ] {
@@ -125,10 +172,11 @@ impl RenrenProvider {
     }
 
     async fn page(&self, id: &str) -> FluxResult<Arc<Value>> {
+        let key = format!("{}\n{id}", self.token());
         // Held while loading: who asks meanwhile gets the same page.
         let mut pages = self.pages.lock().await;
         pages.retain(|_, (at, _)| at.elapsed() < PAGE_AGE);
-        if let Some((_, page)) = pages.get(id) {
+        if let Some((_, page)) = pages.get(&key) {
             return Ok(page.clone());
         }
         self.play_slot().await;
@@ -141,7 +189,7 @@ impl RenrenProvider {
             ("tria4k", "0"),
         ];
         let page = Arc::new(self.call("/m-station/drama/page", &query, None).await?);
-        pages.insert(id.to_string(), (Instant::now(), page.clone()));
+        pages.insert(key, (Instant::now(), page.clone()));
         Ok(page)
     }
 }
@@ -161,18 +209,21 @@ impl MediaProvider for RenrenProvider {
             supports_danmaku: true,
             supports_subtitles: false,
             supports_download: true,
-            supports_login: false,
+            supports_login: true,
             route_policy: Some(RoutePolicy::Direct),
         }
     }
 
-    /// `channel` is `type:area:sort`, each part empty for any.
+    /// `channel` is `type:area:sort`, each part empty for any; or `my:follow` and `my:watched`.
     async fn fetch_feed(&self, req: FeedRequest) -> FluxResult<FeedPage> {
         let channel = req.channel.unwrap_or_default();
+        let page = req.cursor.and_then(|c| c.parse::<u64>().ok()).unwrap_or(1);
+        if let Some(which) = channel.strip_prefix(MINE) {
+            return self.mine(which, page).await;
+        }
         let mut parts = channel.split(':');
         let mut part = || parts.next().unwrap_or("").to_string();
         let (kind, area, sort) = (part(), part(), part());
-        let page = req.cursor.and_then(|c| c.parse::<u64>().ok()).unwrap_or(1);
         let mut body = serde_json::json!({
             "dramaType": kind, "area": area, "sort": if sort.is_empty() { "hot" } else { &sort },
             "year": "", "plotType": "", "contentLabel": "", "page": page, "rows": ROWS,
@@ -210,8 +261,8 @@ impl MediaProvider for RenrenProvider {
     }
 
     async fn list_filters(&self, scope: &str) -> FluxResult<Vec<FilterGroup>> {
-        // The hot list and the search know none.
-        if scope.is_empty() || scope == "search" {
+        // The hot list, the search and the user's own lists know none.
+        if scope.is_empty() || scope == "search" || scope.starts_with(MINE) {
             return Ok(vec![]);
         }
         let tree = self.filters.get_or_try_init(|| self.call("/m-station/drama/get_drama_filter", &[], None)).await?;
@@ -366,13 +417,28 @@ fn parse_filters(tree: &Value, scope: &str) -> Vec<FilterGroup> {
         .collect()
 }
 
+/// A page of the user's own lists. An entry of the history has an id of its own beside the drama's.
+fn parse_mine(json: &Value, page: u64) -> FeedPage {
+    let found = ["/data/results", "/data/content"].iter().map(|p| list(json, p)).find(|l| !l.is_empty()).unwrap_or(&[]);
+    let items: Vec<MediaItem> = found
+        .iter()
+        .filter_map(|v| {
+            let id = first_text(v, &["/seasonId", "/dramaId", "/id"]);
+            parse_drama(v).map(|d| MediaItem { id, ..d })
+        })
+        .collect();
+    let ended = ["/data/isEnd", "/data/end"].iter().find_map(|p| json.pointer(p)?.as_bool());
+    let has_more = !items.is_empty() && !ended.unwrap_or(found.len() < ROWS as usize);
+    FeedPage { items, next_cursor: has_more.then(|| (page + 1).to_string()), has_more }
+}
+
 fn parse_drama(v: &Value) -> Option<MediaItem> {
-    let id = first_text(v, &["/dramaId", "/id"]);
+    let id = first_text(v, &["/dramaId", "/seasonId", "/id"]);
     let title = plain(&text(v, "/title"));
     if id.is_empty() || title.is_empty() {
         return None;
     }
-    let cover = first_text(v, &["/coverUrl", "/cover", "/verticalUrl", "/cover3Url", "/cover3"]);
+    let cover = first_text(v, &["/coverUrl", "/cover", "/verticalCoverUrl", "/verticalUrl", "/cover3Url", "/cover3"]);
     // The host it names answers only to its own pages; this one has the same images for everyone.
     let hosted = cover.split_once("//img.bwcgee.cn/").map(|(_, path)| format!("{IMAGES}/{path}"));
     let mut cover = hosted.unwrap_or(cover);
@@ -551,6 +617,18 @@ mod tests {
         ]));
         assert_eq!((danmaku[0].text.as_str(), danmaku[0].color_rgb), ("先", 0x00FF00));
         assert_eq!((danmaku[1].time_ms, danmaku[1].color_rgb), (2500, 0xFF0000));
+    }
+
+    #[test]
+    fn own_lists_are_of_dramas() {
+        let watched = serde_json::json!({ "data": { "isEnd": false, "content": [
+            { "id": 9, "seasonId": "58458", "episodeId": "438434", "title": "终极名单", "verticalCoverUrl": "http://img.bwcgee.cn/v.png" }
+        ]}});
+        let page = parse_mine(&watched, 1);
+        assert_eq!((page.items[0].id.as_str(), page.next_cursor.as_deref()), ("58458", Some("2")));
+        assert!(page.items[0].cover_url.starts_with(IMAGES));
+        let followed = serde_json::json!({ "data": { "results": [{ "dramaId": 7, "title": "甲" }] } });
+        assert!(!parse_mine(&followed, 1).has_more);
     }
 
     #[test]
