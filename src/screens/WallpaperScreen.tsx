@@ -1,21 +1,15 @@
-import { Image, Scroll, Text, Video, View, cleanup, effect, signal, untracked, windowSize } from "nsh";
+import { Image, Scroll, Text, Video, View, cleanup, signal, untracked, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { FileDialog, openPath } from "nsh/desktop";
 import { api, message, type WallpaperItem } from "../bridge/engine";
-import { save, saved, say } from "../stores/app";
+import { say } from "../stores/app";
+import { openProxy, unreached } from "../stores/reach";
+import { applyWallpaper, applying, chooseTarget, favs, forgetWalls, importWalls, loadMonitors, localWalls, monitors, pickWall, rotateMins, setRotate, targetMonitor, toggleFav } from "../stores/wallpaper";
 import { glass } from "../ui/glass";
 import { BOTTOM, Header, IconButton, Loading, SearchBox, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
+import { fileUrl } from "../utils/format";
 
 type WallTab = "browse" | "ambient" | "library";
-
-const FAV_KEY = "waifu_wallpapers_fav_v1";
-function readFavs(): WallpaperItem[] {
-  try {
-    return JSON.parse(saved(FAV_KEY) || "[]") as WallpaperItem[];
-  } catch {
-    return [];
-  }
-}
 
 const SOURCES = [
   { value: "wallhaven", title: "Wallhaven 4K/8K" },
@@ -59,52 +53,20 @@ const page = signal(1);
 const items = signal<WallpaperItem[]>([]);
 const loading = signal(false);
 const error = signal("");
-const selected = signal<WallpaperItem | null>(null);
-const applying = signal(false);
+const far = () => unreached(error(), source());
+/** The one that is shown large. */
+export const selected = signal<WallpaperItem | null>(null);
 const downloading = signal(false);
-const favs = signal<WallpaperItem[]>(readFavs());
-const localWalls = signal<string[]>([]);
-const monitors = signal<{ index: number; name: string }[]>([{ index: -1, name: "所有显示器" }]);
-const targetMonitor = signal(-1);
-const rotateMins = signal(Number(saved("wallpaper_rotate_mins") || 0));
 
 const ambientUrl = signal("");
 const motionVideoPath = signal("");
 const showAmbientClock = signal(true);
 const clockText = signal("");
 let motionRef: { seek: (s: number) => void } | null = null;
-let rotateTimer: ReturnType<typeof setInterval> | undefined;
 
-function toggleFavWall(w: WallpaperItem) {
-  const cur = untracked(favs);
-  const exists = cur.some((x) => x.id === w.id);
-  const next = exists ? cur.filter((x) => x.id !== w.id) : [w, ...cur];
-  favs.set(next);
-  save(FAV_KEY, JSON.stringify(next.slice(0, 150)));
-  say(exists ? "已取消壁纸收藏" : "已收藏到我的壁纸库");
-}
-
-function setupAutoRotate(mins: number) {
-  rotateMins.set(mins);
-  save("wallpaper_rotate_mins", String(mins));
-  if (rotateTimer) {
-    clearInterval(rotateTimer);
-    rotateTimer = undefined;
-  }
-  if (mins > 0) {
-    rotateTimer = setInterval(() => {
-      const pool = [...untracked(favs).map((f) => f.url), ...untracked(localWalls)];
-      if (pool.length === 0) return;
-      const pick = pool[Math.floor(Math.random() * pool.length)]!;
-      void api.setDesktopWallpaper(pick, "auto", untracked(targetMonitor)).catch(() => {});
-    }, mins * 60_000);
-    say(`已开启定时自动换壁纸：每 ${mins} 分钟轮换`);
-  } else {
-    say("已关闭定时自动换壁纸");
-  }
-}
-
+let run = 0;
 async function fetchWalls(resetPage = false, append = false) {
+  const mine = ++run;
   if (resetPage) page.set(1);
   loading.set(true);
   error.set("");
@@ -119,27 +81,14 @@ async function fetchWalls(resetPage = false, append = false) {
       untracked(ratios),
       untracked(page),
     );
+    // The user chose otherwise meanwhile.
+    if (mine !== run) return;
     items.set(append ? [...untracked(items), ...res] : res);
     if (!untracked(ambientUrl) && res[0]) ambientUrl.set(res[0].url);
   } catch (e) {
-    error.set(message(e));
+    if (mine === run) error.set(message(e));
   } finally {
-    loading.set(false);
-  }
-}
-
-async function applyWallpaper(urlOrPath: string, name: string) {
-  applying.set(true);
-  const mon = untracked(targetMonitor);
-  const monLabel = untracked(monitors).find((m) => m.index === mon)?.name ?? "所有显示器";
-  say(`正在设置壁纸到 ${monLabel}…`);
-  try {
-    const savedPath = await api.setDesktopWallpaper(urlOrPath, name, mon);
-    say(`已设为 ${monLabel} 壁纸：${savedPath}`);
-  } catch (e) {
-    say(`设置失败：${message(e)}`);
-  } finally {
-    applying.set(false);
+    if (mine === run) loading.set(false);
   }
 }
 
@@ -161,7 +110,7 @@ async function importLocalWallFolder() {
     if (!dir) return;
     const imgs = api.listComicImages(dir);
     if (!imgs.length) return say("文件夹内没有找到图片");
-    localWalls.set(imgs);
+    importWalls(imgs);
     say(`已导入 ${imgs.length} 张本地壁纸`);
   } catch (e) {
     say(message(e));
@@ -171,14 +120,13 @@ async function importLocalWallFolder() {
 async function pickMotionVideo() {
   try {
     const path = await FileDialog.openFile({
-      title: "选择动态视频壁纸（MP4 / MOV / WebM）",
-      buttonLabel: "设为动态壁纸",
-      filters: [{ name: "动态壁纸视频", extensions: ["mp4", "mov", "webm", "m4v"] }],
+      title: "选择要循环播放的视频",
+      buttonLabel: "播放",
+      filters: [{ name: "视频", extensions: ["mp4", "mov", "m4v"] }],
     });
     if (!path) return;
-    motionVideoPath.set(`file://${path}`);
+    motionVideoPath.set(fileUrl(path));
     tab.set("ambient");
-    say("已载入动态视频壁纸");
   } catch (e) {
     say(message(e));
   }
@@ -194,20 +142,12 @@ function stepSelected(delta: -1 | 1) {
   if (next) selected.set(next);
 }
 
-/** WaifuX-inspired Multi-Source 4K/8K Wallpaper Studio, Multi-Monitor Setter, Motion Wallpaper & Auto-Rotate Library. */
+/** Wallpapers of several sites and of this computer, set on the desktop or changing by themselves; and a clock page with a picture or a video behind it. */
 export function WallpaperScreen() {
   const width = () => Math.min(1140, windowSize().width - roomLeft() - roomRight());
 
-  effect(() => {
-    try {
-      monitors.set(api.listDesktopMonitors());
-    } catch {
-      // keep default
-    }
-    if (untracked(items).length === 0 && !untracked(loading)) {
-      void fetchWalls(true);
-    }
-  });
+  void loadMonitors();
+  if (untracked(items).length === 0 && !untracked(loading)) void fetchWalls(true);
 
   const tick = () => {
     const d = new Date();
@@ -226,9 +166,9 @@ export function WallpaperScreen() {
         lead={
           <Tabs
             items={[
-              { value: "browse", title: "多源 4K 壁纸" },
-              { value: "ambient", title: "动态壁纸 / 屏保" },
-              { value: "library", title: `我的壁纸库 (${favs().length + localWalls().length})` },
+              { value: "browse", title: "找壁纸" },
+              { value: "ambient", title: "时钟页" },
+              { value: "library", title: `我的壁纸 ${favs().length + localWalls().length}` },
             ]}
             value={tab()}
             onChange={(v) => tab.set(v as WallTab)}
@@ -261,7 +201,7 @@ export function WallpaperScreen() {
             <TextButton kind="primary" label="导入本地壁纸" onPress={() => void importLocalWallFolder()} />
           </View>
         ) : (
-          <TextButton kind="primary" label="导入动态视频 (MP4/MOV)" onPress={() => void pickMotionVideo()} />
+          <TextButton kind="primary" label="选择背景视频" onPress={() => void pickMotionVideo()} />
         )}
       </Header>
 
@@ -286,12 +226,12 @@ export function WallpaperScreen() {
                   <Text class="text-[64px] font-bold text-foreground tabular-nums">{clockText()}</Text>
                   <Text class="text-[14px] text-muted-foreground">{new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</Text>
                   <View class="flex-row flex-wrap justify-center" style={{ gap: 10, marginTop: 10 }}>
-                    <TextButton label="🎬 导入动态视频壁纸" onPress={() => void pickMotionVideo()} />
+                    <TextButton label="用视频作背景" onPress={() => void pickMotionVideo()} />
                     {motionVideoPath() ? (
-                      <TextButton label="切回静态背景" onPress={() => motionVideoPath.set("")} />
+                      <TextButton label="换回图片" onPress={() => motionVideoPath.set("")} />
                     ) : null}
                     <TextButton
-                      label="随机切换背景"
+                      label="换一张背景"
                       onPress={() => {
                         motionVideoPath.set("");
                         const pool = [...favs(), ...items()];
@@ -303,7 +243,7 @@ export function WallpaperScreen() {
                     />
                     <TextButton label="隐藏时钟" onPress={() => showAmbientClock.set(false)} />
                     {ambientUrl() && !motionVideoPath() ? (
-                      <TextButton kind="primary" label="设为桌面壁纸" disabled={applying()} onPress={() => void applyWallpaper(ambientUrl(), "ambient")} />
+                      <TextButton kind="primary" label="设为桌面壁纸" disabled={applying()} onPress={() => void applyWallpaper(untracked(ambientUrl), "ambient")} />
                     ) : null}
                   </View>
                 </View>
@@ -321,23 +261,22 @@ export function WallpaperScreen() {
                 <Text class="text-[14px] font-semibold text-foreground">{`已收藏壁纸 (${favs().length}) · 本地导入 (${localWalls().length})`}</Text>
                 <TextButton
                   kind="primary"
-                  label="🎲 立即随机换桌面壁纸"
+                  label="随机换一张桌面壁纸"
                   disabled={applying() || (favs().length === 0 && localWalls().length === 0)}
                   onPress={() => {
-                    const all = [...favs().map((f) => f.url), ...localWalls()];
-                    if (!all.length) return;
-                    const pick = all[Math.floor(Math.random() * all.length)]!;
-                    void applyWallpaper(pick, "random");
+                    const pick = pickWall();
+                    if (pick) void applyWallpaper(pick.url, pick.name);
                   }}
                 />
+                {localWalls().length > 0 ? <TextButton label="清空导入列表" onPress={forgetWalls} /> : null}
               </View>
               <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-                <Text class="text-[12px] text-muted-foreground">定时自动轮换：</Text>
+                <Text class="text-[12px] text-muted-foreground">自动更换（应用开着时）：</Text>
                 {[0, 15, 30, 60].map((m) => (
                   <TextButton
                     kind={rotateMins() === m ? "primary" : undefined}
                     label={m === 0 ? "关闭" : `每 ${m} 分钟`}
-                    onPress={() => setupAutoRotate(m)}
+                    onPress={() => setRotate(m)}
                   />
                 ))}
                 <Text class="text-[12px] text-muted-foreground" style={{ marginLeft: 8 }}>目标显示器：</Text>
@@ -345,7 +284,7 @@ export function WallpaperScreen() {
                   <TextButton
                     kind={targetMonitor() === mon.index ? "primary" : undefined}
                     label={mon.name}
-                    onPress={() => targetMonitor.set(mon.index)}
+                    onPress={() => chooseTarget(mon.index)}
                   />
                 ))}
               </View>
@@ -368,9 +307,9 @@ export function WallpaperScreen() {
                   onPress={() => void applyWallpaper(p, "local")}
                   style={{ ...glass("panel"), width: "32%", borderRadius: 16, overflow: "hidden" }}
                 >
-                  <Image src={`file://${p}`} style={{ width: "100%", height: 170, objectFit: "cover" }} />
+                  <Image src={fileUrl(p)} style={{ width: "100%", height: 170, objectFit: "cover" }} />
                   <View class="flex-row items-center justify-between" style={{ padding: 10 }}>
-                    <Text class="text-[12px] text-foreground line-clamp-1">{p.slice(p.lastIndexOf("/") + 1)}</Text>
+                    <Text class="text-[12px] text-foreground line-clamp-1">{p.split(/[\\/]/).at(-1) ?? p}</Text>
                     <Text class="text-[11px] text-primary">设为壁纸</Text>
                   </View>
                 </Button>
@@ -469,11 +408,12 @@ export function WallpaperScreen() {
               <Loading label="正在拉取高清壁纸…" />
             ) : error() ? (
               <View style={{ ...glass("panel"), borderRadius: 20, padding: 24, alignItems: "center", gap: 8 }}>
-                <Text class="text-[14px] font-semibold text-foreground">拉取壁纸失败</Text>
-                <Text class="text-[12px] text-muted-foreground">{`${error()}（可切换到「Bing 每日 4K (直连)」免代理秒开，或在设置中配置海外代理）`}</Text>
+                <Text class="text-[14px] font-semibold text-foreground">{far()?.title ?? "壁纸没能加载"}</Text>
+                <Text class="text-[13px] text-muted-foreground text-center" style={{ maxWidth: 440, lineHeight: 20 }}>{far() ? `${far()!.detail}Bing 的壁纸可以直接看。` : error()}</Text>
                 <View class="flex-row" style={{ gap: 8 }}>
-                  <TextButton kind="primary" label="切换到 Bing 4K 直连" onPress={() => { source.set("bing"); void fetchWalls(true); }} />
+                  <TextButton kind="primary" label="看 Bing 的壁纸" onPress={() => { source.set("bing"); void fetchWalls(true); }} />
                   <TextButton label="重试" onPress={() => void fetchWalls(false)} />
+                  {far() ? <TextButton label="代理设置" onPress={openProxy} /> : null}
                 </View>
               </View>
             ) : (
@@ -506,6 +446,7 @@ export function WallpaperScreen() {
 
       {selected() ? (
         <View
+          testID="wallpaper"
           style={{
             position: "absolute",
             top: 0,
@@ -536,7 +477,7 @@ export function WallpaperScreen() {
                   <TextButton
                     kind={targetMonitor() === mon.index ? "primary" : undefined}
                     label={mon.name}
-                    onPress={() => targetMonitor.set(mon.index)}
+                    onPress={() => chooseTarget(mon.index)}
                   />
                 ))}
                 {selected()!.colors.map((hex) => (
@@ -545,16 +486,16 @@ export function WallpaperScreen() {
               </View>
               <View class="flex-row flex-wrap" style={{ gap: 8 }}>
                 <TextButton
-                  label={favs().some((f) => f.id === selected()!.id) ? "★ 已收藏" : "☆ 收藏"}
-                  onPress={() => toggleFavWall(selected()!)}
+                  label={favs().some((f) => f.id === selected()!.id) ? "取消收藏" : "收藏"}
+                  onPress={() => toggleFav(untracked(selected)!)}
                 />
                 <TextButton
-                  label={downloading() ? "下载中…" : "⬇️ 仅下载原图"}
+                  label={downloading() ? "正在下载" : "只下载原图"}
                   disabled={downloading()}
                   onPress={() => void downloadOnly(selected()!.url, selected()!.id)}
                 />
                 <TextButton
-                  label="🕒 设为屏保"
+                  label="放到时钟页"
                   onPress={() => {
                     ambientUrl.set(selected()!.url);
                     motionVideoPath.set("");
@@ -564,7 +505,7 @@ export function WallpaperScreen() {
                 />
                 <TextButton
                   kind="primary"
-                  label={applying() ? "设置中…" : "⚡️ 一键设为桌面壁纸"}
+                  label={applying() ? "正在设置" : "设为桌面壁纸"}
                   disabled={applying()}
                   onPress={() => void applyWallpaper(selected()!.url, selected()!.id)}
                 />

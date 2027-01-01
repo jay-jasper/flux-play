@@ -1,61 +1,74 @@
-import { signal, untracked } from "nsh";
-import { api } from "../bridge/engine";
-import { save, saved, say } from "./app";
+import { computed, effect, lifecycle, platform, signal, untracked } from "nsh";
+import { GlobalShortcut } from "nsh/desktop";
+import { api, message, type PrivacySupport } from "../bridge/engine";
+import { mainWindow, save, saved, say } from "./app";
 import * as audio from "./audio";
 import * as live from "./live";
 import * as player from "./player";
+import { radioPlays } from "./radio";
+import { pauseAll } from "./sound";
+import { recording, speaking } from "./voice";
+import { wallPlays } from "./wall";
 
 export type DisguiseSkin = "notes" | "terminal" | "spreadsheet" | "json";
 
-/** Master office/stealth mode: camouflages window title, applies opacity, volume cap, incognito & screen-share hide. */
-export const officeMode = signal(false);
-/** Full-window realistic work disguise overlay (`Cmd+Shift+W` / fist gesture / blur / behind-peek). */
-export const disguised = signal(false);
-/** Active disguise skin (`notes` | `terminal` | `spreadsheet` | `json`). */
-export const disguiseSkin = signal<DisguiseSkin>("notes");
-/** Hides FluxPlay from Zoom / Teams / Lark / Tencent Meeting screen sharing. */
-export const screenShareHidden = signal(false);
-/** Hides FluxPlay from macOS Dock / Windows Taskbar and Cmd+Tab / Alt+Tab, placing a subtle menu bar dot on macOS. */
-export const dockHidden = signal(false);
-/** Enables window mouse click-through (`Cmd+Shift+T` to toggle). */
-export const clickThrough = signal(false);
-/** Window opacity in office mode (`0.3` .. `1.0`). */
-export const windowOpacity = signal(1.0);
-/** Drops opacity when the mouse leaves the window and restores on hover. */
-export const hoverPeek = signal(false);
-/** Automatically pauses & disguises when window loses focus (Blur Auto-Stealth). */
-export const blurAutoStealth = signal(false);
-/** Automatically pauses & mutes when headphones disconnect / audio output device changes. */
-export const audioDisconnectGuard = signal(true);
-/** Automatically enables screen-share hiding when a meeting app (Zoom/Lark/Tencent Meeting/Teams/OBS) is detected. */
-export const meetingAutoHide = signal(true);
-/** Incognito office session: skips writing watch history & search history. */
-export const incognito = signal(false);
-/** Subtitle-only stealth listening mode: hides video picture and keeps only minimal bottom subtitle strip. */
-export const subtitleOnly = signal(false);
-/** Offline Apple Vision (macOS) / MediaPipe (Win/Linux) hand-gesture controls. */
-export const cameraGestures = signal(false);
-/** Offline multi-face behind-you peek guard. */
-export const faceGuard = signal(false);
-/** Live indicator whether hardware camera Vision session is currently running. */
-export const cameraRunning = signal(false);
-/** Activates hidden MediaPipe WebView fallback on Windows / Linux where native Apple Vision is unavailable. */
-export const webVisionActive = signal(false);
-/** Tracks whether pointer is currently inside the main window for Hover Peek. */
-export const pointerInside = signal(true);
-/** Last recognized gesture/peek/system event note. */
-export const lastVisionNote = signal("");
+/** What works on this system; what does not is not offered. */
+export const support = signal<PrivacySupport>({ capture: false, click_through: false, opacity: false, dock: false, guards: false, camera: false, microphone: false });
 
-let pollTimer: ReturnType<typeof setInterval> | undefined;
-let meetingTimer: ReturnType<typeof setInterval> | undefined;
-let wasPlayingBeforeDisguise = false;
+/** Hides from shared screens, changes the title, keeps no history and stays quiet, all at once. */
+export const officeMode = signal(false);
+/** A screen that looks like work covers the window. */
+export const disguised = signal(false);
+export const disguiseSkin = signal<DisguiseSkin>("notes");
+/** The user's own choice: shared screens and recordings do not show the windows. */
+export const screenShareHidden = signal(false);
+export const dockHidden = signal(false);
+export const clickThrough = signal(false);
+export const windowOpacity = signal(1);
+/** See-through while the pointer is elsewhere. */
+export const hoverPeek = signal(false);
+export const blurAutoStealth = signal(false);
+/** Pauses when the sound would go on out of the computer's own speakers. */
+export const audioDisconnectGuard = signal(true);
+/** Hides from shared screens for as long as an app for meetings runs. */
+export const meetingAutoHide = signal(true);
+export const incognito = signal(false);
+/** No picture, only the line of its subtitle. */
+export const subtitleOnly = signal(false);
+export const cameraGestures = signal(false);
+export const faceGuard = signal(false);
+export const cameraRunning = signal(false);
+/** The keys of `HOTKEYS` work while another app is in front. */
+export const globalKeys = signal(false);
+
+const meeting = signal(false);
+/** Asked for from the phone, until it takes it back. */
+const remoteHides = signal(false);
+/** Shared screens do not show the windows, for whatever reason: what the windows follow. */
+export const captureHidden = computed(() => support().capture && (screenShareHidden() || officeMode() || remoteHides() || (meetingAutoHide() && meeting())));
+export const WORK_TITLE = "Workspace — Architecture Notes";
+export const windowTitle = computed(() => (officeMode() || disguised() ? WORK_TITLE : "FluxPlay"));
 
 export const isIncognito = () => untracked(incognito) || untracked(officeMode);
 
+/** Three keys at once, which neither the menus nor browsers and editors use. */
+export const HOTKEYS = { disguise: "ctrl+alt+w", office: "ctrl+alt+o", through: "ctrl+alt+p" } as const;
+/** A key of `HOTKEYS` as this system writes it. */
+export const hotkeyName = (key: string) =>
+  key.split("+").map((k) => (platform.os === "macos" ? { ctrl: "⌃", alt: "⌥" }[k] ?? k.toUpperCase() : k.length > 1 ? k[0]!.toUpperCase() + k.slice(1) : k.toUpperCase())).join(platform.os === "macos" ? "" : "+");
+
+let watching = false;
+/** Takes over what is saved, at the start and after a backup was read. */
 export function restoreOffice() {
-  screenShareHidden.set(saved("office_hide_capture") === "on");
-  dockHidden.set(saved("office_hide_dock") === "on");
-  hoverPeek.set(saved("office_hover_peek") === "on");
+  try {
+    support.set(api.privacySupport());
+  } catch {
+    // Nothing is offered.
+  }
+  const can = untracked(support);
+  screenShareHidden.set(can.capture && saved("office_hide_capture") === "on");
+  dockHidden.set(can.dock && saved("office_hide_dock") === "on");
+  hoverPeek.set(can.opacity && saved("office_hover_peek") === "on");
   blurAutoStealth.set(saved("office_blur_stealth") === "on");
   audioDisconnectGuard.set(saved("office_audio_guard") !== "off");
   meetingAutoHide.set(saved("office_meeting_hide") !== "off");
@@ -63,36 +76,57 @@ export function restoreOffice() {
   const skin = saved("office_skin") as DisguiseSkin;
   if (["notes", "terminal", "spreadsheet", "json"].includes(skin)) disguiseSkin.set(skin);
   const op = Number(saved("office_opacity") || "1");
-  windowOpacity.set(Number.isFinite(op) && op >= 0.3 && op <= 1 ? op : 1);
-
-  try {
-    api.installSystemGuards();
-    if (untracked(screenShareHidden)) api.setScreenCaptureHidden(true);
-    if (untracked(dockHidden)) api.setDockHidden(true);
-  } catch {}
-
-  // Always poll lightweight OS events (audio disconnect, window blur, status bar click) every 250ms.
-  ensurePoller();
-  ensureMeetingWatcher();
-}
-
-function ensurePoller() {
-  if (!pollTimer) {
-    pollTimer = setInterval(pollVision, 200);
+  windowOpacity.set(can.opacity && op >= 0.3 && op <= 1 ? op : 1);
+  if (watching) {
+    applyOpacity();
+    return;
   }
+  watching = true;
+  if (can.guards) api.installSystemGuards();
+
+  // The window is not there yet.
+  let shown = false;
+  effect(() => {
+    if (!mainWindow() || shown) return;
+    shown = true;
+    untracked(() => {
+      applyOpacity();
+      if (dockHidden()) api.setDockHidden(true);
+    });
+  });
+  // While disguised nothing plays, whatever starts it: a stream that arrives late, a key of the system, the phone.
+  effect(() => {
+    if (!disguised()) return;
+    const plays = (player.item() !== null && !player.paused()) || (live.stageOpen() && !live.livePaused()) || audio.playing() || radioPlays() || wallPlays() || speaking() !== "" || recording() !== "";
+    if (plays) untracked(pauseAll);
+  });
+  let before = untracked(lifecycle);
+  effect(() => {
+    const now = lifecycle();
+    if (before === "active" && now !== "active" && untracked(blurAutoStealth)) untracked(enterDisguise);
+    before = now;
+  });
+  if (saved("office_global_keys") === "on") void setGlobalKeys(true);
+  setInterval(poll, 250);
+  if (can.capture) setInterval(() => void lookForMeeting(), 5000);
 }
 
-function ensureMeetingWatcher() {
-  if (meetingTimer) return;
-  meetingTimer = setInterval(() => {
-    if (!untracked(meetingAutoHide) || untracked(screenShareHidden)) return;
-    try {
-      if (api.meetingAppRunning()) {
-        setScreenShareHidden(true);
-        lastVisionNote.set("检测到会议软件运行，已自动防共享屏幕隐形");
-      }
-    } catch {}
-  }, 5000);
+let looking = false;
+/** Whether a meeting may show the screen. It changes nothing that is saved: with the meeting, the hiding ends. */
+export async function lookForMeeting() {
+  if (looking || !untracked(meetingAutoHide)) return;
+  looking = true;
+  try {
+    const runs = await api.meetingAppRunning();
+    if (runs === untracked(meeting) || !untracked(meetingAutoHide)) return;
+    const was = untracked(captureHidden);
+    meeting.set(runs);
+    if (untracked(captureHidden) !== was) say(runs ? "检测到会议软件，共享屏幕时看不到这个窗口" : "会议软件已关闭，共享屏幕恢复显示");
+  } catch {
+    // Asked again soon.
+  } finally {
+    looking = false;
+  }
 }
 
 export function setDisguiseSkin(skin: DisguiseSkin) {
@@ -100,274 +134,272 @@ export function setDisguiseSkin(skin: DisguiseSkin) {
   save("office_skin", skin);
 }
 
-export function setScreenShareHidden(on: boolean) {
-  screenShareHidden.set(on);
-  save("office_hide_capture", on ? "on" : "");
+/** Does what only the system can: whether it did. */
+function did(work: () => unknown): boolean {
   try {
-    api.setScreenCaptureHidden(on);
-  } catch {}
-  say(on ? "已开启防共享屏幕隐形（会议投屏不可见）" : "已关闭防共享屏幕隐形");
+    work();
+    return true;
+  } catch (e) {
+    say(message(e));
+    return false;
+  }
 }
 
-export function setDockHidden(on: boolean) {
+export function setScreenShareHidden(on: boolean) {
+  if (on && !untracked(support).capture) return say("这个系统不能让窗口在共享屏幕里隐藏");
+  screenShareHidden.set(on);
+  save("office_hide_capture", on ? "on" : "");
+  used();
+  say(on ? "共享屏幕和录屏里看不到这个窗口了" : untracked(captureHidden) ? "已关闭，但会议或办公模式还在隐藏窗口" : "共享屏幕恢复显示");
+}
+
+export function setDockHidden(on: boolean, keep = true) {
+  if (on && !untracked(support).dock) return say("这个系统上不能从任务栏隐藏");
+  if (!did(() => api.setDockHidden(on))) return;
   dockHidden.set(on);
-  save("office_hide_dock", on ? "on" : "");
-  try {
-    api.setDockHidden(on);
-  } catch {}
-  say(on ? "已从 Dock / 调度中心 / Cmd+Tab 隐身（菜单栏保持不变）" : "已恢复 Dock 与调度中心显示");
+  if (keep) save("office_hide_dock", on ? "on" : "");
+  used();
+  say(on ? "已从 Dock 或任务栏隐藏，从菜单栏图标可以找回窗口" : "已恢复显示");
 }
 
 export function setClickThrough(on: boolean) {
+  if (on && !untracked(support).click_through) return say("这个系统不支持鼠标穿透");
+  if (!did(() => api.setClickThrough(on))) return;
   clickThrough.set(on);
-  try {
-    api.setClickThrough(on);
-  } catch {}
-  say(on ? "已开启鼠标穿透（按 Cmd+Shift+T 退出穿透）" : "已关闭鼠标穿透");
+  say(on ? `鼠标会穿过窗口；按 ${hotkeyName(HOTKEYS.through)} 或用菜单栏图标恢复` : "已关闭鼠标穿透");
 }
+export const toggleClickThrough = () => setClickThrough(!untracked(clickThrough));
 
-export function toggleClickThrough() {
-  setClickThrough(!untracked(clickThrough));
+// How see-through the window is
+
+const FADED = 0.75;
+/** The office mode makes it paler, unless the user chose otherwise since. */
+let faded = false;
+let inside = true;
+function applyOpacity() {
+  if (!untracked(support).opacity) return;
+  const usual = faded ? Math.min(FADED, untracked(windowOpacity)) : untracked(windowOpacity);
+  const alpha = untracked(disguised) ? 1 : untracked(hoverPeek) && !inside ? 0.25 : usual;
+  did(() => api.setWindowAlpha(alpha));
 }
 
 export function setWindowOpacity(alpha: number) {
-  const clamped = Math.max(0.3, Math.min(1, alpha));
-  windowOpacity.set(clamped);
-  save("office_opacity", String(clamped));
-  try {
-    api.setWindowAlpha(clamped);
-  } catch {}
+  faded = false;
+  windowOpacity.set(Math.max(0.3, Math.min(1, alpha)));
+  save("office_opacity", String(untracked(windowOpacity)));
+  applyOpacity();
 }
 
 export function setHoverPeek(on: boolean) {
   hoverPeek.set(on);
   save("office_hover_peek", on ? "on" : "");
-  if (!on) {
-    try {
-      api.setWindowAlpha(untracked(windowOpacity));
-    } catch {}
-  }
+  applyOpacity();
 }
 
-export function setBlurAutoStealth(on: boolean) {
-  blurAutoStealth.set(on);
-  save("office_blur_stealth", on ? "on" : "");
+export function onWindowHover(now: boolean) {
+  inside = now;
+  if (untracked(hoverPeek)) applyOpacity();
 }
 
-export function setAudioDisconnectGuard(on: boolean) {
-  audioDisconnectGuard.set(on);
-  save("office_audio_guard", on ? "on" : "off");
+function keepSwitch(which: { set: (on: boolean) => void }, key: string, on: boolean, off = "") {
+  which.set(on);
+  save(key, on ? "on" : off);
 }
-
-export function setMeetingAutoHide(on: boolean) {
-  meetingAutoHide.set(on);
-  save("office_meeting_hide", on ? "on" : "off");
-}
+export const setBlurAutoStealth = (on: boolean) => keepSwitch(blurAutoStealth, "office_blur_stealth", on);
+export const setAudioDisconnectGuard = (on: boolean) => keepSwitch(audioDisconnectGuard, "office_audio_guard", on, "off");
+export const setMeetingAutoHide = (on: boolean) => keepSwitch(meetingAutoHide, "office_meeting_hide", on, "off");
 
 export function setIncognito(on: boolean) {
-  incognito.set(on);
-  save("office_incognito", on ? "on" : "");
-  say(on ? "无痕办公已开启（不记录历史和搜索）" : "已关闭无痕办公");
+  keepSwitch(incognito, "office_incognito", on);
+  say(on ? "不再记录历史和搜索" : "恢复记录历史和搜索");
 }
 
 export function setSubtitleOnly(on: boolean) {
   subtitleOnly.set(on);
-  say(on ? "纯听剧字幕条模式已开启（隐藏视频画面，仅留极简字幕）" : "已恢复视频画面");
+  say(on ? "只显示字幕，不显示画面" : "已恢复画面");
 }
 
-/** Called when mouse enters or leaves the main window when Hover Peek is enabled. */
-export function onWindowHover(inside: boolean) {
-  pointerInside.set(inside);
-  if (!untracked(hoverPeek) || untracked(disguised)) return;
-  try {
-    api.setWindowAlpha(inside ? untracked(windowOpacity) : 0.25);
-  } catch {}
-}
+/** For the badge of those who tried it. */
+const used = () => save("office_used", "1");
 
+const QUIET = 0.25;
+let louder: number | null = null;
 export function toggleOfficeMode() {
-  const next = !untracked(officeMode);
-  officeMode.set(next);
-  try {
-    api.setWindowTitle(next ? "Workspace — Architecture Notes" : "FluxPlay");
-    if (next) {
-      api.setScreenCaptureHidden(true);
-      screenShareHidden.set(true);
-      if (untracked(windowOpacity) > 0.85) setWindowOpacity(0.75);
-      // Cap volume to 25% in office mode to prevent accidental loud playback.
-      if (untracked(player.volume) > 0.25) player.setVolume(0.25);
-      say("办公隐私模式已开启（防共享屏幕 + 无痕 + 低音量上限）");
-    } else {
-      if (untracked(clickThrough)) setClickThrough(false);
-      setWindowOpacity(1.0);
-      say("已退出办公隐私模式");
-    }
-  } catch {}
+  const on = !untracked(officeMode);
+  officeMode.set(on);
+  used();
+  // Neither the paler window nor the lower sound is the user's own setting: both come back.
+  faded = on;
+  if (on && untracked(player.volume) > QUIET) {
+    louder = untracked(player.volume);
+    player.volume.set(QUIET);
+  } else if (!on) {
+    if (louder !== null && untracked(player.volume) === QUIET) player.volume.set(louder);
+    louder = null;
+    if (untracked(clickThrough)) setClickThrough(false);
+  }
+  applyOpacity();
+  say(on ? `办公模式已打开：不记历史、音量不超过 25%${untracked(support).capture ? "、共享屏幕里看不到窗口" : ""}` : "已退出办公模式");
 }
 
-function silenceAll() {
-  wasPlayingBeforeDisguise = untracked(player.item) !== null && !untracked(player.paused);
-  if (untracked(player.item) !== null && !untracked(player.paused)) player.togglePlay();
-  if (untracked(live.stageOpen)) live.toggleLive();
-  if (untracked(audio.playing)) audio.toggleAudio();
-}
+// The disguise
 
-/** Instantly silences & pauses media and covers the window with a realistic work disguise screen. */
-export function enterDisguise(reason?: string) {
+/** What comes back with the window. */
+let after = { play: false, pip: false };
+let turnedAt = 0;
+
+/** Everything stops, and a screen that looks like work covers the window. */
+export function enterDisguise() {
   if (untracked(disguised)) return;
-  silenceAll();
-  if (untracked(clickThrough)) setClickThrough(false);
+  after = { play: untracked(player.item) !== null && !untracked(player.paused), pip: untracked(player.pip) };
   disguised.set(true);
-  try {
-    api.setWindowTitle("Workspace — Architecture Notes");
-    api.setWindowAlpha(1.0);
-  } catch {}
-  if (reason) lastVisionNote.set(reason);
+  pauseAll();
+  // The small window would go on showing its picture.
+  player.pip.set(false);
+  if (untracked(clickThrough)) setClickThrough(false);
+  used();
+  applyOpacity();
 }
 
 export function leaveDisguise() {
   if (!untracked(disguised)) return;
   disguised.set(false);
-  try {
-    api.setWindowTitle(untracked(officeMode) ? "Workspace — Architecture Notes" : "FluxPlay");
-    api.setWindowAlpha(untracked(windowOpacity));
-  } catch {}
-  if (wasPlayingBeforeDisguise && untracked(player.item) !== null && untracked(player.paused)) {
-    player.togglePlay();
-  }
-  wasPlayingBeforeDisguise = false;
+  applyOpacity();
+  if (untracked(player.item) === null) return;
+  if (after.pip) player.pip.set(true);
+  if (after.play && untracked(player.paused)) player.togglePlay();
 }
 
 export function toggleDisguise() {
+  // The system and the window may both hear the same press.
+  if (Date.now() - turnedAt < 150) return;
+  turnedAt = Date.now();
   if (untracked(disguised)) leaveDisguise();
   else enterDisguise();
 }
 
-// Camera Vision (offline Apple Vision HandPose + Multi-Face Guard)
-
-function syncVision() {
-  const g = untracked(cameraGestures);
-  const f = untracked(faceGuard);
-  if (!g && !f) {
-    webVisionActive.set(false);
-    try {
-      api.visionStop();
-    } catch {}
-    cameraRunning.set(false);
+/** Lets the keys work while other apps are in front, or gives them back. */
+export async function setGlobalKeys(on: boolean) {
+  const keys: [string, () => void][] = [[HOTKEYS.disguise, toggleDisguise], [HOTKEYS.office, toggleOfficeMode], [HOTKEYS.through, toggleClickThrough]];
+  const giveBack = () => keys.forEach(([key]) => GlobalShortcut.unregister(key));
+  if (!on) {
+    giveBack();
+    globalKeys.set(false);
+    save("office_global_keys", "");
     return;
   }
-  try {
-    const ok = api.visionStart(g, f);
-    if (ok) {
-      webVisionActive.set(false);
-      cameraRunning.set(true);
-      ensurePoller();
-      return;
-    }
-  } catch {}
-  // Non-macOS (Windows / Linux) or native fallback: use cross-platform hidden WebView MediaPipe engine.
-  webVisionActive.set(true);
-  cameraRunning.set(true);
-}
-
-export function setCameraGestures(on: boolean) {
-  cameraGestures.set(on);
-  syncVision();
-  if (on) say("摄像头隔空手势已开启（本地离线识别）");
-}
-
-export function setFaceGuard(on: boolean) {
-  faceGuard.set(on);
-  syncVision();
-  if (on) say("背后防窥守护已开启（检测到 ≥2 张人脸自动切伪装）");
-}
-
-export function handleVisionEvent(ev: { kind: string; name: string; count: number }) {
-  if (ev.kind === "audio_route") {
-    if (untracked(audioDisconnectGuard)) {
-      const active = untracked(player.item) !== null && !untracked(player.paused);
-      if (active || untracked(live.stageOpen) || untracked(audio.playing)) {
-        silenceAll();
-        if (!untracked(player.muted)) player.toggleMute();
-        say("音频输出设备已切换（防外放），已自动静音暂停");
-      }
-    }
+  const took = await Promise.all(keys.map(([key, run]) => GlobalShortcut.register(key, run).catch(() => false)));
+  if (took.every(Boolean)) {
+    globalKeys.set(true);
+    save("office_global_keys", "on");
     return;
+  }
+  giveBack();
+  globalKeys.set(false);
+  say(`系统没有给出全局快捷键：${keys.filter((_, i) => !took[i]).map(([key]) => hotkeyName(key)).join("、")} 可能被别的应用占用了`);
+}
+
+// The camera
+
+let turn = 0;
+async function syncCamera(): Promise<boolean> {
+  const [g, f] = [untracked(cameraGestures), untracked(faceGuard)];
+  const mine = (turn = Math.max(turn + 1, Date.now()));
+  try {
+    if (!g && !f) {
+      cameraRunning.set(false);
+      await api.visionStop(mine);
+      return true;
+    }
+    const state = await api.visionStart(mine, g, f);
+    // Another press came while the user was asked.
+    if (mine !== turn || state === "taken_back") return false;
+    if (state === "on") {
+      cameraRunning.set(true);
+      return true;
+    }
+    say(state === "denied" ? "没有摄像头权限：请在系统设置 → 隐私与安全性 → 摄像头里允许 FluxPlay" : "没有找到可以用的摄像头");
+  } catch (e) {
+    if (mine !== turn) return false;
+    say(message(e));
+  }
+  cameraGestures.set(false);
+  faceGuard.set(false);
+  cameraRunning.set(false);
+  return false;
+}
+
+async function setCamera(which: typeof cameraGestures, on: boolean, done: string) {
+  if (on && !untracked(support).camera) return say("摄像头手势和防偷看目前只支持 macOS");
+  which.set(on);
+  if ((await syncCamera()) && on && untracked(which)) say(done);
+}
+export const setCameraGestures = (on: boolean) => setCamera(cameraGestures, on, "摄像头手势已打开");
+export const setFaceGuard = (on: boolean) => setCamera(faceGuard, on, "防偷看已打开：看到第二张脸就换成工作界面");
+
+/** What the system, the camera or the phone tells. */
+export function handleVisionEvent(ev: { kind: string; name: string }) {
+  if (ev.kind === "audio_route") {
+    if (!untracked(audioDisconnectGuard) || untracked(disguised)) return;
+    const plays = untracked(() => (player.item() !== null && !player.paused()) || (live.stageOpen() && !live.livePaused()) || audio.playing() || radioPlays() || wallPlays() || speaking() !== "");
+    if (!plays) return;
+    pauseAll();
+    return say("声音要从电脑扬声器放出来了，已经暂停");
   }
   if (ev.kind === "window" && ev.name === "screen_lock") {
     if (untracked(cameraGestures) || untracked(faceGuard)) {
-      setCameraGestures(false);
-      setFaceGuard(false);
+      cameraGestures.set(false);
+      faceGuard.set(false);
+      void syncCamera();
     }
-    enterDisguise("系统锁屏，已自动清场并切入伪装");
+    // Who listens with the screen locked wants to go on, unless they asked to be hidden.
+    if (untracked(blurAutoStealth) || untracked(officeMode)) enterDisguise();
     return;
   }
-  if (ev.kind === "hotkey") {
-    if (ev.name === "disguise") toggleDisguise();
-    else if (ev.name === "click_through") toggleClickThrough();
+  if (ev.kind === "remote") {
+    if (ev.name === "disguise") enterDisguise();
     else if (ev.name === "office") toggleOfficeMode();
-    return;
-  }
-  if (ev.kind === "window" && ev.name === "blur") {
-    if (untracked(blurAutoStealth) && !untracked(disguised)) {
-      enterDisguise("窗口失焦自动伪装");
+    else if (ev.name === "hide") {
+      remoteHides.set(true);
+      setDockHidden(true, false);
+    } else if (ev.name === "restore") {
+      remoteHides.set(false);
+      if (untracked(dockHidden)) setDockHidden(false, false);
+      if (untracked(clickThrough)) setClickThrough(false);
+      if (untracked(officeMode)) toggleOfficeMode();
+      leaveDisguise();
     }
-    return;
-  }
-  if (ev.kind === "status_bar") {
-    if (untracked(clickThrough)) setClickThrough(false);
     return;
   }
   if (ev.kind === "peek") {
-    enterDisguise(`检测到背后出现 ${ev.count} 张人脸，已自动切入伪装`);
+    if (untracked(faceGuard)) enterDisguise();
     return;
   }
+  if (ev.kind !== "gesture" || !untracked(cameraGestures)) return;
   if (untracked(disguised)) {
     if (ev.name === "palm") leaveDisguise();
     return;
   }
-  const hasVideo = untracked(player.item) !== null;
-  switch (ev.name) {
-    case "palm":
-      lastVisionNote.set("✋ 手掌：播放/暂停");
-      say("✋ 播放 / 暂停");
-      if (hasVideo) player.togglePlay();
-      else if (untracked(audio.track)) audio.toggleAudio();
-      break;
-    case "swipe_up":
-      lastVisionNote.set("👆 上挥：下一集");
-      say("👆 下一集");
-      if (hasVideo) player.step(1);
-      break;
-    case "swipe_down":
-      lastVisionNote.set("👇 下挥：上一集");
-      say("👇 上一集");
-      if (hasVideo) player.step(-1);
-      break;
-    case "peace":
-      lastVisionNote.set("✌️ 比耶：静音切换");
-      say("✌️ 静音切换");
-      if (hasVideo) player.toggleMute();
-      break;
-    case "thumb_up":
-      lastVisionNote.set("👍 点赞：收藏当前");
-      say("👍 已收藏");
-      if (hasVideo) player.favoriteCurrent();
-      break;
-    case "fist":
-      lastVisionNote.set("✊ 握拳：一键伪装");
-      enterDisguise("握拳手势触发伪装");
-      break;
+  const video = untracked(player.item) !== null;
+  if (ev.name === "fist") return enterDisguise();
+  if (ev.name === "palm" && (video || untracked(audio.track))) {
+    if (video) player.togglePlay();
+    else audio.toggleAudio();
+    return say("手掌：播放或暂停");
   }
+  if (!video) return;
+  if (ev.name === "swipe_up") (player.step(1), say("上挥：下一个"));
+  else if (ev.name === "swipe_down") (player.step(-1), say("下挥：上一个"));
+  else if (ev.name === "peace") (player.toggleMute(), say("比耶：静音开关"));
+  else if (ev.name === "thumb_up") player.favoriteCurrent();
 }
 
-function pollVision() {
+function poll() {
   try {
-    const res = api.visionPoll();
-    if (untracked(cameraGestures) || untracked(faceGuard)) {
-      cameraRunning.set(res.running || untracked(webVisionActive));
-    }
-    for (const ev of res.events) handleVisionEvent(ev);
+    const { running, events } = api.visionPoll();
+    cameraRunning.set(running);
+    for (const ev of events) handleVisionEvent(ev);
   } catch {
-    // Ignore transient poll errors
+    // Asked again at once.
   }
 }

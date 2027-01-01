@@ -15,6 +15,10 @@ export interface Cell {
   url: string;
   quality: string;
   error: string;
+  /** How many lines broke, without one that played for a while since. */
+  broke: number;
+  /** When the present one began. */
+  since: number;
 }
 
 export const roomKey = (r: Pick<LiveRoom, "sub_platform" | "room_id">) => `${r.sub_platform}:${r.room_id}`;
@@ -43,7 +47,7 @@ export function openRoom(room: RoomRef) {
   if (list.length === 0) liveVolume.set(keptVolume());
   if (!list.some((c) => c.key === key)) {
     if (list.length >= MAX_CELLS) return say(`最多同时看 ${MAX_CELLS} 个直播间`);
-    cells.set([...list, { key, room, url: "", quality: "", error: "" }]);
+    cells.set([...list, { key, room, url: "", quality: "", error: "", broke: 0, since: 0 }]);
     void resolve(key, room);
   }
   heard.set(key);
@@ -56,11 +60,12 @@ function patch(key: string, change: Partial<Cell>) {
   cells.update((list) => list.map((c) => (c.key === key ? { ...c, ...change } : c)));
 }
 
-async function resolve(key: string, room: RoomRef) {
-  patch(key, { url: "", error: "" });
+async function resolve(key: string, room: RoomRef, broke = 0) {
+  patch(key, { url: "", error: "", broke });
   try {
-    const p = await api.liveResolve(room.sub_platform, room.room_id);
-    patch(key, { url: p.url, quality: p.quality_label });
+    const p = await api.liveResolve(room.sub_platform, room.room_id, broke);
+    patch(key, { url: p.url, quality: p.quality_label, since: Date.now() });
+    if (broke > 0) return;
     record({
       platform: "mylive",
       item_id: key,
@@ -71,7 +76,7 @@ async function resolve(key: string, room: RoomRef) {
       duration_ms: 0,
     });
   } catch (e) {
-    patch(key, { error: message(e) });
+    patch(key, { error: broke > 0 ? NO_LINE : message(e) });
   }
 }
 
@@ -81,8 +86,16 @@ export function retryRoom(key: string) {
   if (cell) void resolve(key, cell.room);
 }
 
+const NO_LINE = "这个直播间的几条线路都放不了，可能已经下播，或你所在的地区看不了";
+/** So many lines are tried by themselves. */
+const LINES = 5;
+/** A line broke: on to the next, or again to the first when this one had played for a while. */
 export function failRoom(key: string, text: string) {
-  patch(key, { url: "", error: text || "直播中断" });
+  const cell = untracked(cells).find((c) => c.key === key);
+  if (!cell) return;
+  const broke = Date.now() - cell.since > 60_000 ? 0 : cell.broke + 1;
+  if (broke < LINES) return void resolve(key, cell.room, broke);
+  patch(key, { url: "", error: /CoreMedia|couldn.t be completed|unavailable/i.test(text) || !text ? NO_LINE : text });
 }
 
 export function closeRoom(key: string) {
@@ -130,6 +143,9 @@ export function onSaid(hear: Hearer): () => void {
   if (!TALKS.has(sub)) return () => undefined;
   let id = 0;
   void (async () => {
+    // An effect calls this: it writes nothing while that runs.
+    await Promise.resolve();
+    if (mine !== line) return;
     talk.set("connecting");
     for (let wait = 2000; mine === line; wait = Math.min(60_000, wait * 2)) {
       try {

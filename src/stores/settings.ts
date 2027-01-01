@@ -1,7 +1,17 @@
 import { restoreAnime } from "./anime";
 import { restoreSites } from "./sites";
 import { untracked } from "nsh";
-import { restoreLook, setAppearance, setStartScreen } from "./app";
+import { reread, restoreLook, restoreStart, setAppearance, setStartScreen } from "./app";
+import { restoreAi } from "./ai";
+import { loadDownloads, loadFavorites, loadHistory } from "./library";
+import { restoreOffice } from "./office";
+import { restorePlaylists } from "./playlists";
+import { loadRules } from "./rules";
+import { restoreStudy } from "./study";
+import { restoreSync } from "./sync";
+import { restoreTracker } from "./tracker";
+import { restoreWallpapers } from "./wallpaper";
+import { restoreWelcome } from "./welcome";
 import { restoreAudio, setAudioRate } from "./audio";
 import { restorePlayer, resetPlayer } from "./player";
 import { resetPrefs, restorePrefs } from "./prefs";
@@ -18,6 +28,25 @@ export function restoreSettings() {
   restoreSites();
   restoreAudio();
   restoreReader();
+  restoreWelcome();
+}
+
+/** Reads all that is saved again: after a backup was read in, nothing old stays on the screen or is written back. */
+export async function reloadSaved() {
+  loadHistory();
+  loadFavorites();
+  loadDownloads();
+  restoreStart();
+  restoreSettings();
+  restoreAi();
+  restoreStudy();
+  restoreSync();
+  restoreTracker();
+  restorePlaylists();
+  restoreOffice();
+  restoreWallpapers();
+  reread();
+  await loadRules();
 }
 
 /** Everything about look and playing as it was at first; accounts, sources, the proxy and folders stay. */

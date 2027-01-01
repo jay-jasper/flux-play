@@ -4,6 +4,7 @@ import trayIcon from "../../assets/icons/tray.svg";
 import { SCREEN_TITLES, go, hideNow, mainWindow, shortcutsOpen, type Screen } from "../stores/app";
 import * as audio from "../stores/audio";
 import * as live from "../stores/live";
+import { clickThrough, disguised, dockHidden, leaveDisguise, setClickThrough, setDockHidden } from "../stores/office";
 import * as player from "../stores/player";
 import { chooseFiles, chooseFolder } from "../stores/local";
 import { MAIN_SCREENS, stepPlaying, togglePlaying } from "./keys";
@@ -13,6 +14,19 @@ const GO_TO: Screen[] = ["home", ...MAIN_SCREENS, "anime", "podcast", "local", "
 /** The menu bar, the Dock's menu and the menu bar extra, which follow what plays. */
 export function installMenus() {
   effect(() => {
+    // What a window that cannot be pressed or found needs to come back.
+    const rescue: MenuItem[] = [
+      { label: "显示窗口", onSelect: () => mainWindow()?.focus() },
+      ...(clickThrough() ? [{ label: "关闭鼠标穿透", onSelect: () => setClickThrough(false) }] : []),
+      ...(dockHidden() ? [{ label: "恢复 Dock 图标", onSelect: () => setDockHidden(false) }] : []),
+    ];
+    // The menus would tell what waits under the disguise, and play it.
+    if (disguised()) {
+      Menu.setApplicationMenu([{ label: "FluxPlay", submenu: [{ role: "hide", label: "隐藏" }, { type: "separator" }, { role: "quit", label: "退出" }] }]);
+      Menu.setDockMenu([]);
+      Tray.set({ icon: trayIcon, tooltip: "", menu: [...rescue, { label: "离开伪装", onSelect: leaveDisguise }, { type: "separator" }, { role: "quit", label: "退出" }] });
+      return;
+    }
     const plays = player.item()
       ? !player.paused()
       : live.stageOpen()
@@ -89,7 +103,7 @@ export function installMenus() {
         { label: title.length > 24 ? `${title.slice(0, 24)}…` : title, disabled: true },
         ...transport,
         { type: "separator" },
-        { label: "显示窗口", onSelect: () => mainWindow()?.focus() },
+        ...rescue,
         { role: "quit", label: "退出 FluxPlay" },
       ],
     });

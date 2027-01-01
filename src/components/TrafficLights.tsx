@@ -9,52 +9,52 @@ const LIGHTS = [
   { control: "maximize", color: "#28c840", edge: "#1aab29" },
 ] as const;
 
-/** The window's buttons: three quiet dots that open into the lights under the pointer. Auto-hides while playing video and reveals on hover. */
+/** The room the lights take; what is pressed starts past it. */
+export const LIGHTS_BARE = 88;
+
+/** The window's buttons: out of sight above the corner until the pointer comes there, then they slide down. Over a video they stand without a plate. */
 export function TrafficLights() {
   const hover = hoverIntent();
-  const hidden = () => Boolean(item()) && !hover.open();
+  const over = () => Boolean(item());
   return (
     <View
+      testID="lights-zone"
       onMouseEnter={() => hover.enter()}
       onMouseLeave={hover.leave}
+      desktop={{ windowDrag: true }}
       style={{
         position: "absolute",
         top: 0,
         left: 0,
-        width: 104,
-        height: 64,
+        width: LIGHTS_BARE,
+        // The rail begins under it.
+        height: 60,
         paddingTop: 20,
         paddingLeft: 16,
+        // A disguised window can still be closed or put away.
+        zIndex: 1001,
       }}
     >
       <View
         testID="lights"
         desktop={{ windowDrag: true }}
-        class="transition-all duration-200"
+        class="transition-all duration-300 ease-out"
         style={{
-          ...glass("bar"),
-          width: hover.open() ? 72 : 56,
+          ...(over() ? {} : glass("bar")),
+          // As wide as the rail under it.
+          width: 56,
           height: 32,
           borderRadius: 16,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "center",
-          gap: hover.open() ? 8 : 6,
-          opacity: hidden() ? 0 : 1,
+          gap: 5,
+          opacity: hover.open() ? 1 : 0,
+          translate: [0, hover.open() ? 0 : -52],
         }}
       >
         {LIGHTS.map((l) => (
-          <View
-            desktop={{ windowControl: l.control, windowDrag: false }}
-            class={`transition-all duration-200 ${hover.open() ? "" : "bg-muted-foreground"}`}
-            style={{
-              width: hover.open() ? 13 : 6,
-              height: hover.open() ? 13 : 6,
-              borderRadius: 7,
-              opacity: hover.open() ? 1 : 0.6,
-              ...(hover.open() ? { backgroundColor: l.color, borderWidth: 0.5, borderColor: l.edge } : {}),
-            }}
-          />
+          <View desktop={{ windowControl: l.control, windowDrag: false }} style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: l.color, borderWidth: 0.5, borderColor: l.edge }} />
         ))}
       </View>
     </View>

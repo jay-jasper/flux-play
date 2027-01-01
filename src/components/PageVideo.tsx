@@ -1,6 +1,8 @@
 import { View, WebView, cleanup, effect, signal, untracked, type ViewStyle, type WebViewRef } from "nsh";
+import { api } from "../bridge/engine";
 import * as player from "../stores/player";
 import * as tools from "../stores/tools";
+import { FILM_SECS, SNIFF_SCRIPT, type PageStream } from "../web/sniff";
 import { SAFARI, VIDEO_SCRIPT, pageNow, type PageFrame, type PageReport, type PageWish } from "../web/video";
 
 /** A page without a video for this long has something to ask, such as a login: it is shown whole. */
@@ -9,6 +11,9 @@ const PATIENCE_MS = 12_000;
 const PAGE_WIDTH = 1180;
 /** Players stand in frames of frames; more than these are a circle. */
 const MOST_FRAMES = 4;
+
+/** The pages whose stream was looked for: where the app could not play it, the page goes on doing so. */
+const sniffed = new Set<string>();
 
 /** A video that only its own web page plays: the page is reduced to it and follows the app's controls. */
 export function PageVideo(p: { url: string; style: ViewStyle }) {
@@ -57,6 +62,21 @@ export function PageVideo(p: { url: string; style: ViewStyle }) {
     view?.injectJavaScript("window.__flux && window.__flux.stop()");
   });
 
+  /** Goes over to the page's own stream where the app can play it: this view goes then, and with it its sound. */
+  async function goOver() {
+    sniffed.add(p.url);
+    try {
+      const found = (await view!.evaluate("window.__fluxStream ? window.__fluxStream() : null", { timeout: 10_000 })).value as PageStream | null;
+      if (!found || found.locked || found.secs < FILM_SECS) return;
+      const stream = await api.openFromPage(found, SAFARI);
+      const now = untracked(player.playable);
+      if (gone || !now?.page || now.url !== p.url || untracked(player.wholePage)) return api.release(stream.session_id);
+      player.playInstead(stream);
+    } catch {
+      // The page plays on.
+    }
+  }
+
   function hear(data: string) {
     if (gone) return;
     if (data === "hello") return tell();
@@ -81,6 +101,8 @@ export function PageVideo(p: { url: string; style: ViewStyle }) {
       player.onLoad(r.total, r.width, r.height);
     }
     if (!ready) return;
+    // The pages of the user's own sources; the platforms' are looked after by themselves.
+    if (r.total >= FILM_SECS && r.at > 1 && !r.locked && !sniffed.has(p.url) && untracked(player.item)?.platform === "mytv") void goOver();
     player.onBuffer(r.waiting && !untracked(player.paused));
     player.onProgress(r.at, r.total || null);
     if (r.ended && !ended) player.onEnd();
@@ -99,7 +121,7 @@ export function PageVideo(p: { url: string; style: ViewStyle }) {
         }}
         src={p.url}
         userAgent={SAFARI}
-        injectedJavaScript={VIDEO_SCRIPT}
+        injectedJavaScript={`${VIDEO_SCRIPT}\n${SNIFF_SCRIPT}`}
         onMessage={(e) => hear(e.data)}
         onError={(e) => player.onError(e.message)}
         style={{ position: "absolute", top: 0, bottom: 0, width: pageWidth(), left: (width() - pageWidth()) / 2 }}

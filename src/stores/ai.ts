@@ -134,7 +134,8 @@ async function chat(messages: { role: "system" | "user" | "assistant"; content: 
 
 /** Context-aware breakdown of a single subtitle line (with 500-entry local cache for instant zero-token reopen). */
 export async function explainSubtitle(input: { title: string; prev: string; line: string; next: string }): Promise<LineExplanation> {
-  const cacheKey = input.line.trim();
+  // The same words mean something else in another story.
+  const cacheKey = `${input.title}\n${input.line.trim()}`;
   const cached = readExplainCache()[cacheKey];
   if (cached) return cached;
 
@@ -281,4 +282,21 @@ export async function generateWatchBuddyComment(
     { role: "user", content: `作品：${title || "未知"}\n${ctx}` },
   ]);
   return raw.replace(/^["'「『]|["'」』]$/g, "").trim().slice(0, 32);
+}
+
+/** Goes on with a story after what the player did: what the game master says. `before` is what was said so far, the oldest first. */
+export async function continueStory(
+  scene: { title: string; intro: string },
+  state: { hp: number; san: number },
+  before: { role: string; text: string }[],
+  did: { act: string; roll: number; verdict: string },
+): Promise<string> {
+  return chat([
+    {
+      role: "system",
+      content: `你是生动的跑团主持人。剧本：${scene.title}。开场：${scene.intro}\n接着已经发生的事往下讲，前后一致。根据骰子结果决定成败，80 到 150 字推进剧情，最后另起两行给出 2 个行动选项。`,
+    },
+    ...before.slice(-16).map((m) => ({ role: m.role === "GM" ? ("assistant" as const) : ("user" as const), content: m.text })),
+    { role: "user", content: `我的行动：${did.act}\nD20=${did.roll}（${did.verdict}）。当前 HP=${state.hp}，SAN=${state.san}。` },
+  ]);
 }

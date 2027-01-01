@@ -5,6 +5,7 @@ import { beam, glass, lit, unlit } from "./glass";
 import { lightUp } from "./hover";
 import type { Pager } from "../stores/pager";
 import { signIn, signedIn, wantsSignIn } from "../stores/accounts";
+import { openProxy, unreached } from "../stores/reach";
 import { railHides, railSide, type Side } from "../stores/prefs";
 import { forgetSearches, recall, recent, remember } from "../stores/searches";
 import { cover } from "../utils/format";
@@ -117,6 +118,33 @@ export function Toggle(p: { label: string; on: boolean; onChange: (on: boolean) 
 export const FIELD =
   "flex-1 h-8 rounded-full border border-input bg-muted px-4 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-ring";
 
+/** A line for a password, key or code: dots until its eye is pressed. */
+export function SecretField(p: { label: string; placeholder?: string; value: string; onChange: (value: string) => void; onSubmit?: () => void }) {
+  const open = signal(false);
+  return (
+    <View class="flex-1 flex-row items-center">
+      <Input
+        class={FIELD}
+        style={{ paddingRight: 40 }}
+        accessibilityLabel={p.label}
+        placeholder={p.placeholder ?? p.label}
+        value={p.value}
+        masked={!open()}
+        autoCorrect={false}
+        autoCapitalize="none"
+        autoComplete="off"
+        onChange={(e) => p.onChange(e.value)}
+        onSubmit={() => p.onSubmit?.()}
+      />
+      {p.value ? (
+        <View style={{ position: "absolute", right: 4 }}>
+          <IconButton icon={open() ? "eye-off" : "eye"} label={`${open() ? "隐藏" : "显示"}${p.label}`} size={16} box={24} tone="muted" onPress={() => open.update((o) => !o)} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export function TextButton(p: {
   label: string;
   /** What it reads, where `label` says more to a screen reader. */
@@ -152,6 +180,7 @@ export function TextButton(p: {
 export interface Choice<T extends string = string> {
   value: T;
   title: string;
+  icon?: IconName;
 }
 
 /** Channels: a row of words, the chosen one lit. */
@@ -165,12 +194,13 @@ export function Tabs<T extends string>(p: { items: Choice<T>[]; value: T; onChan
             selected={p.value === c.value}
             onPress={() => p.onChange(c.value)}
             class={
-              `rounded-full px-3 h-8 items-center justify-center transition duration-200 focus-visible:ring-2 focus-visible:ring-ring ${
+              `flex-row gap-1.5 rounded-full px-3 h-8 items-center justify-center transition duration-200 focus-visible:ring-2 focus-visible:ring-ring ${
                 p.value === c.value ? "" : "hover:bg-accent"
               }`
             }
             style={p.value === c.value ? lit() : unlit}
           >
+            {c.icon ? <Icon name={c.icon} size={16} tone={p.value === c.value ? "text" : "muted"} /> : null}
             <Text
               class={`text-[13px] ${p.value === c.value ? "text-foreground font-semibold" : "text-muted-foreground"}`}
             >
@@ -510,7 +540,7 @@ export function Slot(p: { children?: JSX.Element }) {
 /** In the middle of what is under the header (`page`), or of the panel it is in. */
 const middle = (page?: boolean) => (page ? Math.max(240, windowSize().height - underHeader() - BOTTOM) : 240);
 
-export function Notice(p: { title: string; detail?: string; icon?: IconName; page?: boolean; action?: string; onAction?: () => void }) {
+export function Notice(p: { title: string; detail?: string; icon?: IconName; page?: boolean; action?: string; onAction?: () => void; other?: string; onOther?: () => void }) {
   return (
     <View class="items-center justify-center" style={{ padding: 32, gap: 8, flexGrow: 1, minHeight: middle(p.page) }}>
       {p.icon ? (
@@ -524,22 +554,31 @@ export function Notice(p: { title: string; detail?: string; icon?: IconName; pag
           {p.detail}
         </Text>
       ) : null}
-      {p.action ? <View style={{ marginTop: 8 }}><TextButton label={p.action} onPress={() => p.onAction?.()} /></View> : null}
+      {p.action ? (
+        <View class="flex-row" style={{ marginTop: 8, gap: 8 }}>
+          <TextButton label={p.action} onPress={() => p.onAction?.()} />
+          {p.other ? <TextButton label={p.other} onPress={() => p.onOther?.()} /> : null}
+        </View>
+      ) : null}
     </View>
   );
 }
 
-/** Something did not load. Where an account helps, it offers to sign in. */
-export function Failure(p: { title?: string; error: string; platform?: string; page?: boolean; onRetry: () => void }) {
+/** Something did not load. Where an account helps, it offers to sign in; where the network does not let a platform through, it says so.
+ * `web`: it is a web page. */
+export function Failure(p: { title?: string; error: string; platform?: string; page?: boolean; web?: boolean; onRetry: () => void }) {
   const wants = () => wantsSignIn(p.error, p.platform);
+  const far = () => unreached(p.error, p.platform, p.web);
   return (
     <Notice
       page={p.page}
-      icon={wants() ? "user" : undefined}
-      title={wants() ? "登录后就能看" : (p.title ?? "没能加载")}
-      detail={wants() ? p.error.replace(/^需要登录：/, "") : p.error}
+      icon={wants() ? "user" : far() ? "globe" : undefined}
+      title={wants() ? "登录后就能看" : (far()?.title ?? p.title ?? "没能加载")}
+      detail={wants() ? p.error.replace(/^需要登录：/, "") : (far()?.detail ?? p.error)}
       action={wants() ? "登录" : "重试"}
       onAction={() => (wants() ? void signIn(p.platform!) : p.onRetry())}
+      other={far() && !p.web ? "代理设置" : undefined}
+      onOther={openProxy}
     />
   );
 }
@@ -610,6 +649,22 @@ export function Ambient(p: { url: string; strength?: number }) {
         </View>
       ))}
     </View>
+  );
+}
+
+/** The room a column that scrolls needs around its cards, so that their shadows are not cut at its edges. */
+export const SHADE = 28;
+/** A column of cards in the middle of the page, `width` wide, that scrolls with their shadows whole. */
+export function Column(p: { width: number; gap?: number; testID?: string; children?: JSX.Element }) {
+  return (
+    <Scroll
+      testID={p.testID}
+      class="flex-1"
+      style={{ width: p.width + SHADE * 2, marginHorizontal: -SHADE }}
+      contentStyle={{ paddingTop: underHeader(), paddingBottom: BOTTOM, paddingHorizontal: SHADE, gap: p.gap ?? 16 }}
+    >
+      {p.children}
+    </Scroll>
   );
 }
 
@@ -808,7 +863,7 @@ export function CardGrid<T>(p: {
               </View>
             ) : p.pager.error() ? (
               <View class="items-center py-4 gap-2">
-                <Text class="text-muted-foreground text-[13px]">{p.pager.error()}</Text>
+                <Text class="text-muted-foreground text-[13px]">{unreached(p.pager.error(), p.platform)?.short ?? p.pager.error()}</Text>
                 <TextButton label="继续加载" onPress={() => p.pager.more()} />
               </View>
             ) : p.platform && MORE_WITH_ACCOUNT[p.platform] && !signedIn(p.platform) && !p.pager.hasMore() ? (

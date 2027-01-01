@@ -1,11 +1,13 @@
 import { Text, View, mount, untracked } from "nsh";
 import { Application, Window } from "nsh/desktop";
-import { AudioBar } from "./src/components/AudioBar";
-import { ComicReader, comicImages } from "./src/components/ComicReader";
+import { AudioBar, RadioBar, RadioSound } from "./src/components/AudioBar";
+import { ComicReader } from "./src/components/ComicReader";
+import { Welcome } from "./src/components/Welcome";
+import { comicImages } from "./src/stores/comic";
+import { welcoming } from "./src/stores/welcome";
 import { CommandPalette, paletteOpen } from "./src/components/CommandPalette";
 import { DisguiseOverlay } from "./src/components/DisguiseOverlay";
-import { SniffHost } from "./src/components/SniffHost";
-import { WebVisionHost } from "./src/components/WebVisionHost";
+import { BtHost } from "./src/components/BtHost";
 import { LiveStage } from "./src/components/LiveStage";
 import { Shortcuts } from "./src/components/Shortcuts";
 import { SiteStage } from "./src/components/SiteStage";
@@ -29,10 +31,11 @@ import { StudyScreen } from "./src/screens/StudyScreen";
 import { WallpaperScreen } from "./src/screens/WallpaperScreen";
 import { PlazaScreen } from "./src/screens/PlazaScreen";
 import { VideoScreen } from "./src/screens/VideoScreen";
-import { MIN_SIZE, onGo, restoreApp, screen, shortcutsOpen, type Screen } from "./src/stores/app";
+import { MIN_SIZE, onGo, phone, restoreApp, screen, shortcutsOpen, type Screen } from "./src/stores/app";
 import { asking, onAccount, restoreAccounts } from "./src/stores/accounts";
 import { closeSite, site, startAnimeNewsWatcher } from "./src/stores/anime";
-import { track } from "./src/stores/audio";
+import { playing as hearing, track } from "./src/stores/audio";
+import { station } from "./src/stores/radio";
 import { loadDownloads, loadFavorites, loadHistory } from "./src/stores/library";
 import { stageOpen } from "./src/stores/live";
 import { dragging, drop, openPaths } from "./src/stores/local";
@@ -40,7 +43,9 @@ import { accountChanged, enterIfWanted } from "./src/stores/feeds";
 import * as player from "./src/stores/player";
 import { item, pip, playing, tall } from "./src/stores/player";
 import { book, reopenChapter } from "./src/stores/reader";
-import { disguised, onWindowHover, restoreOffice } from "./src/stores/office";
+import { captureHidden, disguised, onWindowHover, restoreOffice, windowTitle } from "./src/stores/office";
+import { keepHeard } from "./src/stores/asr";
+import { restoreWallpapers } from "./src/stores/wallpaper";
 import { restoreAi } from "./src/stores/ai";
 import { restoreStudy } from "./src/stores/study";
 import { restoreSync } from "./src/stores/sync";
@@ -64,6 +69,8 @@ restoreStudy();
 restoreSync();
 restoreTracker();
 restorePlaylists();
+restoreWallpapers();
+keepHeard();
 startAnimeNewsWatcher();
 restoreAccounts();
 loadHistory();
@@ -127,8 +134,8 @@ function DropHere() {
   return (
     <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none", backgroundColor: "rgba(3,8,18,0.45)" }}>
       <View style={{ ...glass("sheet"), borderRadius: 24, paddingHorizontal: 32, paddingVertical: 24, gap: 4, alignItems: "center" }}>
-        <Text class="text-[16px] font-semibold text-foreground">松手就播放</Text>
-        <Text class="text-[13px] text-muted-foreground">视频直接放，字幕加到正在放的视频上，文件夹收进本地视频</Text>
+        <Text class="text-[16px] font-semibold text-foreground">松手就打开</Text>
+        <Text class="text-[13px] text-muted-foreground">视频、漫画和 EPUB 直接打开，字幕加到正在放的视频上，文件夹收进本地视频</Text>
       </View>
     </View>
   );
@@ -168,20 +175,22 @@ function App() {
       <View class="flex-1" style={{ minHeight: 0, pointerEvents: covered() ? "none" : "auto" }} accessibilityElementsHidden={covered()}>
         {() => contentOf(screen())}
       </View>
-      {track() ? <AudioBar /> : null}
+      {station() ? <RadioSound /> : null}
+      {station() && !hearing() ? <RadioBar /> : track() ? <AudioBar /> : null}
       {book() ? <Reader /> : null}
       {comicImages().length > 0 ? <ComicReader /> : null}
       {stageOpen() ? <LiveStage /> : null}
       {!playing() ? null : tall() ? <ShortPlayer /> : <VideoPlayer />}
       {site() ? <SiteStage /> : null}
-      <Rail />
+      {/* A phone has no rail: the picture has all of it. */}
+      {phone() ? null : <Rail />}
+      {welcoming() ? <Welcome /> : null}
       {shortcutsOpen() ? <Shortcuts /> : null}
       {paletteOpen() ? <CommandPalette /> : null}
       {asking() ? <SignInSheet /> : null}
       {dragging() ? <DropHere /> : null}
       {disguised() ? <DisguiseOverlay /> : null}
-      <SniffHost />
-      <WebVisionHost />
+      <BtHost />
       <TrafficLights />
       <Toasts />
     </View>
@@ -192,7 +201,8 @@ mount(() => (
   <View class="flex-1">
     <Window
       id="main"
-      title="FluxPlay"
+      title={windowTitle()}
+      capture={!captureHidden()}
       titleBar={{ style: "hidden", controls: "app" }}
       defaultSize={{ width: 1240, height: 800 }}
       minSize={MIN_SIZE}
@@ -204,6 +214,7 @@ mount(() => (
       <Window
         id="pip"
         title={item()!.title}
+        capture={!captureHidden()}
         level="floating"
         defaultSize={{ width: 480, height: 270 }}
         minSize={{ width: 280, height: 160 }}

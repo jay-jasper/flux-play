@@ -1,6 +1,8 @@
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { disguiseSkin, lastVisionNote, leaveDisguise, setDisguiseSkin, type DisguiseSkin } from "../stores/office";
+import { shortcutsOpen } from "../stores/app";
+import { paletteOpen } from "./CommandPalette";
+import { HOTKEYS, disguiseSkin, hotkeyName, leaveDisguise, setDisguiseSkin, type DisguiseSkin } from "../stores/office";
 
 const SKINS: Record<DisguiseSkin, { title: string; meta: string; lines: string[] }> = {
   notes: {
@@ -86,14 +88,17 @@ const SKIN_CHOICES: { id: DisguiseSkin; label: string }[] = [
   { id: "json", label: "JSON" },
 ];
 
-/** Realistic work screen shown instantly on Cmd+Shift+W, fist gesture, blur stealth, or multi-face peek. */
+/** A screen that looks like work, over everything in the window: also over the comic and the command palette, which lie high themselves. */
 export function DisguiseOverlay() {
+  // Both hear keys of their own while they are open.
+  paletteOpen.set(false);
+  shortcutsOpen.set(false);
   const skin = () => SKINS[disguiseSkin()];
   return (
     <View
       testID="disguise"
       class="bg-background"
-      style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, paddingTop: 48, paddingHorizontal: 32, paddingBottom: 24, gap: 12 }}
+      style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, paddingTop: 76, paddingHorizontal: 32, paddingBottom: 24, gap: 12, zIndex: 1000 }}
     >
       <View class="flex-row items-center border-b border-border" style={{ paddingBottom: 12, gap: 12 }}>
         <Text class="flex-1 text-[14px] font-semibold text-foreground">{skin().title}</Text>
@@ -121,14 +126,14 @@ export function DisguiseOverlay() {
       </Scroll>
       <View class="flex-row items-center border-t border-border" style={{ paddingTop: 10, gap: 12 }}>
         <Text class="flex-1 text-[11px] text-muted-foreground">
-          {lastVisionNote() ? `Status: ready (${lastVisionNote()})` : "Ln 18, Col 42 · main · 0 warnings"}
+          Ln 18, Col 42 · main · 0 warnings
         </Text>
         <Button
-          accessibilityLabel="恢复 FluxPlay"
+          accessibilityLabel="离开伪装"
           onPress={leaveDisguise}
           class="rounded-lg px-2 py-1 hover:bg-accent"
         >
-          <Text class="text-[11px] text-muted-foreground">Cmd+Shift+W 返回</Text>
+          <Text class="text-[11px] text-muted-foreground">{hotkeyName(HOTKEYS.disguise)}</Text>
         </Button>
       </View>
     </View>

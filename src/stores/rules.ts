@@ -104,86 +104,6 @@ export const FORMATS: Record<SourceRule["format"], string> = {
   alist: "Alist 网盘",
 };
 
-/** Built-in community rule repositories (online streaming sources, opened in preview to pick). */
-export interface BuiltinRepo {
-  id: string;
-  name: string;
-  note: string;
-  url: string;
-}
-export const BUILTIN_REPOS: BuiltinRepo[] = [
-  {
-    id: "kazumi-official",
-    name: "Kazumi 官方规则库",
-    note: "社区维护的数十个在线番剧直链/网页源",
-    url: "https://raw.githubusercontent.com/Predidit/KazumiRules/main/index.json",
-  },
-  {
-    id: "animeko-creamycake",
-    name: "Animeko 精选在线源",
-    note: "Creamycake 维护的稳定在线动漫订阅",
-    url: "https://sub.creamycake.org/v1/css1.json",
-  },
-  {
-    id: "animeko-majosissi",
-    name: "Animeko 聚合在线源",
-    note: "MajoSissi 社区聚合在线番剧订阅",
-    url: "https://raw.githubusercontent.com/MajoSissi/animeko-source/main/dist/online.json",
-  },
-];
-
-/** Built-in one-click public anime RSS/magnet sources. */
-export interface BuiltinSource {
-  id: string;
-  name: string;
-  note: string;
-  payload: string;
-}
-export const BUILTIN_SOURCES: BuiltinSource[] = [
-  {
-    id: "mikan",
-    name: "Mikan 蜜柑计划",
-    note: "热门字幕组新番 RSS / 磁力源（内置 BT 边下边播）",
-    payload: JSON.stringify({ format: "rss", name: "Mikan 蜜柑计划", url: "https://mikanani.me/RSS/Search?searchstr={keyword}" }),
-  },
-  {
-    id: "mikan-mirror",
-    name: "Mikan 镜像站",
-    note: "蜜柑计划备用镜像 RSS / 磁力源",
-    payload: JSON.stringify({ format: "rss", name: "Mikan 镜像站", url: "https://mikanime.tv/RSS/Search?searchstr={keyword}" }),
-  },
-  {
-    id: "dmhy",
-    name: "动漫花园（DMHY）",
-    note: "综合动漫资源 RSS / 磁力源（内置 BT 边下边播）",
-    payload: JSON.stringify({ format: "rss", name: "动漫花园（DMHY）", url: "https://share.dmhy.org/topics/rss/rss.xml?keyword={keyword}" }),
-  },
-  {
-    id: "acgrip",
-    name: "ACG.RIP",
-    note: "轻量稳定字幕组番剧 RSS / 磁力源",
-    payload: JSON.stringify({ format: "rss", name: "ACG.RIP", url: "https://acg.rip/.xml?term={keyword}" }),
-  },
-  {
-    id: "nyaa",
-    name: "Nyaa Anime",
-    note: "国际番剧与生肉/外挂字幕 RSS 磁力源（内置 BT 边下边播）",
-    payload: JSON.stringify({ format: "rss", name: "Nyaa Anime", url: "https://nyaa.si/?page=rss&c=1_0&q={keyword}" }),
-  },
-];
-
-export async function addBuiltinSource(preset: BuiltinSource) {
-  try {
-    const found = await api.rulesFind(preset.payload);
-    const names = found.entries.map((e) => e.name);
-    if (names.length === 0) return say(`未能添加 ${preset.name}`);
-    await api.rulesAdd(names);
-    await loadRules();
-    say(`已添加 ${preset.name}`);
-  } catch (e) {
-    say(message(e));
-  }
-}
 /** What the user typed or pasted. */
 export const typed = signal("");
 export const finding = signal(false);
@@ -285,12 +205,18 @@ export async function openRulesFile() {
 export function exported(): string {
   return JSON.stringify({ ...(JSON.parse(api.rulesExport()) as object), sites: untracked(chosenSites) }, null, 1);
 }
+/** How many of the sources in an export carry the key to a drive of the user's. */
+export function tokensIn(text: string): number {
+  const all = (JSON.parse(text) as { rules?: { rule?: { token?: string } }[] }).rules ?? [];
+  return all.filter((r) => r.rule?.token).length;
+}
 export async function saveRulesFile() {
   try {
     const path = await FileDialog.saveFile({ title: "导出片源", fileName: "FluxPlay 片源.json", filters: FILES });
     if (!path) return;
     await writeFile(path, exported());
-    say("片源已导出");
+    const keys = tokensIn(exported());
+    say(keys > 0 ? `片源已导出。里面有 ${keys} 个网盘的登录令牌，发给别人前请先删掉` : "片源已导出");
   } catch (e) {
     say(message(e));
   }

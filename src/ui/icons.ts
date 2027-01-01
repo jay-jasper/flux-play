@@ -19,6 +19,9 @@ import forwardIcon from "../../assets/icons/ui/forward.svg";
 import commentIcon from "../../assets/icons/ui/comment.svg";
 import moreIcon from "../../assets/icons/ui/more.svg";
 import phoneIcon from "../../assets/icons/ui/phone.svg";
+import phoneWideIcon from "../../assets/icons/ui/phone-wide.svg";
+import windowIcon from "../../assets/icons/ui/window.svg";
+import gridIcon from "../../assets/icons/ui/grid.svg";
 import downIcon from "../../assets/icons/ui/down.svg";
 import refreshIcon from "../../assets/icons/ui/refresh.svg";
 import settingsIcon from "../../assets/icons/ui/settings.svg";
@@ -42,6 +45,29 @@ import cameraIcon from "../../assets/icons/ui/camera.svg";
 import loopIcon from "../../assets/icons/ui/loop.svg";
 import frameNextIcon from "../../assets/icons/ui/frame-next.svg";
 import frameBackIcon from "../../assets/icons/ui/frame-back.svg";
+import eyeIcon from "../../assets/icons/ui/eye.svg";
+import eyeOffIcon from "../../assets/icons/ui/eye-off.svg";
+import bookIcon from "../../assets/icons/ui/book.svg";
+import capIcon from "../../assets/icons/ui/cap.svg";
+import imageIcon from "../../assets/icons/ui/image.svg";
+import shapesIcon from "../../assets/icons/ui/shapes.svg";
+import radioIcon from "../../assets/icons/ui/radio.svg";
+import newsIcon from "../../assets/icons/ui/news.svg";
+import diceIcon from "../../assets/icons/ui/dice.svg";
+import gamepadIcon from "../../assets/icons/ui/gamepad.svg";
+import cloudIcon from "../../assets/icons/ui/cloud.svg";
+import lockIcon from "../../assets/icons/ui/lock.svg";
+import castIcon from "../../assets/icons/ui/cast.svg";
+import linkIcon from "../../assets/icons/ui/link.svg";
+import helpIcon from "../../assets/icons/ui/help.svg";
+import sparkleIcon from "../../assets/icons/ui/sparkle.svg";
+import trophyIcon from "../../assets/icons/ui/trophy.svg";
+import bombIcon from "../../assets/icons/ui/bomb.svg";
+import flagIcon from "../../assets/icons/ui/flag.svg";
+import checkIcon from "../../assets/icons/ui/check.svg";
+import upIcon from "../../assets/icons/ui/up.svg";
+import chartIcon from "../../assets/icons/ui/chart.svg";
+import starIcon from "../../assets/icons/ui/star.svg";
 import bangumi from "../../assets/icons/bangumi.svg";
 import podcast from "../../assets/icons/podcast.svg";
 import bilibili from "../../assets/icons/bilibili.svg";
@@ -65,6 +91,9 @@ import liveLight from "../../assets/icons/live-light.svg";
 import localLight from "../../assets/icons/local-light.svg";
 import mytvLight from "../../assets/icons/mytv-light.svg";
 import bangumiLight from "../../assets/icons/bangumi-light.svg";
+import studyLight from "../../assets/icons/study-light.svg";
+import wallpaperLight from "../../assets/icons/wallpaper-light.svg";
+import plazaLight from "../../assets/icons/plaza-light.svg";
 
 /** Stroke icons drawn in black: `Icon` tints them. */
 export const ICONS = {
@@ -89,6 +118,9 @@ export const ICONS = {
   comment: commentIcon,
   more: moreIcon,
   phone: phoneIcon,
+  "phone-wide": phoneWideIcon,
+  window: windowIcon,
+  grid: gridIcon,
   down: downIcon,
   refresh: refreshIcon,
   settings: settingsIcon,
@@ -112,6 +144,29 @@ export const ICONS = {
   loop: loopIcon,
   "frame-next": frameNextIcon,
   "frame-back": frameBackIcon,
+  eye: eyeIcon,
+  "eye-off": eyeOffIcon,
+  book: bookIcon,
+  cap: capIcon,
+  image: imageIcon,
+  shapes: shapesIcon,
+  radio: radioIcon,
+  news: newsIcon,
+  dice: diceIcon,
+  gamepad: gamepadIcon,
+  cloud: cloudIcon,
+  lock: lockIcon,
+  cast: castIcon,
+  link: linkIcon,
+  help: helpIcon,
+  sparkle: sparkleIcon,
+  trophy: trophyIcon,
+  bomb: bombIcon,
+  flag: flagIcon,
+  check: checkIcon,
+  up: upIcon,
+  chart: chartIcon,
+  star: starIcon,
 };
 
 export type IconName = keyof typeof ICONS;
@@ -131,4 +186,7 @@ export const PLACES: Record<string, { line: typeof bilibili; light: typeof bilib
   mylive: { line: liveIcon, light: liveLight },
   local: { line: filmIcon, light: localLight },
   mytv: { line: layersIcon, light: mytvLight },
+  study: { line: capIcon, light: studyLight },
+  wallpaper: { line: imageIcon, light: wallpaperLight },
+  plaza: { line: shapesIcon, light: plazaLight },
 };

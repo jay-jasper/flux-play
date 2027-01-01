@@ -1,87 +1,93 @@
-import { Image, Scroll, Text, View, signal, untracked } from "nsh";
-import { FileDialog } from "nsh/desktop";
-import { api, message } from "../bridge/engine";
-import { say } from "../stores/app";
+import { Image, List, Text, View, signal, untracked, windowSize, type ListRef } from "nsh";
+import { closeComic, comicImages, comicMode, comicPage, comicStart, comicTitle, setComicMode, showPage, turnComic, type ComicMode } from "../stores/comic";
 import { aurora, glass } from "../ui/glass";
 import { EDGE, LIGHTS, IconButton, Tabs, TextButton } from "../ui/kit";
+import { Scrubber } from "../ui/Scrubber";
+import { fileUrl } from "../utils/format";
 
-export const comicTitle = signal("");
-export const comicImages = signal<string[]>([]);
-const comicMode = signal<"strip" | "manga">("strip");
-const comicPage = signal(0);
-
-export async function openComicFolder() {
-  try {
-    const dir = await FileDialog.openFolder({ title: "选择漫画 / 图集文件夹", buttonLabel: "打开阅读" });
-    if (!dir) return;
-    const imgs = api.listComicImages(dir);
-    if (!imgs.length) return say("该文件夹内没有找到图片文件（jpg/png/webp/avif）");
-    comicTitle.set(dir.slice(dir.lastIndexOf("/") + 1) || "本地漫画");
-    comicImages.set(imgs);
-    comicPage.set(0);
-  } catch (e) {
-    say(message(e));
-  }
+/** Its height by its width, once it is loaded: long strips are read at full width. */
+const shapes = signal<Record<string, number>>({});
+function Strip(p: { path: () => string; width: () => number }) {
+  return (
+    <Image
+      src={fileUrl(p.path())}
+      onLoad={(e) => {
+        const { width, height } = e.size;
+        if (width > 0) shapes.update((all) => ({ ...all, [untracked(p.path)]: height / width }));
+      }}
+      style={{ width: p.width(), height: Math.round(p.width() * (shapes()[p.path()] ?? 1.4)), objectFit: "contain" }}
+    />
+  );
 }
 
-export function closeComic() {
-  comicImages.set([]);
-  comicTitle.set("");
-  comicPage.set(0);
-}
-
-/** Local Comic & Manga Reader: supports Webtoon vertical strip mode & Japanese RTL page-flip mode. */
+/** Reads a comic over everything: as one long strip, or page by page from right to left. */
 export function ComicReader() {
-  const imgs = () => comicImages();
-  const total = () => imgs().length;
-  const stepPage = (delta: number) => {
-    const next = Math.max(0, Math.min(total() - 1, untracked(comicPage) + delta));
-    comicPage.set(next);
+  const total = () => comicImages().length;
+  const width = () => Math.min(820, windowSize().width - 32);
+  let list: ListRef | null = null;
+  const jump = (to: number) => {
+    const page = Math.round(to);
+    showPage(page);
+    if (untracked(comicMode) === "strip") list?.scrollToIndex({ index: page, animated: false });
   };
 
   return (
-    <View style={{ ...aurora(), position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 85 }}>
+    <View testID="comic" style={{ ...aurora(), position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 85 }}>
       <View desktop={{ windowDrag: true }} class="flex-row items-center gap-2" style={{ height: 64, paddingLeft: LIGHTS, paddingRight: EDGE }}>
         <IconButton icon="back" label="退出漫画" onPress={closeComic} />
-        <Text class="flex-1 text-[14px] font-semibold text-foreground line-clamp-1">{`${comicTitle()}（共 ${total()} 页）`}</Text>
-        <Tabs
+        <Text class="flex-1 text-[14px] font-semibold text-foreground line-clamp-1">{comicTitle()}</Text>
+        <Text class="text-[13px] text-muted-foreground tabular-nums" style={{ flexShrink: 0 }}>{`第 ${comicPage() + 1} / ${total()} 页`}</Text>
+        <Tabs<ComicMode>
           items={[
-            { value: "strip", title: "韩漫条漫竖滑" },
-            { value: "manga", title: "日漫单页翻页" },
+            { value: "strip", title: "条漫" },
+            { value: "manga", title: "翻页" },
           ]}
           value={comicMode()}
-          onChange={(v) => comicMode.set(v as "strip" | "manga")}
+          onChange={setComicMode}
         />
       </View>
 
       {() =>
         comicMode() === "strip" ? (
-          <Scroll class="flex-1" contentStyle={{ alignItems: "center", paddingHorizontal: 16, paddingBottom: 48, gap: 4 }}>
-            {imgs().map((path) => (
-              <Image
-                src={`file://${path}`}
-                style={{ width: 820, maxWidth: "100%", height: 1120, objectFit: "contain", borderRadius: 4 }}
-              />
-            ))}
-          </Scroll>
+          <List
+            ref={(l: ListRef) => (list = l)}
+            testID="comic-strip"
+            class="flex-1"
+            each={comicImages()}
+            keyExtractor={(path) => path}
+            estimatedItemSize={Math.round(untracked(width) * 1.4)}
+            initialScrollIndex={untracked(comicStart)}
+            onViewableItemsChange={({ viewableItems }) => {
+              // The one that comes in from below is not read yet.
+              const first = viewableItems.reduce((least, v) => Math.min(least, v.index ?? least), Infinity);
+              if (Number.isFinite(first)) showPage(first);
+            }}
+            // The last page may be too low to ever reach the top.
+            loadMoreThreshold={0.05}
+            onLoadMore={() => setTimeout(() => showPage(untracked(total) - 1), 50)}
+            contentStyle={{ alignItems: "center", paddingBottom: 48 }}
+          >
+            {(path) => <Strip path={path} width={width} />}
+          </List>
         ) : (
-          <View class="flex-1 items-center justify-center" style={{ paddingHorizontal: 24, paddingBottom: 24, gap: 12 }}>
+          <View class="flex-1 items-center justify-center" style={{ paddingHorizontal: 24, paddingBottom: 12, gap: 12 }}>
             <View style={{ ...glass("sheet"), flex: 1, width: "100%", maxWidth: 920, borderRadius: 20, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
-              {imgs()[comicPage()] ? (
-                <Image
-                  src={`file://${imgs()[comicPage()]!}`}
-                  style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                />
+              {comicImages()[comicPage()] ? (
+                <Image src={fileUrl(comicImages()[comicPage()]!)} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
               ) : null}
             </View>
             <View class="flex-row items-center" style={{ gap: 12 }}>
-              <TextButton label="← 下一页 (日漫左翻)" disabled={comicPage() >= total() - 1} onPress={() => stepPage(1)} />
-              <Text class="text-[13px] text-muted-foreground tabular-nums">{`第 ${comicPage() + 1} / ${total()} 页`}</Text>
-              <TextButton label="上一页 (日漫右翻) →" disabled={comicPage() <= 0} onPress={() => stepPage(-1)} />
+              <TextButton label="← 下一页" disabled={comicPage() >= total() - 1} onPress={() => turnComic(1)} />
+              <TextButton label="上一页 →" disabled={comicPage() <= 0} onPress={() => turnComic(-1)} />
             </View>
           </View>
         )
       }
+      {total() > 1 ? (
+        <View class="flex-row" style={{ alignSelf: "center", width: width(), paddingBottom: 16 }}>
+          <Scrubber label="漫画页码" value={comicPage()} max={total() - 1} onSeek={jump} />
+        </View>
+      ) : null}
     </View>
   );
 }

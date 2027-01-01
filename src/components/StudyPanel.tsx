@@ -1,13 +1,16 @@
-import { Image, List, Scroll, Text, View, effect, signal, untracked } from "nsh";
+import { Image, List, Scroll, Text, View, cleanup, effect, signal, untracked } from "nsh";
 import { Button, Input } from "nsh/base";
 import { api, message, type Cue } from "../bridge/engine";
-import { askLineQuestion, evaluateShadowing, explainSubtitle, summarizeVideoSubtitles, translateSubtitleBatch, whisperKey, whisperLang, whisperModel, whisperUrl, type LineExplanation, type VideoSummary } from "../stores/ai";
+import { askLineQuestion, evaluateShadowing, explainSubtitle, summarizeVideoSubtitles, translateSubtitleBatch, type LineExplanation, type VideoSummary, type WordBreakdown } from "../stores/ai";
 import { save, saved, say } from "../stores/app";
 import * as player from "../stores/player";
 import * as study from "../stores/study";
 import { ShadowRecorder } from "./ShadowRecorder";
 import { FIELD, Spinner, Tabs, TextButton } from "../ui/kit";
-import { clock } from "../utils/format";
+import { transcribe, transcribing } from "../stores/asr";
+import { speak, speaking, stopVoice } from "../stores/voice";
+import { Answers, CardSound } from "../screens/StudyScreen";
+import { clock, fileUrl, likeness } from "../utils/format";
 
 type Tab = "lines" | "dictation" | "review" | "summary";
 
@@ -21,7 +24,6 @@ export function StudyPanel() {
   const followQ = signal("");
   const followA = signal("");
   const translating = signal("");
-  const transcribing = signal(false);
   const flipped = signal(false);
   const dictInput = signal("");
   const dictChecked = signal<{ ok: boolean; score: number; expected: string; coach?: string } | null>(null);
@@ -58,7 +60,7 @@ export function StudyPanel() {
 
   async function generateSummary() {
     const all = untracked(player.cues);
-    if (all.length === 0) return say("当前视频没有字幕，请先点击「Whisper 语音识别」或加载字幕");
+    if (all.length === 0) return say("当前视频没有字幕，请先载入字幕，或用 Whisper 听写");
     sumBusy.set(true);
     try {
       const res = await summarizeVideoSubtitles(untracked(player.item)?.title ?? "", all);
@@ -75,21 +77,36 @@ export function StudyPanel() {
     return player.cues().findIndex((c) => c.start_ms <= at && at < c.end_ms);
   };
 
-  // Single-sentence A-B loop & Auto-Pause at end of current cue
-  let lastPausedCueStart = -1;
+  // One line again and again, or a stop at the end of each. The line that was chosen is the one
+  // to repeat; once it is over, the stops go on with the lines that follow.
+  let stoppedAt = -1;
   effect(() => {
-    const posMs = (player.position() - player.subtitleShift()) * 1000;
+    const at = (player.position() - player.subtitleShift()) * 1000;
     if (player.paused()) return;
-    const all = player.cues();
-    if (all.length === 0) return;
-    const target = selected() ?? all.find((c) => c.start_ms <= posMs && posMs < c.end_ms + 250);
-    if (!target) return;
-    if (study.loopCue() && posMs >= target.end_ms - 80) {
-      player.seek(target.start_ms / 1000 + player.subtitleShift());
-    } else if (study.autoPause() && posMs >= target.end_ms - 80 && lastPausedCueStart !== target.start_ms) {
-      lastPausedCueStart = target.start_ms;
-      player.togglePlay();
+    if (study.loopCue()) {
+      const line = selected() ?? player.cues().find((c) => c.start_ms <= at && at < c.end_ms + 250);
+      if (line && at >= line.end_ms - 80) player.seek(line.start_ms / 1000 + player.subtitleShift());
+      return;
     }
+    if (!study.autoPause()) return;
+    const line = player.cues().find((c) => at >= c.end_ms - 80 && at < c.end_ms + 250);
+    if (!line || stoppedAt === line.start_ms) return;
+    stoppedAt = line.start_ms;
+    player.togglePlay();
+  });
+
+  /** The speed before the slow one of repeating after the line, which is no setting. */
+  let usual = 0;
+  function usualRate() {
+    if (usual) player.rate.set(usual);
+    usual = 0;
+  }
+  effect(() => {
+    if (!study.autoPause()) untracked(usualRate);
+  });
+  cleanup(() => {
+    usualRate();
+    stopVoice();
   });
 
   function jumpCue(delta: -1 | 1) {
@@ -99,7 +116,7 @@ export function StudyPanel() {
     const nextIdx = Math.max(0, Math.min(all.length - 1, (idx < 0 ? 0 : idx) + delta));
     const cue = all[nextIdx]!;
     selected.set(cue);
-    lastPausedCueStart = -1;
+    stoppedAt = -1;
     player.seek(cue.start_ms / 1000 + player.subtitleShift());
   }
 
@@ -115,12 +132,34 @@ export function StudyPanel() {
       const next = index + 1 < all.length ? all[index + 1]!.text : "";
       const title = untracked(player.item)?.title ?? "";
       const result = await explainSubtitle({ title, prev, line: cue.text, next });
-      exp.set(result);
+      if (untracked(selected) === cue) exp.set(result);
     } catch (e) {
-      err.set(message(e));
+      if (untracked(selected) === cue) err.set(message(e));
     } finally {
-      busy.set(false);
+      if (untracked(selected) === cue) busy.set(false);
     }
+  }
+
+  /** Makes a card of the line that is explained, or of one word in it. */
+  function mine(word?: WordBreakdown) {
+    const of = untracked(exp);
+    if (!of) return;
+    const at = untracked(player.position) * 1000;
+    const line = untracked(selected) ?? { start_ms: at, end_ms: at + 3000 };
+    const plays = untracked(player.playable);
+    // Subtitles that were moved stand elsewhere in the video.
+    const shift = untracked(player.subtitleShift);
+    void study.mineCard({
+      word,
+      exp: of,
+      animeTitle: untracked(player.item)?.title ?? "",
+      mediaUrl: plays && !plays.page ? plays.url : "",
+      startSec: Math.max(0, line.start_ms / 1000 + shift),
+      endSec: Math.max(0, line.end_ms / 1000 + shift),
+      platform: untracked(player.item)?.platform,
+      itemId: untracked(player.item)?.id,
+      episodeId: untracked(player.episodeId),
+    });
   }
 
   async function askMore() {
@@ -138,7 +177,7 @@ export function StudyPanel() {
 
   async function buildBilingual() {
     const all = untracked(player.cues);
-    if (all.length === 0) return say("当前视频没有字幕轨，请先在底部加载字幕或使用 AI 听译");
+    if (all.length === 0) return say("当前视频没有字幕轨，请先载入字幕，或用 Whisper 听写");
     const map: Record<string, string> = { ...untracked(study.bilingual) };
     const todo = all.filter((c) => !map[c.text]);
     if (todo.length === 0) return say("全集双语字幕已生成完毕");
@@ -162,28 +201,6 @@ export function StudyPanel() {
     }
   }
 
-  async function runWhisperAsr() {
-    const url = untracked(player.playable)?.url;
-    if (!url || untracked(player.playable)?.page) return say("当前视频不支持语音提取");
-    transcribing.set(true);
-    try {
-      say("正在用 FFmpeg 抽取语音轨并提交 Whisper 识别…");
-      const generated = await api.transcribeAudio(
-        url,
-        untracked(whisperUrl),
-        untracked(whisperKey),
-        untracked(whisperModel),
-        untracked(whisperLang),
-      );
-      player.cues.set(generated);
-      say(`AI 听译完成：生成 ${generated.length} 句时间轴字幕`);
-    } catch (e) {
-      say(message(e));
-    } finally {
-      transcribing.set(false);
-    }
-  }
-
   function startShadowing() {
     const all = untracked(player.cues);
     const idx = currentIdx();
@@ -192,10 +209,12 @@ export function StudyPanel() {
     selected.set(cue);
     study.loopCue.set(false);
     study.autoPause.set(true);
-    player.setRate(0.8);
+    if (!usual) usual = untracked(player.rate);
+    player.rate.set(0.8);
+    stoppedAt = -1;
     player.seek(cue.start_ms / 1000 + player.subtitleShift());
     if (untracked(player.paused)) player.togglePlay();
-    say("影子跟读模式：0.8× 播完当前句自动暂停，请大声跟读");
+    say("放慢到 0.8 倍，每句放完会停下，跟着读");
   }
 
   function checkDictation() {
@@ -207,13 +226,12 @@ export function StudyPanel() {
     const a = norm(untracked(dictInput));
     const b = norm(cue.text);
     if (!b) return;
-    let hits = 0;
-    for (const ch of a) if (b.includes(ch)) hits++;
-    const score = Math.min(100, Math.round((hits / Math.max(b.length, a.length, 1)) * 100));
+    const score = Math.round(likeness(a, b) * 100);
     dictChecked.set({ ok: a === b || score >= 85, score, expected: cue.text });
-    void evaluateShadowing(cue.text, untracked(dictInput))
-      .then((coach) => dictChecked.update((d) => (d ? { ...d, coach } : d)))
-      .catch(() => undefined);
+    void evaluateShadowing(cue.text, untracked(dictInput)).then(
+      (coach) => dictChecked.update((d) => (d?.expected === cue.text ? { ...d, coach } : d)),
+      (e) => dictChecked.update((d) => (d?.expected === cue.text ? { ...d, coach: `没有点评：${message(e)}` } : d)),
+    );
   }
 
   const due = () => study.dueCards();
@@ -251,7 +269,7 @@ export function StudyPanel() {
                 <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 6 }}>
                   <View class="flex-row items-center justify-between">
                     <Text class="text-[13px] font-semibold text-foreground">核心摘要</Text>
-                    <TextButton label="🔊 朗读" onPress={() => api.nativeTtsSpeak(vidSummary()!.summary, "zh")} />
+                    <TextButton label={speaking() ? "停止" : "朗读"} onPress={() => (speaking() ? stopVoice() : void speak(vidSummary()!.summary, "zh"))} />
                   </View>
                   <Text class="text-[13px] text-foreground" style={{ lineHeight: 20, userSelect: "text" }}>{vidSummary()!.summary}</Text>
                 </View>
@@ -351,23 +369,19 @@ export function StudyPanel() {
               return (
                 <View class="bg-muted rounded-2xl" style={{ padding: 16, gap: 10 }}>
                   {card.screenshotPath ? (
-                    <Image src={`file://${card.screenshotPath}`} style={{ width: "100%", height: 150, borderRadius: 12, objectFit: "cover" }} />
+                    <Image src={fileUrl(card.screenshotPath)} style={{ width: "100%", height: 150, borderRadius: 12, objectFit: "cover" }} />
                   ) : null}
                   <Text class="text-[18px] font-bold text-foreground">{card.word}</Text>
                   <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>{card.sentence}</Text>
                   <Text class="text-[11px] text-muted-foreground">{card.animeTitle}</Text>
+                  <CardSound card={card} />
                   {flipped() ? (
                     <View class="border-t border-border" style={{ paddingTop: 10, gap: 6 }}>
                       {card.reading ? <Text class="text-[13px] text-primary font-medium">{card.reading}</Text> : null}
                       <Text class="text-[14px] text-foreground font-semibold">{card.meaning}</Text>
                       <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{card.translation}</Text>
                       {card.grammar ? <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{`语法：${card.grammar}`}</Text> : null}
-                      <View class="flex-row" style={{ gap: 6, marginTop: 8 }}>
-                        <TextButton label="重来" onPress={() => (study.reviewCard(card.id, 0), flipped.set(false))} />
-                        <TextButton label="困难" onPress={() => (study.reviewCard(card.id, 3), flipped.set(false))} />
-                        <TextButton kind="primary" label="良好" onPress={() => (study.reviewCard(card.id, 4), flipped.set(false))} />
-                        <TextButton label="简单" onPress={() => (study.reviewCard(card.id, 5), flipped.set(false))} />
-                      </View>
+                      <Answers card={card} onDone={() => flipped.set(false)} />
                     </View>
                   ) : (
                     <TextButton kind="primary" label="显示答案" onPress={() => flipped.set(true)} />
@@ -408,39 +422,8 @@ export function StudyPanel() {
                     {exp()!.grammar ? <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{`语法：${exp()!.grammar}`}</Text> : null}
                     {exp()!.note ? <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>{exp()!.note}</Text> : null}
                     <View class="flex-row flex-wrap" style={{ gap: 6, marginTop: 4 }}>
-                      {exp()!.words.map((w) => (
-                        <TextButton
-                          label={`+ ${w.word}${w.level ? ` (${w.level})` : ""}`}
-                          onPress={() => {
-                            const c = untracked(selected);
-                            void study.mineCard({
-                              word: w,
-                              exp: untracked(exp)!,
-                              animeTitle: untracked(player.item)?.title ?? "",
-                              mediaUrl: untracked(player.playable)?.url ?? "",
-                              startSec: (c?.start_ms ?? untracked(player.position) * 1000) / 1000,
-                              endSec: (c?.end_ms ?? (untracked(player.position) + 3) * 1000) / 1000,
-                              platform: untracked(player.item)?.platform,
-                              itemId: untracked(player.item)?.id,
-                              episodeId: untracked(player.episodeId),
-                            });
-                          }}
-                        />
-                      ))}
-                      <TextButton
-                        kind="primary"
-                        label="整句制卡"
-                        onPress={() => {
-                          const c = untracked(selected);
-                          void study.mineCard({
-                            exp: untracked(exp)!,
-                            animeTitle: untracked(player.item)?.title ?? "",
-                            mediaUrl: untracked(player.playable)?.url ?? "",
-                            startSec: (c?.start_ms ?? untracked(player.position) * 1000) / 1000,
-                            endSec: (c?.end_ms ?? (untracked(player.position) + 3) * 1000) / 1000,
-                          });
-                        }}
-                      />
+                      {exp()!.words.map((w) => <TextButton label={`+ ${w.word}${w.level ? ` (${w.level})` : ""}`} onPress={() => mine(w)} />)}
+                      <TextButton kind="primary" label="整句制卡" onPress={() => mine()} />
                     </View>
                     <View class="flex-row items-center gap-2" style={{ marginTop: 6 }}>
                       <Input class={FIELD} accessibilityLabel="追问 AI" placeholder="追问这句的用法或语气…" value={followQ()} onChange={(e) => followQ.set(e.value)} onSubmit={() => void askMore()} />
@@ -456,13 +439,13 @@ export function StudyPanel() {
               player.cues().length === 0 ? (
                 <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 10 }}>
                   <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18 }}>
-                    当前视频还没有字幕。你可以加载本地 .srt/.ass 字幕，或直接用 Whisper AI 听译生肉生成时间轴字幕：
+                    当前视频还没有字幕。你可以加载本地 .srt/.ass 字幕，或把声音发给你在设置里选的 Whisper 服务，听写出字幕：
                   </Text>
                   <TextButton
                     kind="primary"
-                    label={transcribing() ? "正在提取语音并识别…" : "AI 听译生肉字幕（Whisper）"}
+                    label={transcribing() ? "正在听写，长视频要等几分钟" : "听写出字幕（Whisper）"}
                     disabled={transcribing()}
-                    onPress={() => void runWhisperAsr()}
+                    onPress={() => void transcribe()}
                   />
                 </View>
               ) : (
@@ -480,7 +463,7 @@ export function StudyPanel() {
                       >
                         <View class="flex-row items-center" style={{ gap: 6 }}>
                           <Text class="text-[10px] text-muted-foreground tabular-nums">{clock(c().start_ms / 1000)}</Text>
-                          {savedHits().length > 0 ? <Text class="text-[10px] text-primary">{`★ ${savedHits().join(" · ")}`}</Text> : null}
+                          {savedHits().length > 0 ? <Text class="text-[10px] text-primary">{`已收藏：${savedHits().join(" · ")}`}</Text> : null}
                         </View>
                         <Text class="text-[12px] text-foreground line-clamp-2">{c().text}</Text>
                         {zh() ? <Text class="text-[11px] text-muted-foreground line-clamp-1">{zh()}</Text> : null}

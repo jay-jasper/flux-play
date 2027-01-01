@@ -16,18 +16,12 @@ export const zoom = signal(1);
 export const mirrored = signal(false);
 /** A quarter turn each. */
 export const turns = signal(0);
-/** Anime4K / crisp upscale contrast & edge enhancement toggle. */
-export const anime4k = signal(false);
-/** Voice clarity boost & smart silence skip toggles. */
-export const voiceBoost = signal(false);
-export const silenceSkip = signal(false);
-export const pictureChanged = computed(() => brightness() !== 1 || zoom() !== 1 || mirrored() || turns() !== 0 || anime4k());
+export const pictureChanged = computed(() => brightness() !== 1 || zoom() !== 1 || mirrored() || turns() !== 0);
 export function resetPicture() {
   brightness.set(1);
   zoom.set(1);
   mirrored.set(false);
   turns.set(0);
-  anime4k.set(false);
 }
 
 /** How a picture of `shape` in a room is turned, mirrored and enlarged; a quarter turn is made to fit again. */

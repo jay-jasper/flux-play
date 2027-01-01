@@ -1,13 +1,15 @@
-import { Image, List, Scroll, Text, View, signal, untracked, windowSize } from "nsh";
-import { Button, Input } from "nsh/base";
-import { api, message, type GrowthReport } from "../bridge/engine";
+import { Image, List, Text, View, signal, untracked, windowSize } from "nsh";
+import { Input } from "nsh/base";
+import { api, message, type GrowthReport, type StudyCard } from "../bridge/engine";
 import { computeAchievements } from "../stores/achievements";
 import { roleplayDialogue } from "../stores/ai";
 import { save, saved, say } from "../stores/app";
 import { openVideo } from "../stores/player";
 import * as study from "../stores/study";
+import { playClip, speak, speaking, stopVoice } from "../stores/voice";
 import { glass } from "../ui/glass";
-import { BOTTOM, FIELD, Header, Tabs, TextButton, roomLeft, roomRight, underHeader } from "../ui/kit";
+import { Column, FIELD, Header, Icon, Tabs, TextButton, roomLeft, roomRight } from "../ui/kit";
+import { fileUrl } from "../utils/format";
 
 type Mode = "review" | "deck" | "roleplay" | "report" | "quiz";
 
@@ -18,7 +20,80 @@ interface ChatTurn {
   feedback?: string;
 }
 
-/** Dedicated Language Learning Center: daily streak dashboard, full-screen SM-2 multimedia review, AI roleplay coach, and vocabulary deck. */
+const PANEL = () => ({ ...glass("panel"), borderRadius: 24, padding: 24, gap: 14 });
+
+function Empty(p: { title: string; detail: string }) {
+  return (
+    <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 40, gap: 10 }}>
+      <Text class="text-[17px] font-semibold text-foreground">{p.title}</Text>
+      <Text class="text-[13px] text-muted-foreground text-center" style={{ lineHeight: 20 }}>{p.detail}</Text>
+    </View>
+  );
+}
+
+function Stat(p: { title: string; value: string; accent?: boolean }) {
+  return (
+    <View class="flex-1" style={{ ...glass("panel"), borderRadius: 20, padding: 16, gap: 4 }}>
+      <Text class="text-[12px] text-muted-foreground">{p.title}</Text>
+      <Text class={`text-[24px] font-bold tabular-nums ${p.accent ? "text-primary" : "text-foreground"}`}>{p.value}</Text>
+    </View>
+  );
+}
+
+/** Hears a card: its line as it was spoken in the video, and read by the system. */
+export function CardSound(p: { card: StudyCard }) {
+  return (
+    <View class="flex-row" style={{ gap: 8 }}>
+      {speaking() ? <TextButton label="停止声音" shown="停止" onPress={stopVoice} /> : null}
+      {p.card.audioPath ? <TextButton label="听原声" onPress={() => playClip(p.card.audioPath)} /> : null}
+      <TextButton label="系统朗读" onPress={() => void speak(p.card.sentence || p.card.word, study.languageOf(p.card))} />
+    </View>
+  );
+}
+
+/** How well it was known, and when it comes again for each answer. */
+export function Answers(p: { card: StudyCard; onDone: () => void }) {
+  const choices: [study.Known, string][] = [[0, "重来"], [3, "困难"], [4, "良好"], [5, "简单"]];
+  return (
+    <View class="flex-row flex-wrap" style={{ gap: 8, marginTop: 10 }}>
+      {choices.map(([known, title]) => (
+        <TextButton
+          kind={known === 4 ? "primary" : undefined}
+          label={title}
+          shown={`${title}（${study.comesBack(p.card, known)}）`}
+          onPress={() => {
+            stopVoice();
+            study.reviewCard(p.card.id, known);
+            p.onDone();
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+function shuffled<T>(all: T[]): T[] {
+  const out = [...all];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j]!, out[i]!];
+  }
+  return out;
+}
+
+interface Question {
+  card: StudyCard;
+  options: string[];
+}
+/** A word and what it may mean, one of them right. */
+function question(before?: string): Question | null {
+  const all = shuffled(untracked(study.cards).filter((c) => c.meaning));
+  const card = all.find((c) => c.id !== before) ?? all[0];
+  const others = [...new Set(all.map((c) => c.meaning))].filter((m) => m !== card?.meaning).slice(0, 3);
+  return card && others.length > 0 ? { card, options: shuffled([card.meaning, ...others]) } : null;
+}
+
+/** The cards that are due, a talk with the AI, a small game, what was learned, and all the cards. */
 export function StudyScreen() {
   const mode = signal<Mode>("review");
   const flipped = signal(false);
@@ -28,520 +103,293 @@ export function StudyScreen() {
   const rpBusy = signal(false);
   const report = signal<GrowthReport | null>(null);
   const vaultDir = signal(saved("obsidian_vault_dir") || "");
-  const localAi = signal(api.detectLocalAi());
-  const quizIdx = signal(0);
-  const quizScore = signal(0);
-  const quizCombo = signal(0);
-  const quizPicked = signal("");
+  const asked = signal<Question | null>(null);
+  const score = signal(0);
+  const combo = signal(0);
+  const picked = signal("");
 
-  function quizQuestion() {
-    const all = study.cards();
-    if (all.length < 2) return null;
-    const target = all[quizIdx() % all.length]!;
-    const distractors = all
-      .filter((c) => c.id !== target.id)
-      .slice(0, 3)
-      .map((c) => c.meaning || c.animeTitle || c.word);
-    const correct = target.meaning || target.animeTitle || target.word;
-    const options = [correct, ...distractors].sort((a, b) => a.localeCompare(b));
-    return { target, correct, options };
+  function next() {
+    stopVoice();
+    asked.set(question(untracked(asked)?.card.id));
+    picked.set("");
   }
 
-  function answerQuiz(opt: string, correct: string) {
-    if (untracked(quizPicked)) return;
-    quizPicked.set(opt);
-    if (opt === correct) {
-      quizScore.update((s) => s + 10 + untracked(quizCombo) * 2);
-      quizCombo.update((c) => c + 1);
-      say("回答正确！连击 +1");
-    } else {
-      quizCombo.set(0);
-      say(`正确答案：${correct}`);
-    }
+  function answer(option: string) {
+    const q = untracked(asked);
+    if (!q || untracked(picked)) return;
+    picked.set(option);
+    if (option !== q.card.meaning) return combo.set(0);
+    score.update((s) => s + 10 + untracked(combo) * 2);
+    combo.update((c) => c + 1);
   }
 
   function refreshReport() {
     try {
-      report.set(api.growthReport());
-    } catch {
-      report.set(null);
+      report.set(api.growthReport(study.today(), -new Date().getTimezoneOffset()));
+    } catch (e) {
+      say(message(e));
     }
   }
 
-  function exportReportToObsidian() {
-    const r = untracked(report) ?? api.growthReport();
-    const v = untracked(vaultDir).trim();
-    if (!v) return say("请先填写 Obsidian Vault 目录路径");
-    save("obsidian_vault_dir", v);
-    const md = [
-      "# FluxPlay 观影与外语学习成长报告",
+  function exportReport() {
+    const r = untracked(report);
+    const vault = untracked(vaultDir).trim();
+    if (!r) return;
+    if (!vault) return say("请先填写 Obsidian 笔记库的文件夹");
+    const text = [
+      "# FluxPlay 观影与外语学习报告",
       "",
-      `- 累计观影时长：**${r.watch_hours} 小时**（共 ${r.history_count} 条记录，收藏 ${r.favorites_count} 部）`,
-      `- 连续学习打卡：**${r.streak} 天**（今日复习 ${r.today_count} 词）`,
-      `- 生词掌握进度：**${r.mastered_cards} / ${r.total_cards}** 张已稳固掌握`,
+      `- 看过的进度合计：**${r.watch_hours} 小时**（${r.history_count} 条记录，收藏 ${r.favorites_count} 部）`,
+      `- 连续学习：**${r.streak} 天**（今天复习 ${r.today_count} 词）`,
+      `- 已经记牢：**${r.mastered_cards} / ${r.total_cards}** 张`,
       "",
-      "## 常看平台分布",
-      ...r.top_platforms.map((p) => `- ${p.name}：${p.count} 次`),
+      "## 常看的平台",
+      ...r.top_platforms.map((p) => `- ${p.name}：${p.count} 部`),
     ].join("\n");
     try {
-      const p = api.exportObsidianNote(v, "观影与学习成长报告", md);
-      say(`已导出到 Obsidian：${p}`);
+      const file = api.exportObsidianNote(vault, "观影与学习成长报告", text);
+      save("obsidian_vault_dir", vault);
+      say(`已写入 ${file}`);
     } catch (e) {
       say(message(e));
     }
   }
 
   const rpWords = () => study.cards().slice(0, 5).map((c) => c.word);
-
-  async function startRoleplay() {
-    rpMsgs.set([]);
+  async function talk(history: ChatTurn[]) {
     rpBusy.set(true);
     try {
-      const res = await roleplayDialogue(rpWords(), []);
-      rpMsgs.set([{ role: "assistant", content: res.reply, translation: res.translation, feedback: res.feedback }]);
+      const res = await roleplayDialogue(untracked(rpWords), history.map((m) => ({ role: m.role, content: m.content })));
+      rpMsgs.set([...history, { role: "assistant", content: res.reply, translation: res.translation, feedback: res.feedback }]);
     } catch (e) {
-      say(`AI 陪练启动失败：${message(e)}`);
+      say(`AI 没有回答：${message(e)}`);
     } finally {
       rpBusy.set(false);
     }
   }
-
-  async function sendRoleplay() {
+  function startTalk() {
+    rpMsgs.set([]);
+    void talk([]);
+  }
+  function sendTalk() {
     const text = untracked(rpInput).trim();
     if (!text || untracked(rpBusy)) return;
     rpInput.set("");
-    const nextHist: ChatTurn[] = [...untracked(rpMsgs), { role: "user", content: text }];
-    rpMsgs.set(nextHist);
-    rpBusy.set(true);
-    try {
-      const res = await roleplayDialogue(
-        rpWords(),
-        nextHist.map((m) => ({ role: m.role, content: m.content })),
-      );
-      rpMsgs.update((list) => [
-        ...list,
-        { role: "assistant", content: res.reply, translation: res.translation, feedback: res.feedback },
-      ]);
-    } catch (e) {
-      say(`回复失败：${message(e)}`);
-    } finally {
-      rpBusy.set(false);
-    }
+    const history: ChatTurn[] = [...untracked(rpMsgs), { role: "user", content: text }];
+    rpMsgs.set(history);
+    void talk(history);
   }
 
   const width = () => Math.min(920, windowSize().width - roomLeft() - roomRight());
   const due = () => study.dueCards();
-  const top = () => due()[0] ?? null;
   const filtered = () => {
     const q = filter().trim().toLowerCase();
-    const all = study.cards();
-    if (!q) return all;
-    return all.filter(
-      (c) =>
-        c.word.toLowerCase().includes(q) ||
-        c.sentence.toLowerCase().includes(q) ||
-        c.meaning.toLowerCase().includes(q) ||
-        c.animeTitle.toLowerCase().includes(q),
-    );
+    return q ? study.cards().filter((c) => [c.word, c.sentence, c.meaning, c.animeTitle].some((t) => t.toLowerCase().includes(q))) : study.cards();
   };
 
-  function jumpToSource(card: study.StudyCard) {
+  function jumpToSource(card: StudyCard) {
     if (!card.platform || !card.itemId) return;
     openVideo(
-      [
-        {
-          id: card.itemId,
-          platform: card.platform,
-          title: card.animeTitle || card.word,
-          author: "",
-          author_id: "",
-          cover_url: card.screenshotPath ? `file://${card.screenshotPath}` : "",
-          duration_secs: 0,
-          like_count: 0,
-          comment_count: 0,
-          tags: [],
-          episode_count: null,
-        },
-      ],
+      [{ id: card.itemId, platform: card.platform, title: card.animeTitle || card.word, author: "", author_id: "", cover_url: "", duration_secs: 0, like_count: 0, comment_count: 0, tags: [], episode_count: null }],
       0,
       { episode: card.episodeId, seconds: card.atSeconds ?? 0 },
     );
   }
 
+  const review = () => {
+    const card = due()[0];
+    if (!card) return <Empty title="现在没有要复习的卡片" detail="看视频时打开播放器的「AI 学」，点一句台词就能做成卡片。到了复习时间，卡片会自己出现在这里。" />;
+    return (
+      <View style={PANEL()}>
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[12px] text-muted-foreground">{`${card.animeTitle || "生词卡片"}${card.level ? ` · ${card.level}` : ""}`}</Text>
+          {card.platform && card.itemId ? <TextButton label="回看原片" onPress={() => jumpToSource(card)} /> : null}
+        </View>
+        {card.screenshotPath ? <Image src={fileUrl(card.screenshotPath)} style={{ width: "100%", height: 260, borderRadius: 16, objectFit: "cover" }} /> : null}
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[26px] font-bold text-foreground">{card.word}</Text>
+          <CardSound card={card} />
+        </View>
+        <Text class="text-[16px] text-foreground" style={{ lineHeight: 24 }}>{card.sentence}</Text>
+        {flipped() ? (
+          <View class="border-t border-border" style={{ paddingTop: 14, gap: 8 }}>
+            {card.reading ? <Text class="text-[15px] text-primary font-semibold">{card.reading}</Text> : null}
+            <Text class="text-[18px] font-semibold text-foreground">{card.meaning}</Text>
+            <Text class="text-[14px] text-muted-foreground" style={{ lineHeight: 22 }}>{card.translation}</Text>
+            {card.grammar ? <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>{`语法：${card.grammar}`}</Text> : null}
+            <Answers card={card} onDone={() => flipped.set(false)} />
+          </View>
+        ) : (
+          <View class="flex-row" style={{ marginTop: 8 }}>
+            <TextButton kind="primary" label="显示答案" onPress={() => flipped.set(true)} />
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const roleplay = () => (
+    <View style={PANEL()}>
+      <View class="flex-row items-center justify-between" style={{ gap: 12 }}>
+        <View class="flex-1" style={{ gap: 2 }}>
+          <Text class="text-[16px] font-semibold text-foreground">AI 情景对话</Text>
+          <Text class="text-[12px] text-muted-foreground">{rpWords().length > 0 ? `会用到的生词：${rpWords().join(" · ")}` : "还没有生词卡，先聊日常话题"}</Text>
+        </View>
+        <TextButton kind="primary" label={rpBusy() ? "正在想" : rpMsgs().length > 0 ? "重新开始" : "开始对话"} disabled={rpBusy()} onPress={startTalk} />
+      </View>
+      <View style={{ gap: 10 }}>
+        {rpMsgs().map((m) => (
+          <View class={m.role === "user" ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"} style={{ padding: 12, gap: 4 }}>
+            <Text class="text-[11px] font-semibold text-muted-foreground">{m.role === "user" ? "你" : "AI 伙伴"}</Text>
+            <Text class="text-[14px] text-foreground" style={{ lineHeight: 22, userSelect: "text" }}>{m.content}</Text>
+            {m.translation ? <Text class="text-[12px] text-muted-foreground">{`译：${m.translation}`}</Text> : null}
+            {m.feedback ? <Text class="text-[12px] text-primary">{`点评：${m.feedback}`}</Text> : null}
+          </View>
+        ))}
+      </View>
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        <Input class={FIELD} accessibilityLabel="输入外语回复" placeholder="用上面的生词回一句…" value={rpInput()} onChange={(e) => rpInput.set(e.value)} onSubmit={sendTalk} />
+        <TextButton kind="primary" label="发送" disabled={rpBusy()} onPress={sendTalk} />
+      </View>
+    </View>
+  );
+
+  const quiz = () => {
+    const q = asked();
+    if (!q) return <Empty title="至少要有 2 张意思不同的生词卡" detail="看视频时用播放器的「AI 学」多攒几张，再回来玩。" />;
+    return (
+      <View style={PANEL()}>
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[15px] font-semibold text-foreground tabular-nums">{`得分 ${score()} · 连对 ${combo()}`}</Text>
+          <TextButton kind="primary" label="下一题" onPress={next} />
+        </View>
+        {q.card.screenshotPath ? <Image src={fileUrl(q.card.screenshotPath)} style={{ width: "100%", height: 210, borderRadius: 16, objectFit: "cover" }} /> : null}
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[22px] font-bold text-primary">{q.card.word}</Text>
+          <CardSound card={q.card} />
+        </View>
+        <Text class="text-[15px] text-foreground" style={{ lineHeight: 22 }}>{q.card.sentence || `出自：${q.card.animeTitle}`}</Text>
+        <View style={{ gap: 8 }}>
+          {q.options.map((option) => (
+            <TextButton
+              icon={picked() && option === q.card.meaning ? "check" : undefined}
+              kind={picked() ? (option === q.card.meaning ? "primary" : picked() === option ? "danger" : undefined) : undefined}
+              label={option}
+              onPress={() => answer(option)}
+            />
+          ))}
+        </View>
+      </View>
+    );
+  };
+
+  const growth = () => {
+    const r = report();
+    if (!r) return <Empty title="报告没能生成" detail="切换到别的页再回来试一次。" />;
+    const most = Math.max(1, ...r.heatmap_28d);
+    const badges = computeAchievements(r);
+    const tools = api.detectLocalAi();
+    return (
+      <View style={PANEL()}>
+        <View class="flex-row" style={{ gap: 10 }}>
+          {([["看过的进度合计", `${r.watch_hours} 小时`], ["已经记牢", `${r.mastered_cards} / ${r.total_cards}`], ["收藏 / 历史", `${r.favorites_count} / ${r.history_count}`]] as const).map(([title, value]) => (
+            <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
+              <Text class="text-[11px] text-muted-foreground">{title}</Text>
+              <Text class="text-[20px] font-bold text-foreground tabular-nums">{value}</Text>
+            </View>
+          ))}
+        </View>
+        <View style={{ gap: 8 }}>
+          <Text class="text-[13px] font-semibold text-foreground">最近 28 天看过的和新做的卡片</Text>
+          <View class="flex-row flex-wrap" style={{ gap: 6 }}>
+            {r.heatmap_28d.map((n) => (
+              <View style={{ width: 22, height: 22, borderRadius: 6, backgroundColor: `rgba(56, 189, 248, ${(n === 0 ? 0.1 : Math.min(1, 0.25 + (n / most) * 0.75)).toFixed(2)})` }} />
+            ))}
+          </View>
+        </View>
+        <View style={{ gap: 8 }}>
+          <Text class="text-[13px] font-semibold text-foreground">{`徽章（${badges.filter((b) => b.unlocked).length} / ${badges.length}）`}</Text>
+          <View class="flex-row flex-wrap" style={{ gap: 8 }}>
+            {badges.map((b) => (
+              <View class={b.unlocked ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"} style={{ width: "31%", padding: 10, gap: 2, opacity: b.unlocked ? 1 : 0.48 }}>
+                <View class="flex-row items-center" style={{ gap: 6 }}><Icon name={b.icon} size={16} tone={b.unlocked ? "accent" : "muted"} /><Text class="text-[14px] font-semibold text-foreground">{b.title}</Text></View>
+                <Text class="text-[11px] text-muted-foreground">{b.desc}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+        <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+          <Text class="text-[13px] font-semibold text-foreground">这台电脑上可以离线用的</Text>
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 18, userSelect: "text" }}>
+            {`系统朗读：${tools.has_tts ? "可以用" : "没有找到"}\nOllama：${tools.has_ollama ? "已安装" : `没有安装（${tools.ollama_install}）`}\nwhisper.cpp：${tools.has_whisper ? "已安装，要自己先启动它的服务" : `没有安装（${tools.whisper_install}）`}`}
+          </Text>
+        </View>
+        <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
+          <Text class="text-[13px] font-semibold text-foreground">写入 Obsidian</Text>
+          <View class="flex-row items-center" style={{ gap: 8 }}>
+            <Input class={FIELD} accessibilityLabel="Obsidian 笔记库文件夹" placeholder="笔记库文件夹的完整路径" value={vaultDir()} onChange={(e) => vaultDir.set(e.value)} />
+            <TextButton kind="primary" label="写入报告" onPress={exportReport} />
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  const deck = () => (
+    <View style={PANEL()}>
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        <Input class={FIELD} accessibilityLabel="搜索生词" placeholder="搜单词、台词、意思或片名…" value={filter()} onChange={(e) => filter.set(e.value)} />
+        <TextButton label={study.ankiBusy() ? "正在同步" : "同步到 Anki"} disabled={study.ankiBusy()} onPress={() => void study.syncAllToAnki()} />
+        <TextButton label="导出 TSV" onPress={() => void study.exportCardsTsv()} />
+      </View>
+      <List style={{ height: Math.min(8, Math.max(1, filtered().length)) * 78 }} each={filtered()} keyExtractor={(c) => c.id} estimatedItemSize={76} contentStyle={{ gap: 8 }}>
+        {(c) => (
+          <View class="flex-row items-center bg-muted rounded-2xl" style={{ padding: 12, gap: 12 }}>
+            <View class="flex-1" style={{ minWidth: 0, gap: 2 }}>
+              <View class="flex-row items-center" style={{ gap: 8 }}>
+                <Text class="text-[15px] font-semibold text-foreground">{c().word}</Text>
+                {c().reading ? <Text class="text-[12px] text-primary">{c().reading}</Text> : null}
+                {c().level ? <Text class="text-[11px] text-muted-foreground">{c().level}</Text> : null}
+              </View>
+              <Text class="text-[13px] text-foreground line-clamp-1">{c().meaning}</Text>
+              <Text class="text-[12px] text-muted-foreground line-clamp-1">{c().sentence}</Text>
+            </View>
+            {c().platform && c().itemId ? <TextButton label="原片" onPress={() => jumpToSource(untracked(c))} /> : null}
+            <TextButton label={`删除 ${c().word}`} shown="删除" onPress={() => study.removeCard(untracked(c).id)} />
+          </View>
+        )}
+      </List>
+    </View>
+  );
+
   return (
     <View class="flex-1 items-center" style={{ paddingLeft: roomLeft(), paddingRight: roomRight() }}>
       <Header title="AI 外语学习中心" />
-      <Scroll class="flex-1" style={{ width: width() }} contentStyle={{ paddingTop: underHeader(), paddingBottom: BOTTOM, gap: 16 }}>
+      <Column width={width()}>
         <View class="flex-row" style={{ gap: 12 }}>
-          <View class="flex-1" style={{ ...glass("panel"), borderRadius: 20, padding: 16, gap: 4 }}>
-            <Text class="text-[12px] text-muted-foreground">连续学习</Text>
-            <Text class="text-[24px] font-bold text-primary tabular-nums">{`${study.studyLog().streak} 天`}</Text>
-          </View>
-          <View class="flex-1" style={{ ...glass("panel"), borderRadius: 20, padding: 16, gap: 4 }}>
-            <Text class="text-[12px] text-muted-foreground">今日已复习</Text>
-            <Text class="text-[24px] font-bold text-foreground tabular-nums">{`${study.studyLog().todayCount} 词`}</Text>
-          </View>
-          <View class="flex-1" style={{ ...glass("panel"), borderRadius: 20, padding: 16, gap: 4 }}>
-            <Text class="text-[12px] text-muted-foreground">待复习 / 总词汇</Text>
-            <Text class="text-[24px] font-bold text-foreground tabular-nums">{`${due().length} / ${study.cards().length}`}</Text>
-          </View>
+          <Stat accent title="连续学习" value={`${study.studyLog().streak} 天`} />
+          <Stat title="今天复习" value={`${study.studyLog().todayCount} 词`} />
+          <Stat title="待复习 / 全部" value={`${due().length} / ${study.cards().length}`} />
         </View>
-
-        <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-          <Tabs
-            items={[
-              { value: "review", title: due().length > 0 ? `开始复习 (${due().length})` : "开始复习" },
-              { value: "roleplay", title: "AI 口语陪练" },
-              { value: "quiz", title: "🎮 猜番挑战" },
-              { value: "report", title: "成长报告" },
-              { value: "deck", title: `全部生词 (${study.cards().length})` },
-            ]}
-            value={mode()}
-            onChange={(v) => {
-              mode.set(v as Mode);
-              flipped.set(false);
-              if (v === "report") refreshReport();
-            }}
-          />
-          <View class="flex-row" style={{ gap: 8 }}>
-            <TextButton label="同步到 Anki" onPress={() => void study.syncAllToAnki()} />
-            <TextButton label="导出 Anki TSV" onPress={() => void study.exportCardsTsv()} />
-          </View>
-        </View>
-
-        {() =>
-          mode() === "review" ? (
-            (() => {
-              const card = top();
-              if (!card) {
-                return (
-                  <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 40, gap: 10 }}>
-                    <Text class="text-[18px] font-semibold text-foreground">今日待复习卡片已全部完成</Text>
-                    <Text class="text-[13px] text-muted-foreground text-center">
-                      看番或看 YouTube 时打开播放器「AI 学」抽屉，点击任意台词即可一键截取画面与原声制作闪卡。
-                    </Text>
-                  </View>
-                );
-              }
-              return (
-                <View style={{ ...glass("panel"), borderRadius: 24, padding: 24, gap: 14 }}>
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[12px] text-muted-foreground">{`${card.animeTitle || "生词卡片"}${card.level ? ` · ${card.level}` : ""}`}</Text>
-                    {card.platform && card.itemId ? (
-                      <TextButton label="回看原片" onPress={() => jumpToSource(card)} />
-                    ) : null}
-                  </View>
-                  {card.screenshotPath ? (
-                    <Image src={`file://${card.screenshotPath}`} style={{ width: "100%", height: 260, borderRadius: 16, objectFit: "cover" }} />
-                  ) : null}
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[26px] font-bold text-foreground">{card.word}</Text>
-                    <TextButton label="🔊 离线朗读" onPress={() => api.nativeTtsSpeak(card.sentence || card.word)} />
-                  </View>
-                  <Text class="text-[16px] text-foreground" style={{ lineHeight: 24 }}>{card.sentence}</Text>
-                  {flipped() ? (
-                    <View class="border-t border-border" style={{ paddingTop: 14, gap: 8 }}>
-                      {card.reading ? <Text class="text-[15px] text-primary font-semibold">{card.reading}</Text> : null}
-                      <Text class="text-[18px] font-semibold text-foreground">{card.meaning}</Text>
-                      <Text class="text-[14px] text-muted-foreground" style={{ lineHeight: 22 }}>{card.translation}</Text>
-                      {card.grammar ? <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>{`语法解析：${card.grammar}`}</Text> : null}
-                      <View class="flex-row" style={{ gap: 10, marginTop: 10 }}>
-                        <TextButton label="重来（10分钟）" onPress={() => (study.reviewCard(card.id, 0), flipped.set(false))} />
-                        <TextButton label="困难（1天）" onPress={() => (study.reviewCard(card.id, 3), flipped.set(false))} />
-                        <TextButton kind="primary" label="良好" onPress={() => (study.reviewCard(card.id, 4), flipped.set(false))} />
-                        <TextButton label="简单" onPress={() => (study.reviewCard(card.id, 5), flipped.set(false))} />
-                      </View>
-                    </View>
-                  ) : mode() === "quiz" ? (
-            (() => {
-              const q = quizQuestion();
-              if (!q) {
-                return (
-                  <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 36, gap: 8 }}>
-                    <Text class="text-[16px] font-semibold text-foreground">至少需要 2 张生词卡片即可开启猜番/猜台词挑战</Text>
-                    <Text class="text-[12px] text-muted-foreground">看番时在播放器「AI 学」点「挖卡」即可积累题库！</Text>
-                  </View>
-                );
-              }
-              return (
-                <View style={{ ...glass("panel"), borderRadius: 24, padding: 24, gap: 14 }}>
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[15px] font-semibold text-foreground">{`🎮 听声/看图猜台词 · 得分 ${quizScore()} · 连击 ${quizCombo()}x`}</Text>
-                    <View class="flex-row" style={{ gap: 8 }}>
-                      <TextButton label="🔊 听原声提示" onPress={() => api.nativeTtsSpeak(q.target.sentence || q.target.word)} />
-                      <TextButton kind="primary" label="下一题 →" onPress={() => (quizIdx.update((i) => i + 1), quizPicked.set(""))} />
-                    </View>
-                  </View>
-                  {q.target.screenshotPath ? (
-                    <Image src={`file://${q.target.screenshotPath}`} style={{ width: "100%", height: 210, borderRadius: 16, objectFit: "cover" }} />
-                  ) : null}
-                  <Text class="text-[22px] font-bold text-primary">{q.target.word}</Text>
-                  <Text class="text-[15px] text-foreground" style={{ lineHeight: 22 }}>{q.target.sentence || `出自：${q.target.animeTitle}`}</Text>
-                  <View style={{ gap: 8 }}>
-                    {q.options.map((opt) => (
-                      <TextButton
-                        kind={quizPicked() ? (opt === q.correct ? "primary" : quizPicked() === opt ? "danger" : undefined) : undefined}
-                        label={opt}
-                        onPress={() => answerQuiz(opt, q.correct)}
-                      />
-                    ))}
-                  </View>
-                </View>
-              );
-            })()
-          ) : mode() === "report" ? (
-            (() => {
-              const r = report() ?? api.growthReport();
-              const maxHeat = Math.max(1, ...r.heatmap_28d);
-              return (
-                <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 16 }}>
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[16px] font-semibold text-foreground">观影与外语成长报告</Text>
-                    <TextButton label="刷新统计" onPress={refreshReport} />
-                  </View>
-                  <View class="flex-row" style={{ gap: 10 }}>
-                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
-                      <Text class="text-[11px] text-muted-foreground">累计观影</Text>
-                      <Text class="text-[20px] font-bold text-primary tabular-nums">{`${r.watch_hours}h`}</Text>
-                    </View>
-                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
-                      <Text class="text-[11px] text-muted-foreground">已稳固掌握</Text>
-                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.mastered_cards} / ${r.total_cards}`}</Text>
-                    </View>
-                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
-                      <Text class="text-[11px] text-muted-foreground">收藏 / 历史</Text>
-                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.favorites_count} / ${r.history_count}`}</Text>
-                    </View>
-                  </View>
-                  <View style={{ gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">近 28 天观影与学习热力图</Text>
-                    <View class="flex-row flex-wrap" style={{ gap: 6 }}>
-                      {r.heatmap_28d.map((cnt) => {
-                        const alpha = cnt === 0 ? 0.1 : Math.min(1, 0.25 + (cnt / maxHeat) * 0.75);
-                        return (
-                          <View
-                            style={{
-                              width: 22,
-                              height: 22,
-                              borderRadius: 6,
-                              backgroundColor: `rgba(56, 189, 248, ${alpha.toFixed(2)})`,
-                            }}
-                          />
-                        );
-                      })}
-                    </View>
-                  </View>
-                  <View style={{ gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">
-                      {`🏅 观影与学习成就徽章墙（已解锁 ${computeAchievements(r).filter((b) => b.unlocked).length} / 12）`}
-                    </Text>
-                    <View class="flex-row flex-wrap" style={{ gap: 8 }}>
-                      {computeAchievements(r).map((b) => (
-                        <View
-                          class={b.unlocked ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"}
-                          style={{ width: "31%", padding: 10, gap: 2, opacity: b.unlocked ? 1 : 0.48 }}
-                        >
-                          <Text class="text-[14px] font-semibold text-foreground">{`${b.icon} ${b.title}`}</Text>
-                          <Text class="text-[11px] text-muted-foreground">{b.desc}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  </View>
-                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">离线零费用 AI 环境状态</Text>
-                    <Text class="text-[12px] text-muted-foreground">
-                      {`原生离线朗读(TTS)：${localAi().has_tts ? "✓ 已就绪" : "未检测到"}  ·  本地 Ollama：${localAi().has_ollama ? "✓ 已安装" : localAi().ollama_install}  ·  本地 Whisper：${localAi().has_whisper ? "✓ 已安装" : localAi().whisper_install}`}
-                    </Text>
-                  </View>
-                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">一键导出到 Obsidian 知识库</Text>
-                    <View class="flex-row items-center" style={{ gap: 8 }}>
-                      <Input class={FIELD} accessibilityLabel="Obsidian Vault 目录" placeholder="填写本地 Obsidian Vault 文件夹路径" value={vaultDir()} onChange={(e) => vaultDir.set(e.value)} />
-                      <TextButton kind="primary" label="导出报告" onPress={exportReportToObsidian} />
-                    </View>
-                  </View>
-                </View>
-              );
-            })()
-          ) : (
-                    <View class="flex-row" style={{ marginTop: 8 }}>
-                      <TextButton kind="primary" label="显示答案" onPress={() => flipped.set(true)} />
-                    </View>
-                  )}
-                </View>
-              );
-            })()
-          ) : mode() === "roleplay" ? (
-            <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 12 }}>
-              <View class="flex-row items-center justify-between">
-                <View style={{ gap: 2 }}>
-                  <Text class="text-[16px] font-semibold text-foreground">AI 每日情景口语陪练</Text>
-                  <Text class="text-[12px] text-muted-foreground">
-                    {rpWords().length > 0 ? `本次激活生词：${rpWords().join(" · ")}` : "自动使用日常情景对话，添加生词卡后将定向强化输出"}
-                  </Text>
-                </View>
-                <TextButton kind="primary" label={rpBusy() ? "思考中…" : rpMsgs().length > 0 ? "重新开局" : "开始 3 分钟对话"} disabled={rpBusy()} onPress={() => void startRoleplay()} />
-              </View>
-              <View style={{ gap: 10 }}>
-                {rpMsgs().map((m, i) => (
-                  <View
-                    class={m.role === "user" ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"}
-                    style={{ padding: 12, gap: 4 }}
-                  >
-                    <Text class="text-[11px] font-semibold text-muted-foreground">{m.role === "user" ? "你" : "AI 伙伴"}</Text>
-                    <Text class="text-[14px] text-foreground" style={{ lineHeight: 22, userSelect: "text" }}>{m.content}</Text>
-                    {m.translation ? <Text class="text-[12px] text-muted-foreground">{`译：${m.translation}`}</Text> : null}
-                    {m.feedback ? <Text class="text-[12px] text-primary">{`点评：${m.feedback}`}</Text> : null}
-                  </View>
-                ))}
-              </View>
-              <View class="flex-row items-center" style={{ gap: 8 }}>
-                <Input
-                  class={FIELD}
-                  accessibilityLabel="输入外语回复"
-                  placeholder="试着用上面的生词回复一句外语…"
-                  value={rpInput()}
-                  onChange={(e) => rpInput.set(e.value)}
-                  onSubmit={() => void sendRoleplay()}
-                />
-                <TextButton kind="primary" label="发送" disabled={rpBusy()} onPress={() => void sendRoleplay()} />
-              </View>
-            </View>
-          ) : mode() === "quiz" ? (
-            (() => {
-              const q = quizQuestion();
-              if (!q) {
-                return (
-                  <View class="items-center" style={{ ...glass("panel"), borderRadius: 24, padding: 36, gap: 8 }}>
-                    <Text class="text-[16px] font-semibold text-foreground">至少需要 2 张生词卡片即可开启猜番/猜台词挑战</Text>
-                    <Text class="text-[12px] text-muted-foreground">看番时在播放器「AI 学」点「挖卡」即可积累题库！</Text>
-                  </View>
-                );
-              }
-              return (
-                <View style={{ ...glass("panel"), borderRadius: 24, padding: 24, gap: 14 }}>
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[15px] font-semibold text-foreground">{`🎮 听声/看图猜台词 · 得分 ${quizScore()} · 连击 ${quizCombo()}x`}</Text>
-                    <View class="flex-row" style={{ gap: 8 }}>
-                      <TextButton label="🔊 听原声提示" onPress={() => api.nativeTtsSpeak(q.target.sentence || q.target.word)} />
-                      <TextButton kind="primary" label="下一题 →" onPress={() => (quizIdx.update((i) => i + 1), quizPicked.set(""))} />
-                    </View>
-                  </View>
-                  {q.target.screenshotPath ? (
-                    <Image src={`file://${q.target.screenshotPath}`} style={{ width: "100%", height: 210, borderRadius: 16, objectFit: "cover" }} />
-                  ) : null}
-                  <Text class="text-[22px] font-bold text-primary">{q.target.word}</Text>
-                  <Text class="text-[15px] text-foreground" style={{ lineHeight: 22 }}>{q.target.sentence || `出自：${q.target.animeTitle}`}</Text>
-                  <View style={{ gap: 8 }}>
-                    {q.options.map((opt) => (
-                      <TextButton
-                        kind={quizPicked() ? (opt === q.correct ? "primary" : quizPicked() === opt ? "danger" : undefined) : undefined}
-                        label={opt}
-                        onPress={() => answerQuiz(opt, q.correct)}
-                      />
-                    ))}
-                  </View>
-                </View>
-              );
-            })()
-          ) : mode() === "report" ? (
-            (() => {
-              const r = report() ?? api.growthReport();
-              const maxHeat = Math.max(1, ...r.heatmap_28d);
-              return (
-                <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 16 }}>
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[16px] font-semibold text-foreground">观影与外语成长报告</Text>
-                    <TextButton label="刷新统计" onPress={refreshReport} />
-                  </View>
-                  <View class="flex-row" style={{ gap: 10 }}>
-                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
-                      <Text class="text-[11px] text-muted-foreground">累计观影</Text>
-                      <Text class="text-[20px] font-bold text-primary tabular-nums">{`${r.watch_hours}h`}</Text>
-                    </View>
-                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
-                      <Text class="text-[11px] text-muted-foreground">已稳固掌握</Text>
-                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.mastered_cards} / ${r.total_cards}`}</Text>
-                    </View>
-                    <View class="flex-1 bg-muted rounded-2xl" style={{ padding: 14, gap: 2 }}>
-                      <Text class="text-[11px] text-muted-foreground">收藏 / 历史</Text>
-                      <Text class="text-[20px] font-bold text-foreground tabular-nums">{`${r.favorites_count} / ${r.history_count}`}</Text>
-                    </View>
-                  </View>
-                  <View style={{ gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">近 28 天观影与学习热力图</Text>
-                    <View class="flex-row flex-wrap" style={{ gap: 6 }}>
-                      {r.heatmap_28d.map((cnt) => {
-                        const alpha = cnt === 0 ? 0.1 : Math.min(1, 0.25 + (cnt / maxHeat) * 0.75);
-                        return (
-                          <View
-                            style={{
-                              width: 22,
-                              height: 22,
-                              borderRadius: 6,
-                              backgroundColor: `rgba(56, 189, 248, ${alpha.toFixed(2)})`,
-                            }}
-                          />
-                        );
-                      })}
-                    </View>
-                  </View>
-                  <View style={{ gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">
-                      {`🏅 观影与学习成就徽章墙（已解锁 ${computeAchievements(r).filter((b) => b.unlocked).length} / 12）`}
-                    </Text>
-                    <View class="flex-row flex-wrap" style={{ gap: 8 }}>
-                      {computeAchievements(r).map((b) => (
-                        <View
-                          class={b.unlocked ? "bg-primary/15 rounded-2xl" : "bg-muted rounded-2xl"}
-                          style={{ width: "31%", padding: 10, gap: 2, opacity: b.unlocked ? 1 : 0.48 }}
-                        >
-                          <Text class="text-[14px] font-semibold text-foreground">{`${b.icon} ${b.title}`}</Text>
-                          <Text class="text-[11px] text-muted-foreground">{b.desc}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  </View>
-                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">离线零费用 AI 环境状态</Text>
-                    <Text class="text-[12px] text-muted-foreground">
-                      {`原生离线朗读(TTS)：${localAi().has_tts ? "✓ 已就绪" : "未检测到"}  ·  本地 Ollama：${localAi().has_ollama ? "✓ 已安装" : localAi().ollama_install}  ·  本地 Whisper：${localAi().has_whisper ? "✓ 已安装" : localAi().whisper_install}`}
-                    </Text>
-                  </View>
-                  <View class="bg-muted rounded-2xl" style={{ padding: 14, gap: 8 }}>
-                    <Text class="text-[13px] font-semibold text-foreground">一键导出到 Obsidian 知识库</Text>
-                    <View class="flex-row items-center" style={{ gap: 8 }}>
-                      <Input class={FIELD} accessibilityLabel="Obsidian Vault 目录" placeholder="填写本地 Obsidian Vault 文件夹路径" value={vaultDir()} onChange={(e) => vaultDir.set(e.value)} />
-                      <TextButton kind="primary" label="导出报告" onPress={exportReportToObsidian} />
-                    </View>
-                  </View>
-                </View>
-              );
-            })()
-          ) : (
-            <View style={{ ...glass("panel"), borderRadius: 24, padding: 20, gap: 12 }}>
-              <Input class={FIELD} accessibilityLabel="搜索生词" placeholder="按词汇、台词、释义或番剧名筛选…" value={filter()} onChange={(e) => filter.set(e.value)} />
-              <List style={{ height: Math.min(8, Math.max(1, filtered().length)) * 78 }} each={filtered()} keyExtractor={(c) => c.id} estimatedItemSize={76} contentStyle={{ gap: 8 }}>
-                {(c) => (
-                  <View class="flex-row items-center bg-muted rounded-2xl" style={{ padding: 12, gap: 12 }}>
-                    <View class="flex-1" style={{ minWidth: 0, gap: 2 }}>
-                      <View class="flex-row items-center" style={{ gap: 8 }}>
-                        <Text class="text-[15px] font-semibold text-foreground">{c().word}</Text>
-                        {c().reading ? <Text class="text-[12px] text-primary">{c().reading}</Text> : null}
-                        {c().level ? <Text class="text-[11px] text-muted-foreground">{c().level}</Text> : null}
-                      </View>
-                      <Text class="text-[13px] text-foreground line-clamp-1">{c().meaning}</Text>
-                      <Text class="text-[12px] text-muted-foreground line-clamp-1">{c().sentence}</Text>
-                    </View>
-                    {c().platform && c().itemId ? <TextButton label="原片" onPress={() => jumpToSource(untracked(c))} /> : null}
-                    <TextButton label="删除" onPress={() => study.removeCard(c().id)} />
-                  </View>
-                )}
-              </List>
-            </View>
-          )
-        }
-      </Scroll>
+        <Tabs<Mode>
+          items={[
+            { value: "review", title: due().length > 0 ? `复习 ${due().length}` : "复习", icon: "cap" },
+            { value: "roleplay", title: "情景对话" },
+            { value: "quiz", title: "选词义", icon: "gamepad" },
+            { value: "report", title: "成长报告", icon: "chart" },
+            { value: "deck", title: `全部生词 ${study.cards().length}`, icon: "book" },
+          ]}
+          value={mode()}
+          onChange={(v) => {
+            stopVoice();
+            flipped.set(false);
+            if (v === "report") refreshReport();
+            if (v === "quiz") next();
+            mode.set(v);
+          }}
+        />
+        {() => ({ review, roleplay, quiz, report: growth, deck })[mode()]()}
+      </Column>
     </View>
   );
 }

@@ -1,67 +1,29 @@
-import { View, WebView, type WebViewRef } from "nsh";
+import { Text, View, cleanup } from "nsh";
+import { support } from "../stores/office";
+import { forgetRecording, playClip, recorded, recording, speaking, startRecording, stopRecording, stopVoice } from "../stores/voice";
+import { TextButton } from "../ui/kit";
 
-const RECORDER_HTML = `<!doctype html>
-<html>
-<head><meta charset="utf-8"><style>
-  body { margin:0; font-family:-apple-system,sans-serif; background:transparent; color:#e2e8f0; display:flex; align-items:center; gap:8px; padding:4px; }
-  button { border:1px solid rgba(255,255,255,.18); background:rgba(255,255,255,.08); color:#fff; border-radius:10px; padding:5px 10px; font-size:12px; cursor:pointer; }
-  button.rec { background:#ef4444; border-color:#ef4444; }
-  span { font-size:11px; color:#94a3b8; }
-</style></head>
-<body>
-  <button id="recBtn" onclick="toggleRec()">🎙 录音跟读</button>
-  <button id="playBtn" onclick="playMine()" disabled>▶ 听我的录音</button>
-  <span id="st">准备就绪</span>
-  <audio id="au" style="display:none"></audio>
-  <script>
-    let mr = null, chunks = [], blobUrl = "";
-    async function toggleRec() {
-      const btn = document.getElementById("recBtn");
-      const st = document.getElementById("st");
-      if (mr && mr.state === "recording") {
-        mr.stop();
-        btn.className = "";
-        btn.textContent = "🎙 录音跟读";
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        chunks = [];
-        mr = new MediaRecorder(stream);
-        mr.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-        mr.onstop = () => {
-          stream.getTracks().forEach(t => t.stop());
-          const blob = new Blob(chunks, { type: "audio/webm" });
-          if (blobUrl) URL.revokeObjectURL(blobUrl);
-          blobUrl = URL.createObjectURL(blob);
-          document.getElementById("au").src = blobUrl;
-          document.getElementById("playBtn").disabled = false;
-          st.textContent = "已录好，可点回放对比原声";
-        };
-        mr.start();
-        btn.className = "rec";
-        btn.textContent = "⏹ 停止录音";
-        st.textContent = "正在录音…";
-      } catch (e) {
-        st.textContent = "无法访问麦克风";
-      }
-    }
-    function playMine() {
-      const au = document.getElementById("au");
-      if (au.src) { au.currentTime = 0; au.play(); }
-    }
-  </script>
-</body>
-</html>`;
-
-/** Inline microphone recorder for Shadowing A/B comparison against the character's original voice. */
+/** Records the learner's own voice, to hear it beside the original. The recording is deleted when this goes. */
 export function ShadowRecorder() {
+  cleanup(() => {
+    stopVoice();
+    void stopRecording().then(forgetRecording);
+  });
   return (
-    <View style={{ height: 42, borderRadius: 12, overflow: "hidden" }}>
-      <WebView
-        ref={(_v: WebViewRef) => undefined}
-        src={`data:text/html;charset=utf-8,${encodeURIComponent(RECORDER_HTML)}`}
-      />
+    <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
+      {support().microphone ? (
+        <>
+          <TextButton
+            kind={recording() ? "danger" : undefined}
+            label={recording() === "on" ? "停止录音" : recording() ? "等待允许使用麦克风" : "录下跟读"}
+            onPress={() => void (recording() ? stopRecording() : startRecording())}
+          />
+          <TextButton label={speaking() === recorded() && recorded() ? "停止" : "听我的录音"} disabled={!recorded() || recording() !== ""} onPress={() => (speaking() ? stopVoice() : playClip(recorded()))} />
+          <Text class="text-[11px] text-muted-foreground">{recording() === "on" ? "正在录音，最长两分钟" : recorded() ? "录好了，离开这里就会删除" : "录音只留在这台电脑上"}</Text>
+        </>
+      ) : (
+        <Text class="text-[11px] text-muted-foreground">录音对比目前只支持 macOS；句尾会照常停下，方便你跟读。</Text>
+      )}
     </View>
   );
 }

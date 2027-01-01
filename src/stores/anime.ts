@@ -2,8 +2,10 @@ import { computed, signal, untracked } from "nsh";
 import { api, message, type DanmakuItem, type Episode, type MediaDetail, type MediaItem, type Place } from "../bridge/engine";
 import { alsoNamed, matches, partOf, seasonOf } from "../utils/match";
 import { PLATFORM_NAMES, go, save, saved, say } from "./app";
+import { agreed, isTorrent, withBt } from "./bt";
 import { searchPlaces } from "./sites";
 import { download, favorites } from "./library";
+import { scrobbleEpisode } from "./tracker";
 import { episodeId, item, openVideo, position, setCompanion } from "./player";
 
 /** The anime whose page is open; empty for the list. */
@@ -26,6 +28,8 @@ export interface Source {
   why: string;
   /** Its own web page plays it, inside the player. */
   page: boolean;
+  /** It is loaded by BitTorrent, which others get a part of. */
+  torrent: boolean;
   /** Response time in ms for the last successful check; used to rank fast sources first. */
   latencyMs?: number;
   parts: Episode[];
@@ -79,13 +83,15 @@ function perfScore(s: Source): number {
 const ORDER = ["local", "server", "bilibili", "youtube", "renren", "mytv"];
 const rankOf = (s: Source) => ORDER.indexOf(s.item.id.startsWith("jf:") ? "server" : s.platform);
 const STATES = { ok: 0, checking: 1, bad: 2 };
-/** Those that play first, ranked by picked, direct vs page, platform priority, reliability & latency. */
+/** What the app plays from a server, then what a page plays; a torrent, which gives to others, is not taken unasked before them. */
+const wayOf = (s: Source) => (s.torrent ? 2 : s.page ? 1 : 0);
+/** Those that play first, ranked by picked, how they play, platform priority, reliability & latency. */
 export const ranked = computed(() =>
   [...sources()].sort(
     (a, b) =>
       STATES[a.state] - STATES[b.state] ||
       Number(b.key === picked()) - Number(a.key === picked()) ||
-      Number(a.page) - Number(b.page) ||
+      wayOf(a) - wayOf(b) ||
       rankOf(a) - rankOf(b) ||
       Number(b.exact) - Number(a.exact) ||
       perfScore(a) - perfScore(b),
@@ -214,6 +220,7 @@ export async function cacheWholeSeason() {
   const src = untracked(best);
   const title = untracked(about)?.item.title ?? "";
   if (!src || src.page) return say("当前没有可直接离线缓存的直链片源");
+  if (src.torrent && !agreed()) return withBt(() => void cacheWholeSeason());
   const all = untracked(parts).filter((e) => !dated(e).later);
   const watched = untracked(seen)[untracked(animeId)]?.n ?? 0;
   const targets = all.filter((e) => e.index >= Math.max(1, watched));
@@ -245,6 +252,8 @@ function stashCurrent() {
   const id = untracked(animeId);
   const detail = untracked(about);
   if (!id || !detail) return;
+  // Left while sources are still looked for or checked, it is looked at anew: what comes of them is not kept.
+  if (untracked(looking) > 0 || untracked(sources).some((s) => s.state === "checking")) return void SNAPSHOTS.delete(id);
   SNAPSHOTS.set(id, {
     at: Date.now(),
     about: detail,
@@ -389,7 +398,7 @@ async function look(id: string, place: string, names: string[]) {
 function add(id: string, name: string, exact: boolean, item: MediaItem) {
   const key = `${item.platform}|${item.id}`;
   if (untracked(sources).some((s) => s.key === key)) return;
-  const source: Source = { key, platform: item.platform, name: item.id.startsWith("jf:") ? "媒体服务器" : name, item, exact, state: "checking", why: "", page: false, parts: [] };
+  const source: Source = { key, platform: item.platform, name: item.id.startsWith("jf:") ? "媒体服务器" : name, item, exact, state: "checking", why: "", page: false, torrent: false, parts: [] };
   sources.update((all) => [...all, source]);
   void check(id, source);
 }
@@ -417,18 +426,12 @@ async function check(id: string, s: Source) {
     if (!isOpen(id)) return;
     mark(s.key, { parts: all });
     const part = partOf(all, untracked(nextPart), firstOf()) ?? all.find((e) => e.is_free) ?? all[0];
-    // Magnet / .torrent episodes are already ready for the built-in BT engine; don't spin up P2P DHT just for a badge check.
-    if (part && (part.id.includes("magnet:") || /\.torrent([?#\n]|$)/i.test(part.id))) {
-      const ms = Date.now() - started;
-      recordPerf(s.name, true, ms);
-      mark(s.key, { state: "ok", why: "", page: false, latencyMs: ms });
-      return;
-    }
-    const stream = await within(15_000, api.resolve(s.platform, s.item.id, part?.id ?? "", ""));
-    api.release(stream.session_id);
+    // Nothing is opened for it: a torrent least of all.
+    const found = part && isTorrent(part.id) ? { page: false, torrent: true } : await within(15_000, api.checkPlayback(s.platform, s.item.id, part?.id ?? ""));
     const ms = Date.now() - started;
-    recordPerf(s.name, true, ms);
-    if (isOpen(id)) mark(s.key, { state: "ok", why: "", page: stream.page, latencyMs: ms });
+    // Of a torrent it is only known that it is offered.
+    if (!found.torrent) recordPerf(s.name, true, ms);
+    if (isOpen(id)) mark(s.key, { state: "ok", why: "", page: found.page, torrent: found.torrent, latencyMs: ms });
   } catch (e) {
     recordPerf(s.name, false, Date.now() - started);
     if (isOpen(id)) mark(s.key, { state: "bad", why: plainly(message(e)) });
@@ -454,7 +457,7 @@ export function rulesChanged(inUse: string[], fresh: boolean) {
 // Playing
 
 /** What the player has from here. It goes on when another anime's page is opened. */
-let on: { id: string; n: number; source: Source; tried: Set<string>; all: Source[]; first: number } | null = null;
+let on: { id: string; n: number; source: Source; tried: Set<string>; all: Source[]; first: number; names: string[]; parts: Episode[]; page: Source[] } | null = null;
 
 function start(id: string, n: number, all: Source[], first: number, tried: Set<string>, seconds?: number): boolean {
   for (const s of all) {
@@ -462,7 +465,11 @@ function start(id: string, n: number, all: Source[], first: number, tried: Set<s
     const part = partOf(s.parts, n, first);
     // A film has no list of episodes.
     if (!part && !(s.parts.length === 0 && n === first)) continue;
-    on = { id, n, source: s, tried, all, first };
+    // Its names, the original first, for lists and sites elsewhere.
+    const names = isOpen(id) ? [untracked(about)?.extra?.original ?? "", ...untracked(calledAs), untracked(about)?.item.title ?? ""].filter(Boolean) : on?.id === id ? on.names : [];
+    // By the time they are asked for, the page of another may be open.
+    const kept = isOpen(id) ? { parts: untracked(parts), page: untracked(sources) } : on?.id === id ? { parts: on.parts, page: on.page } : { parts: [], page: [] };
+    on = { id, n, source: s, tried, all, first, names, ...kept };
     setSeen(id, { n, done: false });
     openVideo([s.item], 0, { episode: part?.id ?? "", ...(seconds === undefined ? {} : { seconds }) });
     return true;
@@ -526,16 +533,17 @@ setCompanion({
   /** What people wrote on 哔哩哔哩 at the same episode, with DanDanPlay-compatible fallback for sources without any. */
   async danmaku(it, episode): Promise<DanmakuItem[]> {
     if (!playsOurs(it)) return [];
-    const { first, all } = on!;
+    const { first, all, page, names } = on!;
     const n = numberOf(episode);
-    const there = [...untracked(sources), ...all].find((s) => s.platform === "bilibili" && s.exact && s.parts.length > 0);
+    const there = [...(isOpen(on!.id) ? untracked(sources) : page), ...all].find((s) => s.platform === "bilibili" && s.exact && s.parts.length > 0);
     const part = there && there.key !== on!.source.key ? partOf(there.parts, n, first) : undefined;
     if (part) {
       const bili = await api.danmaku("bilibili", there!.item.id, part.id).catch(() => []);
       if (bili.length > 0) return bili;
     }
     const base = saved("danmaku_api").trim().replace(/\/+$/, "");
-    const title = untracked(about)?.item.title || it.title;
+    // The names begin with the original one; the last is the title it is shown by.
+    const title = names.at(-1) || it.title;
     if (!base || !title) return [];
     try {
       const searchRes = await fetch(`${base}/api/v2/search/episodes?anime=${encodeURIComponent(title)}&episode=${n}`);
@@ -558,6 +566,9 @@ setCompanion({
       return [];
     }
   },
+  anime(it, episode) {
+    return playsOurs(it) ? { names: on!.names, n: numberOf(episode) - on!.first + 1 } : null;
+  },
   watched(it, episode, at, total) {
     if (!playsOurs(it) || at < 5) return;
     const n = numberOf(episode);
@@ -566,18 +577,19 @@ setCompanion({
     on!.n = n;
     const done = total > 0 && at / total > 0.85;
     setSeen(on!.id, { n, done });
-    if (done) void syncBangumiEpisode(on!.id, n);
+    if (!done) return;
+    void syncBangumiEpisode(on!.id, on!.parts.find((e) => e.index === n));
+    // The lists count each season from 1.
+    void scrobbleEpisode(on!.names, n - on!.first + 1);
   },
 });
 
 const bgmSynced = new Set<string>();
-async function syncBangumiEpisode(subjectId: string, epNumber: number) {
+async function syncBangumiEpisode(subjectId: string, ep: Episode | undefined) {
   const token = saved("bangumi_token").trim();
-  if (!token || !subjectId) return;
-  const key = `${subjectId}:${epNumber}`;
+  if (!token || !subjectId || !ep?.id) return;
+  const key = `${subjectId}:${ep.index}`;
   if (bgmSynced.has(key)) return;
-  const ep = untracked(parts).find((e) => e.index === epNumber);
-  if (!ep?.id) return;
   bgmSynced.add(key);
   try {
     const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "fluxplay/0.2" };
@@ -586,11 +598,12 @@ async function syncBangumiEpisode(subjectId: string, epNumber: number) {
       headers,
       body: JSON.stringify({ type: 3 }),
     }).catch(() => undefined);
-    await fetch(`https://api.bgm.tv/v0/users/-/collections/-/episodes/${encodeURIComponent(ep.id)}`, {
+    const told = await fetch(`https://api.bgm.tv/v0/users/-/collections/-/episodes/${encodeURIComponent(ep.id)}`, {
       method: "PUT",
       headers,
       body: JSON.stringify({ type: 2 }),
     });
+    if (!told.ok) bgmSynced.delete(key);
   } catch {
     bgmSynced.delete(key);
   }

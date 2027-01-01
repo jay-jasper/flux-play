@@ -58,7 +58,7 @@ function Found(p: { onAdded?: () => void }) {
                 style={{ height: ROW, paddingHorizontal: 12, gap: 12 }}
               >
                 <View class={`items-center justify-center rounded-md border ${on() ? "bg-primary border-primary" : "border-muted-foreground"}`} style={{ width: 18, height: 18 }}>
-                  {on() ? <Text class="text-[12px] font-bold text-primary-foreground">✓</Text> : null}
+                  {on() ? <Icon name="check" size={14} tone="ink" /> : null}
                 </View>
                 <Text class="text-[13px] text-foreground line-clamp-1" style={{ flexShrink: 1 }}>{e().name}</Text>
                 <Text class="flex-1 text-[12px] text-muted-foreground line-clamp-1">{host(e().site)}</Text>
@@ -86,35 +86,6 @@ export function RuleAdder(p: { onAdded?: () => void }) {
       <Text class="text-[13px] text-muted-foreground" style={{ lineHeight: 20 }}>
         支持 Kazumi、Animeko、Stremio、苹果CMS、RSS/磁力、Miru/Sora JS 扩展和自定义规则，格式会自动识别。
       </Text>
-      <View style={{ gap: 6 }}>
-        <Text class="text-[12px] text-muted-foreground">社区在线番剧规则库（点击拉取后可一键全选或自由挑选）</Text>
-        <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-          {store.BUILTIN_REPOS.map((repo) => (
-            <TextButton
-              label={`加载 ${repo.name}`}
-              shown={`+ ${repo.name}`}
-              disabled={store.finding()}
-              onPress={() => void store.takeRules(repo.url)}
-            />
-          ))}
-        </View>
-      </View>
-      <View style={{ gap: 6 }}>
-        <Text class="text-[12px] text-muted-foreground">常用公开番剧 RSS 源（内置 BT 边下边播，一键添加）</Text>
-        <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-          {store.BUILTIN_SOURCES.map((preset) => {
-            const added = () => store.rules().some((r) => r.name === preset.name);
-            return (
-              <TextButton
-                label={`${added() ? "已添加 " : "一键添加 "}${preset.name}`}
-                shown={added() ? `${preset.name} ✓` : `+ ${preset.name}`}
-                disabled={added()}
-                onPress={() => void store.addBuiltinSource(preset).then(() => p.onAdded?.())}
-              />
-            );
-          })}
-        </View>
-      </View>
       <View class="flex-row items-center gap-2">
         <Input class={FIELD} accessibilityLabel="片源地址" placeholder="规则、订阅或插件的地址，也可以粘贴规则内容" value={store.typed()} onChange={(e) => store.type(e.value)} onSubmit={() => void store.findRules()} />
         <TextButton kind="primary" label={store.finding() ? "正在读取" : "查找"} disabled={store.finding() || store.typed().trim() === ""} onPress={() => void store.findRules()} />

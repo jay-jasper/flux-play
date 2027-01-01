@@ -1,8 +1,7 @@
 import { signal, untracked } from "nsh";
-import { api, message, type MediaItem } from "../bridge/engine";
+import { api, message } from "../bridge/engine";
 import { generateWatchBuddyComment } from "./ai";
 import { save, saved, say } from "./app";
-import { favorites, history } from "./library";
 import * as player from "./player";
 
 export type BuddyPersona = "off" | "roast" | "otaku" | "critic" | "brave";
@@ -38,9 +37,8 @@ export const BUDDY_PERSONAS: { value: BuddyPersona; title: string; prompt: strin
 export const buddyPersona = signal<BuddyPersona>("off");
 export const stripMarks = signal<number[]>([]);
 export const stitching = signal(false);
-export const endlessRadio = signal(false);
 
-// ---- AI Spoiler Shield ----
+// ---- Spoiler shield: comments that say any of these words are left out ----
 export const SPOILER_DEFAULTS = [
   "剧透",
   "凶手是",
@@ -63,7 +61,7 @@ export function toggleSpoilerShield() {
   const next = !untracked(spoilerShield);
   spoilerShield.set(next);
   save("spoiler_shield_v1", next ? "1" : "0");
-  player.flash(next ? "🛡️ 已开启防剧透弹幕护盾" : "已关闭防剧透护盾", 1300);
+  player.flash(next ? "含剧透词的弹幕不再显示" : "已恢复全部弹幕", 1300);
 }
 
 export function activeSpoilerWords(): string[] {
@@ -107,28 +105,28 @@ export function addPersonalNote(rawText: string) {
   save(NOTES_KEY, JSON.stringify(all));
   player.danmaku.update((dm) => [
     ...dm,
-    { time_ms: time_ms + 200, text: `★ [我的笔记] ${text}`, color_rgb: 0xfde047, mode: 4 },
+    // As it is put in the next time, so that it does not come twice.
+    { time_ms, text: OWN + text, color_rgb: 0xfde047, mode: 4 },
   ]);
   say("已记下时间轴弹幕笔记，下次二刷到这一秒会自动飘出！");
 }
 
+const OWN = "★ [我的笔记] ";
+/** Puts the notes among the comments, once however often it is asked for. */
 export function injectPersonalNotesForCurrent() {
-  const key = currentVideoNoteKey();
-  if (!key) return;
-  const notes = readNotesMap()[key];
-  if (!notes || notes.length === 0) return;
-  player.danmaku.update((dm) => [
-    ...dm,
-    ...notes.map((n) => ({ time_ms: n.time_ms, text: `★ [我的笔记] ${n.text}`, color_rgb: 0xfde047, mode: 4 })),
-  ]);
+  const notes = readNotesMap()[currentVideoNoteKey()];
+  if (!notes?.length) return;
+  const there = new Set(untracked(player.danmaku).filter((d) => d.text.startsWith(OWN)).map((d) => `${d.time_ms} ${d.text}`));
+  const fresh = notes.map((n) => ({ time_ms: n.time_ms, text: OWN + n.text, color_rgb: 0xfde047, mode: 4 })).filter((d) => !there.has(`${d.time_ms} ${d.text}`));
+  if (fresh.length > 0) player.danmaku.update((dm) => [...dm, ...fresh]);
 }
 
 export function addStripMark() {
   const pos = untracked(player.position);
   const cur = untracked(stripMarks);
-  if (cur.length >= 6) return say("最多收录 6 帧，请点击「拼成长图」");
+  if (cur.length >= 6) return say("最多收录 6 个画面，可以拼成长图了");
   stripMarks.set([...cur, Math.round(pos * 10) / 10]);
-  player.flash(`已收录第 ${cur.length + 1} 帧台词`, 1100);
+  player.flash(`已收录第 ${cur.length + 1} 个画面`, 1100);
 }
 
 export function clearStripMarks() {
@@ -139,14 +137,15 @@ export async function exportSubtitleStrip() {
   const p = untracked(player.playable);
   const it = untracked(player.item);
   const marks = untracked(stripMarks);
-  if (!p || p.page || !it) return say("当前播放源不支持台词拼图");
-  if (marks.length < 2) return say("请先收录至少 2 帧台词画面");
+  if (!p || p.page || !it) return say("这个视频在网页里播放，不能拼图");
+  if (marks.length < 2) return say("请先收录至少 2 个画面");
   stitching.set(true);
-  player.flash(`正在拼接 ${marks.length} 帧电影台词长图…`, 2200);
+  player.flash(`正在拼接 ${marks.length} 个画面`, 2200);
   try {
     const out = await api.stitchSubtitleStrip(p.url, marks, it.title);
     stripMarks.set([]);
-    say(`电影台词长图已保存：${out}`);
+    // The player draws those of a file or the platform over the picture.
+    say(`长图已保存：${out}${untracked(player.line) ? "（外挂字幕不在画面里，图上不会有）" : ""}`);
   } catch (e) {
     say(`拼接失败：${message(e)}`);
   } finally {
@@ -154,67 +153,10 @@ export async function exportSubtitleStrip() {
   }
 }
 
-export type MoodTag = "any" | "comedy" | "action" | "mystery" | "chill";
-export const MOODS: { value: MoodTag; title: string }[] = [
-  { value: "any", title: "🎲 随便来一集" },
-  { value: "comedy", title: "🍚 下饭喜剧" },
-  { value: "action", title: "🔥 热血燃番" },
-  { value: "mystery", title: "🧠 悬疑烧脑" },
-  { value: "chill", title: "🌙 治愈助眠" },
-];
-
-/** Blind-box random media picker: picks a surprise show from favorites, history, or Bangumi week feed. */
-export async function spinBlindBox(mood: MoodTag = "any") {
-  const pool: MediaItem[] = [];
-  for (const f of untracked(favorites)) {
-    pool.push({
-      id: f.item_id,
-      platform: f.platform,
-      title: f.title,
-      author: f.author,
-      author_id: "",
-      cover_url: f.cover_url,
-      duration_secs: 0,
-      like_count: 0,
-      comment_count: 0,
-      tags: [f.category],
-      episode_count: null,
-    });
-  }
-  for (const h of untracked(history).slice(0, 30)) {
-    if (!pool.some((x) => x.platform === h.platform && x.id === h.item_id)) {
-      pool.push({
-        id: h.item_id,
-        platform: h.platform,
-        title: h.title,
-        author: h.platform,
-        author_id: "",
-        cover_url: h.cover_url,
-        duration_secs: Math.floor(h.duration_ms / 1000),
-        like_count: 0,
-        comment_count: 0,
-        tags: [],
-        episode_count: null,
-      });
-    }
-  }
-  if (pool.length === 0) {
-    try {
-      const feed = await api.feed("bilibili", "", "", "");
-      pool.push(...feed.items);
-    } catch {
-      // fallback empty
-    }
-  }
-  if (pool.length === 0) return say("片库还是空的，先去收藏或浏览几个视频吧");
-  const pick = pool[Math.floor(Math.random() * pool.length)]!;
-  const label = MOODS.find((m) => m.value === mood)?.title ?? "盲盒";
-  say(`${label} 抽中：《${pick.title}》`);
-  player.openVideo([pick], 0);
-}
-
 // AI Watch Buddy live danmaku injection loop (every 22s while playing)
 let lastBuddyLine = "";
+/** What it failed with was said already. */
+let buddyFailed = "";
 setInterval(() => {
   const p = untracked(buddyPersona);
   if (p === "off") return;
@@ -227,12 +169,18 @@ setInterval(() => {
   if (!cfg || !cfg.prompt) return;
   void generateWatchBuddyComment(cfg.prompt, it.title, sub)
     .then((text) => {
-      if (!text || untracked(buddyPersona) === "off") return;
+      buddyFailed = "";
+      if (!text || untracked(buddyPersona) === "off" || untracked(player.item)?.id !== it.id) return;
       const nowMs = Math.round(untracked(player.position) * 1000) + 350;
       player.danmaku.update((list) => [
         ...list,
         { time_ms: nowMs, text: `[AI搭子] ${text}`, color_rgb: cfg.color, mode: 1 },
       ]);
     })
-    .catch(() => {});
+    .catch((e) => {
+      const why = message(e);
+      if (why === buddyFailed) return;
+      buddyFailed = why;
+      say(`AI 搭子没有说话：${why}`);
+    });
 }, 22000);

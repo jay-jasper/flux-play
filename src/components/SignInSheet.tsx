@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { api, message } from "../bridge/engine";
 import { SIGN_INS, asking, welcome } from "../stores/accounts";
 import { PLATFORM_NAMES } from "../stores/app";
+import { unreached } from "../stores/reach";
 import { glass } from "../ui/glass";
 import { FIELD, IconButton, Logo, Spinner, Tabs, TextButton, type Choice } from "../ui/kit";
 import { SAFARI } from "../web/video";
@@ -133,7 +134,7 @@ function Page(p: { platform: string }) {
           onLoad={() => loading.set(false)}
           onError={(e) => {
             loading.set(false);
-            problem.set(`网页没能打开：${e.message}`);
+            problem.set(unreached(e.message, untracked(asking), true)?.short ?? `网页没能打开：${e.message}`);
           }}
           onNavigationStateChange={(e) => {
             at.set(e.url);

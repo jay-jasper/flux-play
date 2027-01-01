@@ -1,50 +1,27 @@
 import { computed, signal, untracked } from "nsh";
-import { writeFile } from "fs/promises";
 import { FileDialog } from "nsh/desktop";
-import { api, message, type Cue } from "../bridge/engine";
+import { api, message, type Cue, type StudyCard, type StudyLog } from "../bridge/engine";
 import { save, saved, say } from "./app";
 import type { LineExplanation, WordBreakdown } from "./ai";
 
-export interface StudyCard {
-  id: string;
-  word: string;
-  reading: string;
-  meaning: string;
-  level: string;
-  sentence: string;
-  translation: string;
-  grammar: string;
-  animeTitle: string;
-  screenshotPath: string;
-  audioPath: string;
-  platform?: string;
-  itemId?: string;
-  episodeId?: string;
-  atSeconds?: number;
-  ankiSynced?: boolean;
-  createdAt: number;
-  // SM-2 Spaced Repetition state
-  reps: number;
-  intervalDays: number;
-  ease: number;
-  dueAt: number;
-}
+export type { StudyCard, StudyLog };
 
-export interface StudyLog {
-  lastDay: string;
-  streak: number;
-  todayCount: number;
-}
+/**
+ * The cards and the log are the engine's: the phone changes them too. Here stands what it told
+ * last; every change asks it to change one card, and none writes the list back.
+ */
 
-const CARDS_KEY = "study_cards_v1";
-const LOG_KEY = "study_log_v1";
 const ANKI_URL_KEY = "study_anki_url";
 const ANKI_DECK_KEY = "study_anki_deck";
+const ANKI_URL = "http://127.0.0.1:8765";
+const ANKI_DECK = "FluxPlay";
 
 export const cards = signal<StudyCard[]>([]);
-export const studyLog = signal<StudyLog>({ lastDay: "", streak: 0, todayCount: 0 });
-export const ankiUrl = signal("http://127.0.0.1:8765");
-export const ankiDeck = signal("FluxPlay");
+/** When cards were deleted, by their id. */
+export const gone = signal<Record<string, number>>({});
+const log = signal<StudyLog>({ lastDay: "", streak: 0, todayCount: 0 });
+export const ankiUrl = signal(ANKI_URL);
+export const ankiDeck = signal(ANKI_DECK);
 
 // Active player listening-practice controls
 export const blindMode = signal(false);
@@ -54,65 +31,70 @@ export const autoPause = signal(false);
 /** Translated bilingual lines keyed by original cue text. */
 export const bilingual = signal<Record<string, string>>({});
 
-export const dueCards = computed(() => {
-  const now = Date.now();
-  return cards().filter((c) => c.dueAt <= now);
-});
+/** The clock, for what comes due while nothing else changes. */
+const now = signal(Date.now());
+export const dueCards = computed(() => cards().filter((c) => c.dueAt <= now()));
 
+const dayAt = (at: number) => new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+/** The user's own day, `YYYY-MM-DD`. */
+export const today = () => dayAt(Date.now());
+/** The log as it stands today: a day left out ends the streak. */
+export const studyLog = computed<StudyLog>(() => {
+  const l = log();
+  const day = dayAt(now());
+  if (l.lastDay === day) return l;
+  const yesterday = dayAt(Date.parse(`${day}T12:00:00`) - 86_400_000);
+  return { lastDay: l.lastDay, streak: l.lastDay === yesterday ? l.streak : 0, todayCount: 0 };
+});
+/** The log as it is kept, for a copy elsewhere. */
+export const keptLog = () => untracked(log);
+
+let version = 0;
 export function restoreStudy() {
   try {
-    const fromNative = api.getSetting(CARDS_KEY);
-    cards.set(JSON.parse(fromNative || saved(CARDS_KEY) || "[]") as StudyCard[]);
-  } catch {
-    cards.set([]);
+    const state = api.studyState();
+    version = state.version;
+    now.set(Date.now());
+    cards.set(state.cards);
+    gone.set(state.gone);
+    log.set({ lastDay: state.log.lastDay ?? "", streak: state.log.streak ?? 0, todayCount: state.log.todayCount ?? 0 });
+  } catch (e) {
+    say(message(e));
   }
+  ankiUrl.set(saved(ANKI_URL_KEY) || ANKI_URL);
+  ankiDeck.set(saved(ANKI_DECK_KEY) || ANKI_DECK);
+}
+
+/** Looks whether something came due, or the phone changed a card. */
+export function lookAgain() {
+  now.set(Date.now());
   try {
-    const log = JSON.parse(saved(LOG_KEY) || "{}") as Partial<StudyLog>;
-    const today = todayStr();
-    studyLog.set({
-      lastDay: log.lastDay ?? "",
-      streak: log.streak ?? 0,
-      todayCount: log.lastDay === today ? (log.todayCount ?? 0) : 0,
-    });
-  } catch {}
-  ankiUrl.set(saved(ANKI_URL_KEY) || "http://127.0.0.1:8765");
-  ankiDeck.set(saved(ANKI_DECK_KEY) || "FluxPlay");
+    if (api.studyVersion() !== version) restoreStudy();
+  } catch {
+    // Asked again soon.
+  }
 }
+setInterval(lookAgain, 3000);
 
-function todayStr(): string {
-  return new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-}
-
-function bumpLog() {
-  const today = todayStr();
-  const prev = untracked(studyLog);
-  const yesterday = new Date(Date.now() - 86_400_000 - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-  const streak = prev.lastDay === today ? prev.streak : prev.lastDay === yesterday ? prev.streak + 1 : 1;
-  const next: StudyLog = {
-    lastDay: today,
-    streak,
-    todayCount: prev.lastDay === today ? prev.todayCount + 1 : 1,
-  };
-  studyLog.set(next);
-  save(LOG_KEY, JSON.stringify(next));
-}
-
-function persist(next: StudyCard[]) {
-  cards.set(next);
-  const raw = JSON.stringify(next);
-  save(CARDS_KEY, raw);
-  // Mirror to LocalAuthStore so LAN Web mobile flashcard review reads the exact same deck.
+/** Asks the engine for a change and shows what came of it: whether it was made. */
+function change(work: () => unknown): boolean {
   try {
-    api.setSetting(CARDS_KEY, raw);
-  } catch {}
+    work();
+    return true;
+  } catch (e) {
+    say(message(e));
+    return false;
+  } finally {
+    restoreStudy();
+  }
 }
 
 export function saveAnkiConfig(url: string, deck: string) {
-  ankiUrl.set(url.trim());
-  ankiDeck.set(deck.trim() || "FluxPlay");
-  save(ANKI_URL_KEY, url.trim());
-  save(ANKI_DECK_KEY, deck.trim() || "FluxPlay");
-  say("AnkiConnect 配置已保存");
+  ankiUrl.set(url.trim() || ANKI_URL);
+  ankiDeck.set(deck.trim() || ANKI_DECK);
+  save(ANKI_URL_KEY, untracked(ankiUrl));
+  save(ANKI_DECK_KEY, untracked(ankiDeck));
+  say("Anki 设置已保存");
 }
 
 /** Checks whether a subtitle line contains any saved vocabulary word for cross-video highlighting. */
@@ -130,11 +112,15 @@ export function matchedSavedWords(line: string): string[] {
   return out;
 }
 
-/** Creates a multimedia flashcard (auto-capturing screenshot + audio clip) and optionally pushes to AnkiConnect. */
+/** The language a card is in, where its level tells it. */
+export const languageOf = (c: Pick<StudyCard, "level">) => (/^N[1-5]/i.test(c.level) ? "ja" : /^([ABC][12]|CET)/i.test(c.level) ? "en" : "");
+
+/** Makes a card at once, then adds the picture and the sound of its line as they are cut. */
 export async function mineCard(opts: {
   word?: WordBreakdown;
   exp: LineExplanation;
   animeTitle: string;
+  /** Empty where nothing can be cut out of what plays. */
   mediaUrl: string;
   startSec: number;
   endSec: number;
@@ -142,23 +128,9 @@ export async function mineCard(opts: {
   itemId?: string;
   episodeId?: string;
 }) {
-  const stamp = `${Date.now()}`;
-  const baseName = `${opts.animeTitle.slice(0, 20)}_${stamp}`;
-  let screenshotPath = "";
-  let audioPath = "";
-  if (opts.mediaUrl) {
-    const mid = opts.startSec + Math.max(0.2, (opts.endSec - opts.startSec) / 2);
-    const dur = Math.max(1.2, Math.min(12, opts.endSec - opts.startSec + 0.5));
-    const [img, aud] = await Promise.allSettled([
-      api.saveFrame(opts.mediaUrl, mid, baseName),
-      api.clipAudio(opts.mediaUrl, Math.max(0, opts.startSec - 0.15), dur, baseName),
-    ]);
-    if (img.status === "fulfilled") screenshotPath = img.value;
-    if (aud.status === "fulfilled") audioPath = aud.value;
-  }
-
+  const at = Date.now();
   const card: StudyCard = {
-    id: stamp,
+    id: `${at}_${Math.random().toString(36).slice(2, 7)}`,
     word: opts.word?.word || opts.exp.sentence.slice(0, 24),
     reading: opts.word?.reading || opts.exp.reading,
     meaning: opts.word?.meaning || opts.exp.translation,
@@ -167,44 +139,51 @@ export async function mineCard(opts: {
     translation: opts.exp.translation,
     grammar: opts.exp.grammar,
     animeTitle: opts.animeTitle,
-    screenshotPath,
-    audioPath,
+    screenshotPath: "",
+    audioPath: "",
     platform: opts.platform,
     itemId: opts.itemId,
     episodeId: opts.episodeId,
     atSeconds: opts.startSec,
     ankiSynced: false,
-    createdAt: Date.now(),
+    createdAt: at,
     reps: 0,
     intervalDays: 0,
     ease: 2.5,
-    dueAt: Date.now(),
+    dueAt: at,
   };
-
-  persist([card, ...untracked(cards)]);
+  if (!change(() => api.studyAdd(card))) return;
   say(`已收藏到生词本：${card.word}`);
-  void tryPushAnki(card);
+  let whole = card;
+  if (opts.mediaUrl) {
+    const middle = opts.startSec + Math.max(0.2, (opts.endSec - opts.startSec) / 2);
+    const long = Math.max(1.2, Math.min(12, opts.endSec - opts.startSec + 0.5));
+    const name = `${opts.animeTitle.slice(0, 20)}_${at}`;
+    const [img, aud] = await Promise.allSettled([
+      api.saveFrame(opts.mediaUrl, middle, name),
+      api.clipAudio(opts.mediaUrl, Math.max(0, opts.startSec - 0.15), long, name),
+    ]);
+    if (img.status === "rejected" && aud.status === "rejected") say(`「${card.word}」只存了文字：${message(img.reason)}`);
+    // It may have been reviewed or deleted meanwhile.
+    const kept = untracked(cards).find((c) => c.id === card.id);
+    if (!kept) return;
+    whole = { ...kept, screenshotPath: img.status === "fulfilled" ? img.value : "", audioPath: aud.status === "fulfilled" ? aud.value : "" };
+    if (whole.screenshotPath || whole.audioPath) change(() => api.studyAdd(whole));
+  }
+  // Who does not use Anki hears nothing of it; the card stays marked as not sent.
+  await sendToAnki(whole).catch(() => undefined);
 }
 
-/** SM-2 spaced repetition review update: quality 0=Again, 3=Hard, 4=Good, 5=Easy. */
-export function reviewCard(id: string, quality: 0 | 3 | 4 | 5) {
-  const now = Date.now();
-  const next = untracked(cards).map((c) => {
-    if (c.id !== id) return c;
-    if (quality < 3) {
-      return { ...c, reps: 0, intervalDays: 0, dueAt: now + 10 * 60_000 };
-    }
-    const reps = c.reps + 1;
-    const intervalDays = reps === 1 ? (quality === 5 ? 4 : 1) : reps === 2 ? 6 : Math.round(c.intervalDays * c.ease);
-    const ease = Math.max(1.3, c.ease + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02)));
-    return { ...c, reps, intervalDays, ease, dueAt: now + intervalDays * 86_400_000 };
-  });
-  persist(next);
-  bumpLog();
-}
+export type Known = 0 | 3 | 4 | 5;
+/** How well a card was known: 0 not at all, 3 with effort, 4 well, 5 at once. */
+export const reviewCard = (id: string, quality: Known) => change(() => api.studyReview(id, quality, today()));
+export const removeCard = (id: string) => change(() => api.studyRemove(id));
 
-export function removeCard(id: string) {
-  persist(untracked(cards).filter((c) => c.id !== id));
+/** When a card would come again, in words; as `schedule` of the engine's `study.rs`. */
+export function comesBack(c: StudyCard, quality: Known): string {
+  if (quality === 0) return "10 分钟";
+  const days = c.reps === 0 ? (quality === 5 ? 4 : 1) : c.reps === 1 ? 6 : Math.round(Math.max(1, c.intervalDays) * c.ease);
+  return days < 60 ? `${days} 天` : `${Math.round(days / 30)} 个月`;
 }
 
 export async function exportCardsTsv() {
@@ -217,11 +196,8 @@ export async function exportCardsTsv() {
       filters: [{ name: "TSV", extensions: ["tsv", "txt"] }],
     });
     if (!path) return;
-    const esc = (s: string) => s.replace(/[\t\r\n]+/g, " ");
-    const rows = list.map((c) =>
-      [c.word, c.reading, c.meaning, c.sentence, c.translation, c.grammar, c.animeTitle].map(esc).join("\t"),
-    );
-    await writeFile(path, rows.join("\n"));
+    const cell = (s: string) => s.replace(/[\t\r\n]+/g, " ");
+    api.writeText(path, list.map((c) => [c.word, c.reading, c.meaning, c.sentence, c.translation, c.grammar, c.animeTitle].map(cell).join("\t")).join("\n"));
     say(`已导出 ${list.length} 张闪卡（可直接导入 Anki）`);
   } catch (e) {
     say(message(e));
@@ -238,7 +214,7 @@ function srtTime(ms: number): string {
   return `${pad(h)}:${pad(m)}:${pad(s)},${pad(rem, 3)}`;
 }
 
-/** Exports the current episode's cues + AI bilingual translations as a standard `.srt` subtitle file. */
+/** Exports the current episode's cues with their translations as an `.srt` file. */
 export async function exportBilingualSrt(cues: Cue[], title: string) {
   if (cues.length === 0) return say("当前没有可导出的字幕");
   try {
@@ -249,86 +225,101 @@ export async function exportBilingualSrt(cues: Cue[], title: string) {
     });
     if (!path) return;
     const map = untracked(bilingual);
-    const body = cues
-      .map((c, i) => {
-        const zh = map[c.text];
-        const lines = zh ? `${c.text}\n${zh}` : c.text;
-        return `${i + 1}\n${srtTime(c.start_ms)} --> ${srtTime(c.end_ms)}\n${lines}`;
-      })
-      .join("\n\n");
-    await writeFile(path, body);
+    const block = (c: Cue, i: number) => `${i + 1}\n${srtTime(c.start_ms)} --> ${srtTime(c.end_ms)}\n${map[c.text] ? `${c.text}\n${map[c.text]}` : c.text}`;
+    api.writeText(path, cues.map(block).join("\n\n"));
     say(`已导出双语字幕（${cues.length} 句）`);
   } catch (e) {
     say(message(e));
   }
 }
 
-export async function syncAllToAnki() {
-  const unsynced = untracked(cards).filter((c) => !c.ankiSynced);
-  if (unsynced.length === 0) return say("所有生词都已同步到 Anki");
-  let ok = 0;
-  for (const c of unsynced) {
-    if (await tryPushAnki(c)) ok++;
-  }
-  say(ok > 0 ? `已同步 ${ok} 张多媒体闪卡到 Anki` : "未能连接 AnkiConnect，请确认 Anki 桌面端已打开");
-}
+// Anki
 
-async function tryPushAnki(card: StudyCard): Promise<boolean> {
-  const endpoint = untracked(ankiUrl).trim();
-  if (!endpoint) return false;
+/** Asks AnkiConnect. It answers 200 also when it refuses, and says so inside. */
+async function anki<T>(action: string, params: Record<string, unknown> = {}): Promise<T> {
+  let res: Response;
   try {
-    let imgTag = "";
-    let soundTag = "";
-    if (card.screenshotPath) {
-      try {
-        const b64 = api.readFileBase64(card.screenshotPath);
-        const fname = `flux_${card.id}.png`;
-        await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "storeMediaFile", version: 6, params: { filename: fname, data: b64 } }),
-        });
-        imgTag = `<br><img src="${fname}">`;
-      } catch {}
-    }
-    if (card.audioPath) {
-      try {
-        const b64 = api.readFileBase64(card.audioPath);
-        const fname = `flux_${card.id}.mp3`;
-        await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "storeMediaFile", version: 6, params: { filename: fname, data: b64 } }),
-        });
-        soundTag = `[sound:${fname}]`;
-      } catch {}
-    }
-    const res = await fetch(endpoint, {
+    res = await fetch(untracked(ankiUrl).trim(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "addNote",
-        version: 6,
-        params: {
-          note: {
-            deckName: untracked(ankiDeck) || "FluxPlay",
-            modelName: "Basic",
-            fields: {
-              Front: `${card.word}${soundTag}<br><small>${card.sentence}</small>${imgTag}`,
-              Back: `${card.reading ? `<b>${card.reading}</b><br>` : ""}${card.meaning}<br><small>${card.translation}</small>${card.grammar ? `<br><i>${card.grammar}</i>` : ""}`,
-            },
-            options: { allowDuplicate: false },
-            tags: ["fluxplay", card.level || "anime"].filter(Boolean),
-          },
-        },
-      }),
+      body: JSON.stringify({ action, version: 6, params }),
     });
-    if (res.ok) {
-      persist(untracked(cards).map((c) => (c.id === card.id ? { ...c, ankiSynced: true } : c)));
-      return true;
-    }
-    return false;
   } catch {
-    return false;
+    throw new Error("没有连上 Anki：请打开 Anki，并装好 AnkiConnect 插件");
+  }
+  if (!res.ok) throw new Error(`AnkiConnect 没有接受（HTTP ${res.status}）`);
+  const { result, error } = (await res.json()) as { result: T; error: string | null };
+  if (error) throw new Error(`Anki：${error}`);
+  return result;
+}
+
+/** What Anki calls its plain notes in the languages it is used in. */
+const PLAIN = ["Basic", "基础", "基本", "問答題", "问答题", "기본", "Basique", "Einfach"];
+/** The kind of note the cards become, and its first two fields. */
+async function noteKind(): Promise<{ modelName: string; front: string; back: string }> {
+  const names = await anki<string[]>("modelNames");
+  for (const modelName of [...PLAIN.filter((n) => names.includes(n)), ...names]) {
+    const [front, back] = await anki<string[]>("modelFieldNames", { modelName });
+    if (front && back) return { modelName, front, back };
+  }
+  throw new Error("Anki 里没有带正反两面的笔记类型");
+}
+
+const html = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Sends a card, making the deck when it is not there. Throws when Anki did not take it. */
+async function sendToAnki(card: StudyCard) {
+  const deckName = untracked(ankiDeck) || ANKI_DECK;
+  await anki("createDeck", { deck: deckName });
+  const { modelName, front, back } = await noteKind();
+  const send = async (path: string, filename: string) => {
+    if (!path) return false;
+    try {
+      await anki("storeMediaFile", { filename, data: api.readFileBase64(path) });
+      return true;
+    } catch {
+      // Its file is gone, as after a cleaning: the words still go.
+      return false;
+    }
+  };
+  const picture = (await send(card.screenshotPath, `flux_${card.id}.png`)) ? `<br><img src="flux_${card.id}.png">` : "";
+  const sound = (await send(card.audioPath, `flux_${card.id}.mp3`)) ? `[sound:flux_${card.id}.mp3]` : "";
+  try {
+    await anki("addNote", {
+      note: {
+        deckName,
+        modelName,
+        fields: {
+          [front]: `${html(card.word)}${sound}<br><small>${html(card.sentence)}</small>${picture}`,
+          [back]: `${card.reading ? `<b>${html(card.reading)}</b><br>` : ""}${html(card.meaning)}<br><small>${html(card.translation)}</small>${card.grammar ? `<br><i>${html(card.grammar)}</i>` : ""}`,
+        },
+        options: { allowDuplicate: false },
+        tags: ["fluxplay", card.level.replace(/\s+/g, "_") || "anime"],
+      },
+    });
+  } catch (e) {
+    // It has the note already.
+    if (!/duplicate/i.test(message(e))) throw e;
+  }
+  change(() => api.studyMarkSynced(card.id));
+}
+
+export const ankiBusy = signal(false);
+export async function syncAllToAnki() {
+  const waiting = untracked(cards).filter((c) => !c.ankiSynced);
+  if (waiting.length === 0) return say("所有生词都已同步到 Anki");
+  if (untracked(ankiBusy)) return;
+  ankiBusy.set(true);
+  let done = 0;
+  try {
+    for (const c of waiting) {
+      await sendToAnki(c);
+      done++;
+    }
+    say(`已同步 ${done} 张闪卡到 Anki`);
+  } catch (e) {
+    say(`${done > 0 ? `已同步 ${done} 张，还有 ${waiting.length - done} 张没有同步。` : ""}${message(e)}`);
+  } finally {
+    ankiBusy.set(false);
   }
 }

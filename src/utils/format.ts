@@ -44,3 +44,23 @@ export function cover(url: string, width = 480): string {
   if (/hdslb\.com\/bfs\//.test(u) && !u.includes("@")) u += `@${width}w.jpg`;
   return u;
 }
+
+/** The address of a file of this computer, whose name may hold `#`, `%` or spaces. */
+export function fileUrl(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/");
+  const drive = /^[a-z]:$/i.test(parts[0]!) ? `/${parts.shift()}/` : "";
+  return `file://${drive}${parts.map(encodeURIComponent).join("/")}`;
+}
+
+/** How alike two texts are, from 0 to 1, by the letters to change to make one of the other. */
+export function likeness(a: string, b: string): number {
+  if (a === b) return 1;
+  const [x, y] = [[...a], [...b]];
+  let row = y.map((_, i) => i + 1);
+  for (let i = 0; i < x.length; i++) {
+    const last = row;
+    row = [];
+    for (let j = 0; j < y.length; j++) row.push(Math.min((j ? row[j - 1]! : i + 1) + 1, last[j]! + 1, (j ? last[j - 1]! : i) + (x[i] === y[j] ? 0 : 1)));
+  }
+  return 1 - (row.at(-1) ?? x.length) / Math.max(x.length, y.length, 1);
+}

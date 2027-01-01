@@ -19,7 +19,7 @@ useEngine(
       }
       if (name === "warmStream" || name === "releaseStream") return void calls.push(`${name === "warmStream" ? "warm" : "release"} ${a[0]}`);
       if (name === "fetchSubtitle") return Promise.resolve(ok([{ start_ms: 1000, end_ms: 3000, text: `字幕 ${a[1]}` }]));
-      if (["listEpisodes", "fetchDanmaku"].includes(name)) return Promise.resolve(ok([]));
+      if (["listEpisodes", "fetchDanmaku", "fetchSkipTimes"].includes(name)) return Promise.resolve(ok([]));
       if (name === "fetchComments") return Promise.resolve(ok({ items: [], next_cursor: null, has_more: false }));
       if (name === "getDetail") return Promise.resolve(ok({ item: null, description: "", publish_time: null }));
       if (name === "fetchFeed") return Promise.resolve(ok({ items: a[3] ? [] : [item("b"), item("more1"), item("more2")], next_cursor: null, has_more: false }));
@@ -41,11 +41,12 @@ test("the next video is found ahead, a broken stream goes on, a jump does not bo
   player.attachVideo(ref);
   player.onLoad(100);
   player.onProgress(1, 100);
-  expect(calls).toEqual(["resolve a"]);
+  // Its own start is fetched at once; the next one waits until this one runs.
+  expect(calls).toEqual(["resolve a", "warm s1"]);
   player.onProgress(4, 100);
   player.onProgress(5, 100);
   await settle();
-  expect(calls).toEqual(["resolve a", "resolve b", "warm s2"]);
+  expect(calls).toEqual(["resolve a", "warm s1", "resolve b", "warm s2"]);
 
   // Reports of the old place after a jump are left out.
   player.seek(60);
@@ -211,5 +212,21 @@ test("without a first picture it asks once more, then says why", async () => {
   expect([asked(), player.problem()]).toEqual([2, ""]);
   player.onError("resource unavailable");
   expect(player.problem()).toContain("过一会儿重试");
+  player.closeVideo();
+});
+
+test("a drama whose file does not come goes on in the site's own player", async () => {
+  player.openVideo([item("y")] as any, 0);
+  await settle();
+  player.playable.update((p) => p && { ...p, qualities: [{ id: "web", label: "720P 网页", locked: false }] });
+  player.onError("");
+  await settle();
+  player.playable.update((p) => p && { ...p, qualities: [{ id: "web", label: "720P 网页", locked: false }] });
+  player.onError("");
+  await settle();
+  expect([calls.includes("resolve y web"), player.problem()]).toEqual([true, ""]);
+  // Only for this one.
+  player.openVideo([item("x")] as any, 0);
+  expect(player.quality()).toBe("");
   player.closeVideo();
 });

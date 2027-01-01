@@ -8,5 +8,15 @@
     "fluxplay-native": {
       "path": "ext/fluxplay-native"
     }
+  },
+  "macos": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "打开手势控制或防偷看后，在本机识别手势和人脸，不录制、不上传。",
+      "NSMicrophoneUsageDescription": "录下你的跟读，和原声对比。录音只留在这台电脑上，离开学习面板就删除。"
+    },
+    "entitlements": {
+      "com.apple.security.device.camera": true,
+      "com.apple.security.device.audio-input": true
+    }
   }
 }

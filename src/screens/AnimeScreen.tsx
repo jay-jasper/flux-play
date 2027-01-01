@@ -82,7 +82,7 @@ const CARD = { width: 252, minHeight: 56, paddingHorizontal: 12, gap: 12 };
 function SourceCard(p: { of: Source }) {
   const s = p.of;
   const used = () => best()?.key === s.key;
-  const said = s.state === "checking" ? "正在检查" : s.state === "bad" ? s.why : [s.page ? "网页播放" : "可以播放", s.parts.length > 1 ? `${s.parts.length} 话` : ""].filter(Boolean).join(" · ");
+  const said = s.state === "checking" ? "正在检查" : s.state === "bad" ? s.why : [s.page ? "网页播放" : s.torrent ? "BT 播放" : "可以播放", s.parts.length > 1 ? `${s.parts.length} 话` : ""].filter(Boolean).join(" · ");
   return (
     <Button
       accessibilityLabel={s.state === "bad" ? `重新检查${s.name}` : `用${s.name}播放`}

@@ -8,9 +8,10 @@ import { openVideo } from "../stores/player";
 import { videoFace } from "../ui/items";
 import { FilterButton } from "../ui/filters";
 import { RuleActions, RuleAdder, RuleRow, SiteChoices } from "../components/AnimeSources";
-import { removeAllRules, rules, setRules } from "../stores/rules";
+import { RuleDebugger } from "../components/RuleDebugger";
+import { loadRules, removeAllRules, rules, setRules } from "../stores/rules";
 import { glass } from "../ui/glass";
-import { BOTTOM, BelowHeader, CardGrid, Header, Icon, IconButton, Loading, Notice, SearchBox, Tabs, TextButton, Slot, roomLeft, roomRight, underHeader } from "../ui/kit";
+import { BOTTOM, BelowHeader, CardGrid, Header, Icon, IconButton, Loading, Notice, SearchBox, SecretField, Tabs, TextButton, Slot, roomLeft, roomRight, underHeader } from "../ui/kit";
 
 type Kind = "rules" | "tvbox" | "m3u" | "webdav" | "server";
 const KINDS: { value: Kind; title: string; hint: string }[] = [
@@ -167,15 +168,7 @@ function AddForm() {
       {kind() === "server" ? (
         <View class="flex-row gap-2">
           <Input class={FIELD} accessibilityLabel="用户名" placeholder="用户名" value={user()} onChange={(e) => user.set(e.value)} />
-          {/* NSH has no field for passwords: its text is clear and dots stand over it. */}
-          <View class="flex-1">
-            <Input class={FIELD} style={{ width: "100%", ...(password() ? { color: "transparent" } : {}) }} accessibilityLabel="密码" placeholder="密码" value={password()} onChange={(e) => password.set(e.value)} onSubmit={() => void add()} />
-            {password() ? (
-              <View class="justify-center" style={{ position: "absolute", left: 16, right: 16, top: 0, bottom: 0, pointerEvents: "none" }}>
-                <Text class="text-[13px] text-foreground line-clamp-1">{"•".repeat(password().length)}</Text>
-              </View>
-            ) : null}
-          </View>
+          <SecretField label="密码" value={password()} onChange={(v) => password.set(v)} onSubmit={() => void add()} />
         </View>
       ) : null}
       {kind() === "rules" ? (
@@ -189,7 +182,7 @@ function AddForm() {
               adding.set(false);
             }}
           />
-          <RulePlayground />
+          <RuleDebugger />
           <RulePatrol />
         </>
       ) : <View class="flex-row items-center gap-2">
@@ -215,83 +208,6 @@ function AddForm() {
   );
 }
 
-function RulePlayground() {
-  const testUrl = signal("");
-  const mode = signal<"css" | "regex" | "json">("css");
-  const expr = signal("");
-  const busy = signal(false);
-  const result = signal<{ ok: boolean; count: number; matches: string[]; preview: string } | null>(null);
-  const err = signal("");
-
-  async function runTest() {
-    const u = untracked(testUrl).trim();
-    if (!u) return;
-    busy.set(true);
-    err.set("");
-    try {
-      const res = await api.testRuleSelector(u, untracked(mode), untracked(expr));
-      result.set(res);
-    } catch (e) {
-      err.set(message(e));
-      result.set(null);
-    } finally {
-      busy.set(false);
-    }
-  }
-
-  return (
-    <View style={{ ...glass("panel"), borderRadius: 18, padding: 14, gap: 10 }}>
-      <Text class="text-[14px] font-semibold text-foreground">规则可视化调试器 (Rule Playground)</Text>
-      <Text class="text-[12px] text-muted-foreground">输入目标网页或 API 地址，实时测试 CSS 选择器、正则表达式或 JSON 路径（如 list.*.vod_name）</Text>
-      <View class="flex-row items-center gap-2">
-        <Input
-          class={FIELD}
-          accessibilityLabel="测试网址"
-          placeholder="https://example.com/search?wd=海贼王"
-          value={testUrl()}
-          onChange={(e) => testUrl.set(e.value)}
-        />
-        <TextButton kind="primary" label={busy() ? "抓取中…" : "运行测试"} disabled={busy()} onPress={() => void runTest()} />
-      </View>
-      <View class="flex-row items-center gap-2">
-        <Tabs
-          items={[
-            { value: "css", title: "CSS" },
-            { value: "regex", title: "Regex" },
-            { value: "json", title: "JSON 路径" },
-          ]}
-          value={mode()}
-          onChange={(v) => mode.set(v as "css" | "regex" | "json")}
-        />
-        <Input
-          class={FIELD}
-          accessibilityLabel="提取表达式"
-          placeholder={mode() === "css" ? "例：.video-list a" : mode() === "regex" ? "例：\"url\":\"([^\"]+)\"" : "例：list.*.vod_name"}
-          value={expr()}
-          onChange={(e) => expr.set(e.value)}
-          onSubmit={() => void runTest()}
-        />
-      </View>
-      {err() ? <Text class="text-[12px] text-destructive">{err()}</Text> : null}
-      {result() ? (
-        <View style={{ gap: 6 }}>
-          <Text class="text-[12px] font-medium text-foreground">{`命中 ${result()!.count} 条结果`}</Text>
-          {result()!.matches.slice(0, 12).map((m, i) => (
-            <Text class="text-[12px] text-muted-foreground line-clamp-2" style={{ userSelect: "text" }}>
-              {`${i + 1}. ${m}`}
-            </Text>
-          ))}
-          {result()!.matches.length === 0 && result()!.preview ? (
-            <Text class="text-[11px] text-muted-foreground line-clamp-4" style={{ userSelect: "text" }}>
-              {`页面前 600 字符预览：${result()!.preview}`}
-            </Text>
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
 function RulePatrol() {
   const busy = signal(false);
   const results = signal<{ name: string; ok: boolean; ms: number; why: string; disabled: boolean }[]>([]);
@@ -301,8 +217,10 @@ function RulePatrol() {
     try {
       const res = await api.patrolRules(disableDead);
       results.set(res);
-      const dead = res.filter((r) => !r.ok).length;
-      say(disableDead ? `巡检完成：已自动停用 ${dead} 个失效源` : `巡检完成：${res.length - dead} 个可用，${dead} 个异常`);
+      const bad = res.filter((r) => !r.ok).length;
+      const off = res.filter((r) => r.disabled).length;
+      say(disableDead ? `巡检完成：停用了 ${off} 个失效的${bad > off ? `，另有 ${bad - off} 个这次没连上，先留着` : ""}` : `巡检完成：${res.length - bad} 个可用，${bad} 个异常`);
+      if (off > 0) await loadRules();
     } catch (e) {
       say(message(e));
     } finally {
@@ -322,13 +240,14 @@ function RulePatrol() {
       {results().length > 0 ? (
         <View style={{ gap: 4 }}>
           {results().map((r) => (
-            <Text class={`text-[12px] ${r.ok ? "text-foreground" : "text-destructive"}`}>
-              {`${r.ok ? "✓" : "✕"} ${r.name} · ${r.ms}ms · ${r.why}${r.disabled ? "（已自动停用）" : ""}`}
-            </Text>
+            <View class="flex-row items-center" style={{ gap: 6 }}>
+              <Icon name={r.ok ? "check" : "close"} size={14} tone={r.ok ? "accent" : "muted"} />
+              <Text class={`flex-1 text-[12px] ${r.ok ? "text-foreground" : "text-destructive"}`}>{`${r.name} · ${r.ms}ms · ${r.why}${r.disabled ? "（已自动停用）" : ""}`}</Text>
+            </View>
           ))}
         </View>
       ) : (
-        <Text class="text-[12px] text-muted-foreground">批量探测所有已启用片源的连通性与延迟，自动淘汰长期 404/超时的死源。</Text>
+        <Text class="text-[12px] text-muted-foreground">逐个搜索所有启用的片源。停用死源时，只停用地址已经不在、或给不出规则所说内容的；慢的、要验证的和暂时连不上的会留着。</Text>
       )}
     </View>
   );

@@ -2,6 +2,8 @@ import { signal, untracked } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { api, message, type MediaItem, type ScrapedMeta } from "../bridge/engine";
 import { go, save, saved, say } from "./app";
+import { isComicFile, openComic } from "./comic";
+import { isEbookFile, openEbook } from "./ebook";
 import { channel, forgetLists, query } from "./feeds";
 import { item, openSubtitle, openVideo } from "./player";
 
@@ -109,8 +111,12 @@ export async function chooseSubtitle() {
   }
 }
 
-/** Plays videos, puts subtitles over what plays, and lists folders. */
+/** Plays videos, opens a comic or a book, puts subtitles over what plays, and lists folders. */
 export async function openPaths(paths: string[]) {
+  const comic = paths.find(isComicFile);
+  if (comic) return openComic(comic);
+  const book = paths.find(isEbookFile);
+  if (book) return openEbook(book);
   const subtitle = paths.find(isSubtitle);
   const videos = paths.filter((p) => isOf(VIDEOS, p));
   const others = paths.filter((p) => !isSubtitle(p) && !videos.includes(p));
@@ -125,7 +131,7 @@ export async function openPaths(paths: string[]) {
     }
     if (videos.length === 0) others.forEach(addFolder);
   } catch (e) {
-    say(others.length > 0 && videos.length === 0 ? "只能打开视频、字幕，或放视频的文件夹" : message(e));
+    say(others.length > 0 && videos.length === 0 ? "只能打开视频、字幕、漫画、EPUB，或放视频的文件夹" : message(e));
   }
 }
 

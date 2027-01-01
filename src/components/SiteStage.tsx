@@ -1,5 +1,6 @@
-import { Text, View, WebView, openUrl, signal, untracked, type WebViewRef } from "nsh";
+import { Text, View, WebView, effect, openUrl, signal, untracked, type WebViewRef } from "nsh";
 import { closeSite, links, openSite, site } from "../stores/anime";
+import { disguised } from "../stores/office";
 import { isSearch } from "../stores/sites";
 import { pauseAll } from "../stores/sound";
 import { aurora, glass } from "../ui/glass";
@@ -26,6 +27,16 @@ export function SiteStage() {
   const problem = signal("");
   const at = signal("");
   const all = untracked(links);
+  // Another site's page cannot be told to be quiet for sure: under the disguise it goes, and comes
+  // back where it was.
+  const goOn = signal("");
+  effect(() => {
+    site();
+    queueMicrotask(() => goOn.set(""));
+  });
+  effect(() => {
+    if (disguised()) queueMicrotask(() => goOn.set(untracked(at)));
+  });
   return (
     <View style={{ ...aurora(), position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
       <View desktop={{ windowDrag: true }} style={{ height: 72, paddingTop: 12, paddingLeft: LIGHTS, paddingRight: EDGE }}>
@@ -58,9 +69,9 @@ export function SiteStage() {
         </View>
       </View>
       <View class="flex-1 border border-border" style={{ minHeight: 0, marginHorizontal: EDGE, marginBottom: EDGE, borderRadius: 24, overflow: "hidden", backgroundColor: "#fff" }}>
-        <WebView
+        {disguised() ? null : <WebView
           ref={(v: WebViewRef) => view.set(v)}
-          src={site()?.place.url ?? ""}
+          src={goOn() || (site()?.place.url ?? "")}
           userAgent={SAFARI}
           injectedJavaScript={ONE_TAB}
           onLoad={() => loading.set(false)}
@@ -75,7 +86,7 @@ export function SiteStage() {
             if (e.loading) problem.set("");
           }}
           style={{ flex: 1 }}
-        />
+        />}
       </View>
     </View>
   );

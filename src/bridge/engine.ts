@@ -218,7 +218,12 @@ export interface Place {
 }
 export interface TorrentStats {
   peers: number;
+  /** In MB a second, as the next. */
   speed_mbps: number;
+  upload_mbps: number;
+  uploaded_bytes: number;
+  /** What it takes on the disk. */
+  disk_bytes: number;
   progress_bytes: number;
   total_bytes: number;
   state: string;
@@ -235,8 +240,60 @@ export interface DlnaDevice {
   location: string;
   control_url: string;
 }
+/** What of these works on this system. */
+export interface PrivacySupport {
+  capture: boolean;
+  click_through: boolean;
+  opacity: boolean;
+  dock: boolean;
+  guards: boolean;
+  camera: boolean;
+  microphone: boolean;
+}
+/** How starting the camera or the microphone ended; `taken_back` when it was stopped before it began. */
+export type DeviceState = "on" | "denied" | "missing" | "taken_back";
+/** The cards and the log as the engine keeps them. */
+export interface StudyState {
+  /** Another one after every change, also one made on the phone. */
+  version: number;
+  cards: StudyCard[];
+  /** When cards were deleted, by their id. */
+  gone: Record<string, number>;
+  log: Partial<StudyLog>;
+}
+export interface StudyCard {
+  id: string;
+  word: string;
+  reading: string;
+  meaning: string;
+  level: string;
+  sentence: string;
+  translation: string;
+  grammar: string;
+  animeTitle: string;
+  screenshotPath: string;
+  audioPath: string;
+  platform?: string;
+  itemId?: string;
+  episodeId?: string;
+  atSeconds?: number;
+  ankiSynced?: boolean;
+  createdAt: number;
+  updatedAt?: number;
+  // How it is spaced (SM-2).
+  reps: number;
+  intervalDays: number;
+  ease: number;
+  dueAt: number;
+}
+export interface StudyLog {
+  /** The user's day, `YYYY-MM-DD`. */
+  lastDay: string;
+  streak: number;
+  todayCount: number;
+}
 export interface VisionEvent {
-  kind: "gesture" | "peek" | "window" | "audio_route" | "status_bar";
+  kind: "gesture" | "peek" | "window" | "audio_route" | "remote";
   name: string;
   count: number;
 }
@@ -466,11 +523,24 @@ export const api = {
     wait<DanmakuItem[]>(native().fetchDanmaku(platform, id, episode)),
   resolve: (platform: string, id: string, episode: string, quality: string) =>
     wait<Playable>(native().resolvePlayback(platform, id, episode, quality)),
+  /** As `resolve`, for what may play next: fails for a torrent. */
+  resolveAhead: (platform: string, id: string, episode: string, quality: string) =>
+    wait<Playable>(native().resolveAhead(platform, id, episode, quality)),
+  /** Waits until a torrent can be played from `seconds` on. */
+  streamReady: (session: string, seconds: number) => wait<unknown>(native().streamReady(session, seconds)),
+  /** Whether it plays, without opening it: there is nothing to release. */
+  checkPlayback: (platform: string, id: string, episode: string) =>
+    wait<{ page: boolean; torrent: boolean }>(native().checkPlayback(platform, id, episode)),
+  /** Opens the stream a web page plays, as the page asks for it. */
+  openFromPage: (s: { lists: string[]; file: string; page: string; secs: number }, agent: string) =>
+    wait<Playable>(native().openFromPage(JSON.stringify(s.lists), s.file, s.page, agent, s.secs)),
   subtitle: (platform: string, url: string) => wait<Cue[]>(native().fetchSubtitle(platform, url)),
   /** Loads the start of a stream that will probably play next. */
   warm: (session: string) => {
     if (session) native().warmStream(session);
   },
+  /** Why the site last gave nothing for a stream; empty when it always did. */
+  refused: (session: string) => (session ? open<string>(native().streamRefused(session)) : ""),
   release: (session: string) => {
     if (session) native().releaseStream(session);
   },
@@ -486,7 +556,8 @@ export const api = {
   /** What was said since; waits for it a while. */
   chatNext: (id: number) => wait<{ items: DanmakuItem[]; state: "connecting" | "on" }>(native().liveChatNext(id)),
   chatClose: (id: number) => native().liveChatClose(id),
-  liveResolve: (live: string, room: string) => wait<Playable>(native().liveResolve(live, room)),
+  /** `skip`: how many of its lines were tried and did not play. */
+  liveResolve: (live: string, room: string, skip = 0) => wait<Playable>(native().liveResolve(live, room, skip)),
 
   books: (category: string, chosen: string, page: number) =>
     wait<Book[]>(native().readerDiscover(category, chosen, page)),
@@ -539,7 +610,7 @@ export const api = {
   removeDownload: (id: string) => native().removeDownload(id),
   /** Empty for the usual one. */
   setDownloadDir: (dir: string) => void open(native().setDownloadDir(dir)),
-  exportData: (file: string) => void open(native().exportData(file)),
+  exportData: (file: string, withSecrets = false) => void open(native().exportData(file, withSecrets)),
   /** How many entries of the history and favorites are new. */
   importData: (file: string) => open<[number, number]>(native().importData(file)),
   /** The file the picture was saved to. */
@@ -562,15 +633,18 @@ export const api = {
   dlnaCast: (controlUrl: string, mediaUrl: string, title: string) =>
     wait<void>(native().dlnaCast(controlUrl, mediaUrl, title)),
   ruleDebug: (url: string, expr: string) => wait<string[]>(native().ruleDebug(url, expr)),
-  setScreenCaptureHidden: (hidden: boolean) => open<boolean>(native().setScreenCaptureHidden(hidden)),
+  privacySupport: () => open<PrivacySupport>(native().privacySupport()),
   setWindowAlpha: (alpha: number) => open<boolean>(native().setWindowAlpha(alpha)),
-  setWindowTitle: (title: string) => open<boolean>(native().setWindowTitle(title)),
   setClickThrough: (enabled: boolean) => open<boolean>(native().setClickThrough(enabled)),
   setDockHidden: (hidden: boolean) => open<boolean>(native().setDockHidden(hidden)),
   installSystemGuards: () => open<boolean>(native().installSystemGuards()),
-  meetingAppRunning: () => open<boolean>(native().meetingAppRunning()),
-  visionStart: (gestures: boolean, faceGuard: boolean) => open<boolean>(native().visionStart(gestures, faceGuard)),
-  visionStop: () => open<boolean>(native().visionStop()),
+  meetingAppRunning: () => wait<boolean>(native().meetingAppRunning()),
+  /** `turn` grows with every start and stop. */
+  visionStart: (turn: number, gestures: boolean, faceGuard: boolean) => wait<DeviceState>(native().visionStart(turn, gestures, faceGuard)),
+  visionStop: (turn: number) => wait<boolean>(native().visionStop(turn)),
+  recordStart: (turn: number) => wait<{ state: DeviceState; file: string }>(native().recordStart(turn)),
+  recordStop: (turn: number) => wait<boolean>(native().recordStop(turn)),
+  recordForget: (file: string) => native().recordForget(file),
   visionPoll: () => open<VisionPoll>(native().visionPoll()),
   fetchSkipTimes: (title: string, episode: number) => wait<SkipSegment[]>(native().fetchSkipTimes(title, episode)),
   searchOnlineSubtitles: (query: string) => wait<OnlineSubtitle[]>(native().searchOnlineSubtitles(query)),
@@ -580,7 +654,7 @@ export const api = {
     wait<RuleTestResult>(native().testRuleSelector(url, mode, expr)),
   exportClip: (url: string, startSec: number, durationSec: number, format: "gif" | "mp4", name: string) =>
     wait<string>(native().exportClip(url, startSec, durationSec, format, name)),
-  cacheStats: () => open<CacheStats>(native().cacheStats()),
+  cacheStats: () => wait<CacheStats>(native().cacheStats()),
   clearCacheLru: (maxMb: number) =>
     open<{ freed_bytes: number; remaining_bytes: number; removed_files: number }>(native().clearCacheLru(maxMb)),
   runDiagnostics: () => wait<DiagnosticItem[]>(native().runDiagnostics()),
@@ -594,16 +668,30 @@ export const api = {
   tunnelStatus: () => open<TunnelStatus>(native().tunnelStatus()),
   tunnelStart: (provider: "cloudflared" | "tailscale") => wait<TunnelStatus>(native().tunnelStart(provider)),
   tunnelStop: () => open<TunnelStatus>(native().tunnelStop()),
-  nativeTtsSpeak: (text: string, lang = "") => open<boolean>(native().nativeTtsSpeak(text, lang)),
+  /** Resolves at its end: `false` when it was stopped before. */
+  nativeTtsSpeak: (text: string, lang = "") => wait<boolean>(native().nativeTtsSpeak(text, lang)),
+  nativeTtsStop: () => native().nativeTtsStop(),
   detectLocalAi: () => open<LocalAiInfo>(native().detectLocalAi()),
   patrolRules: (disableDead: boolean) => wait<RuleHealth[]>(native().patrolRules(disableDead)),
-  growthReport: () => open<GrowthReport>(native().growthReport()),
+  /** `today` as `YYYY-MM-DD`; `zone` by how many minutes the clock is ahead of UTC. */
+  growthReport: (today: string, zone: number) => open<GrowthReport>(native().growthReport(today, zone)),
+  studyState: () => open<StudyState>(native().studyState()),
+  studyVersion: () => native().studyVersion(),
+  studyAdd: (card: Partial<StudyCard>) => open<StudyCard>(native().studyAdd(JSON.stringify(card))),
+  studyReview: (id: string, quality: number, today: string) => open<StudyCard>(native().studyReview(id, quality, today)),
+  studyRemove: (id: string) => open<boolean>(native().studyRemove(id)),
+  studyMarkSynced: (id: string) => open<boolean>(native().studyMarkSynced(id)),
+  studyMerge: (theirs: Pick<StudyState, "cards" | "gone" | "log">) => void open(native().studyMerge(JSON.stringify(theirs))),
+  /** Writes a file the user chose: the app's own `fs` may write nowhere. */
+  writeText: (file: string, text: string) => void open(native().writeText(file, text)),
   exportObsidianNote: (vaultDir: string, title: string, markdown: string) =>
     open<string>(native().exportObsidianNote(vaultDir, title, markdown)),
   checkUpdate: (repo: string, currentVersion: string) =>
     wait<UpdateInfo>(native().checkUpdate(repo, currentVersion)),
   stitchSubtitleStrip: (url: string, timestamps: number[], name: string) =>
     wait<string>(native().stitchSubtitleStrip(url, JSON.stringify(timestamps), name)),
+  /** The pages of a folder, a CBZ or a ZIP, in order. */
+  openComic: (path: string) => wait<{ title: string; images: string[] }>(native().openComic(path)),
   listComicImages: (dir: string) => open<string[]>(native().listComicImages(dir)),
   searchWallpapers: (
     source: string,
@@ -615,14 +703,14 @@ export const api = {
     ratios: string,
     page: number,
   ) => wait<WallpaperItem[]>(native().searchWallpapers(source, query, categories, sorting, color, atleast, ratios, page)),
-  listDesktopMonitors: () => open<{ index: number; name: string }[]>(native().listDesktopMonitors()),
+  listDesktopMonitors: () => wait<{ index: number; name: string }[]>(native().listDesktopMonitors()),
   downloadWallpaper: (url: string, name: string) => wait<string>(native().downloadWallpaper(url, name)),
   setDesktopWallpaper: (urlOrPath: string, name: string, monitorIndex = -1) =>
     wait<string>(native().setDesktopWallpaper(urlOrPath, name, monitorIndex)),
-  searchRadioStations: (query: string, tag: string) =>
-    wait<RadioStation[]>(native().searchRadioStations(query, tag)),
+  searchRadioStations: (query: string, tag: string, page: number) =>
+    wait<RadioStation[]>(native().searchRadioStations(query, tag, page)),
   fetchHotBoard: (source: string) => wait<HotTopic[]>(native().fetchHotBoard(source)),
-  parseLocalEbook: (path: string) => open<LocalEbook>(native().parseLocalEbook(path)),
+  parseLocalEbook: (path: string) => wait<LocalEbook>(native().parseLocalEbook(path)),
   subsonicListSongs: (server: string, user: string, password: string, query: string) =>
     wait<SubsonicSong[]>(native().subsonicListSongs(server, user, password, query)),
   fetchRssFeed: (url: string) => wait<HotTopic[]>(native().fetchRssFeed(url)),

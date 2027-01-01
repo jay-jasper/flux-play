@@ -6,7 +6,10 @@ const ok = (data: unknown) => JSON.stringify({ ok: true, data, error: null });
 const bad = (error: string) => JSON.stringify({ ok: false, data: null, error });
 
 // The rail stays, so that tests reach its entries at once.
-const settings = new Map<string, string>([["ui_rail_hides", "off"], ["ui_start", "bilibili"]]);
+const word = (n: number) => ({ id: `w${n}`, word: `単語${n}`, reading: "たんご", meaning: `意思${n}`, level: "N3", sentence: `これは単語${n}です`, translation: "译文", grammar: "", animeTitle: "动画", screenshotPath: "", audioPath: "", createdAt: n, reps: 0, intervalDays: 0, ease: 2.5, dueAt: 0 });
+let studyCards = [word(1), word(2)];
+let studyVersion = 1;
+const settings = new Map<string, string>([["ui_rail_hides", "off"], ["ui_start", "bilibili"], ["ui_places_asked", "1"]]);
 let history: Record<string, unknown>[] = [];
 let favorites: Record<string, unknown>[] = [];
 let downloads: Record<string, unknown>[] = [];
@@ -72,6 +75,8 @@ const fake: Record<string, (...a: any[]) => unknown> = {
     history.unshift({ platform, item_id, title, cover_url, episode_id, position_ms, duration_ms, updated_at_secs: Math.floor(Date.now() / 1000) });
     return ok(null);
   },
+  openComic: async (path: string) => (path.endsWith(".cbz") ? ok({ title: path.split("/").at(-1)!.slice(0, -4), images: [1, 2, 3, 4].map((n) => `/tmp/flux/comic/${n}.png`) }) : bad("这不是能打开的漫画")),
+  parseLocalEbook: async (path: string) => ok({ title: path.split("/").at(-1)!.replace(/\.\w+$/, ""), chapters: [1, 2, 3].map((n) => ({ id: String(n), title: `第${n}节`, paragraphs: [`第${n}节的正文`] })) }),
   listHistory: () => ok(history),
   clearHistory: () => ((history = []), ok(null)),
   toggleFavorite: (category, platform, item_id, title, author, cover_url) => {
@@ -87,6 +92,7 @@ const fake: Record<string, (...a: any[]) => unknown> = {
   liveFilters: async (live) => ok(live === "bilibili" ? [group("sort", "排序", ["最新"])] : []),
   suggest: async (_p, q) => ok(q ? [`${q}教程`] : ["大热门"]),
   fetchFeed: async (platform, channel, chosen) => {
+    if (cut) return bad(`网络错误：error sending request for url (https://www.${platform}.com/)`);
     if (platform === "hongguo" && !failFeed) {
       failFeed = true;
       return bad("接口拒绝了请求");
@@ -118,7 +124,13 @@ const fake: Record<string, (...a: any[]) => unknown> = {
       ...plain,
       ...(platform === "local" ? { qualities: [{ id: "1", label: "日语", locked: false }, { id: "2", label: "国语", locked: false }], subtitles: [{ lang: "en", label: "英语", url: `${id}#stream=3` }, { lang: "zh", label: "中文", url: `${id}#stream=4` }] } : {}),
     }),
+  checkPlayback: async (_platform, id) => (refuses(id) ? bad("所在地区不可观看") : ok({ page: false, torrent: false })),
+  resolveAhead: (...a) => fake.resolvePlayback!(...a),
+  streamReady: async () => ok(null),
   releaseStream: () => undefined,
+  dlnaDiscover: async () => ok([{ name: "客厅电视", location: "http://192.168.1.20:80/d.xml", control_url: "http://192.168.1.20/c" }, { name: "书房投影", location: "http://192.168.1.21:80/d.xml", control_url: "http://192.168.1.21/c" }]),
+  dlnaCast: async () => ok(null),
+  streamRefused: () => ok(""),
   warmStream: () => undefined,
   liveCategories: async () => ok([{ id: "1", name: "英雄联盟" }, { id: "2", name: "户外" }]),
   liveRooms: async (live, cat, _chosen, page) =>
@@ -163,7 +175,34 @@ const fake: Record<string, (...a: any[]) => unknown> = {
     return ok(chosen.length);
   },
   tvExportRules: () => ok(JSON.stringify({ fluxplay: "sources", rules: ruleList() })),
+  fetchSkipTimes: async () => ok([]),
   savePicture: (_data: string, name: string) => ok(`/tmp/${name}.png`),
+  privacySupport: () => ok({ capture: true, click_through: true, opacity: true, dock: true, guards: false, camera: false, microphone: false }),
+  setWindowAlpha: () => ok(true),
+  setDockHidden: () => ok(true),
+  setClickThrough: () => ok(true),
+  visionPoll: () => ok({ running: false, events: [] }),
+  meetingAppRunning: async () => ok(false),
+  remoteUpdateNowPlaying: () => ok(true),
+  remotePollPlayerCommands: () => ok([]),
+  nativeTtsSpeak: async () => ok(true),
+  nativeTtsStop: () => undefined,
+  studyState: () => ok({ version: studyVersion, cards: studyCards, gone: {}, log: {} }),
+  studyVersion: () => studyVersion,
+  studyReview: (id: string, quality: number) => {
+    studyCards = studyCards.map((c) => (c.id === id ? { ...c, reps: quality ? 1 : 0, intervalDays: quality ? 1 : 0, dueAt: Date.now() + (quality ? 86_400_000 : 600_000) } : c));
+    studyVersion++;
+    return ok(null);
+  },
+  studyRemove: (id: string) => ((studyCards = studyCards.filter((c) => c.id !== id)), studyVersion++, ok(true)),
+  growthReport: () => ok({ watch_hours: 1.5, history_count: 3, favorites_count: 1, total_cards: 2, mastered_cards: 0, streak: 2, today_count: 1, top_platforms: [{ name: "Bilibili", count: 3 }], heatmap_28d: range(28).map((n) => n % 4) }),
+  detectLocalAi: () => ok({ has_whisper: false, has_ollama: false, has_tts: true, whisper_install: "brew install whisper-cpp", ollama_install: "brew install ollama" }),
+  searchRadioStations: async (query: string, tag: string, page: number) => ok(page > 2 ? [] : range(4).map((n) => ({ id: `r${page}-${n}`, name: `${query || tag}电台${page}-${n}`, url: `https://radio.example/${n}`, country: "日本", tags: "music", favicon: "", bitrate: 128 }))),
+  fetchHotBoard: async (source: string) => (source === "v2ex" ? bad("热榜的格式变了") : ok([{ id: "1", title: `${source}的话题`, url: "https://ex.example/1", source, hot: "8 分", sub: "" }])),
+  fetchRssFeed: async () => ok([{ id: "1", title: "订阅的文章", url: "https://ex.example/2", source: "RSS", hot: "2026-12-31", sub: "" }]),
+  searchWallpapers: async (source: string) => ok(range(3).map((n) => ({ id: `${source}-${n}`, url: `https://wall.example/${n}.jpg`, thumb: "", resolution: "3840x2160", category: "anime", views: n, colors: ["#336699"] }))),
+  listDesktopMonitors: async () => ok([{ index: -1, name: "所有显示器" }, { index: 0, name: "内建显示器" }]),
+  setDesktopWallpaper: async () => bad("系统没有接受这张壁纸"),
   tvRefreshRules: async () => ok(2),
   tvCheckRule: async (name: string) => (name === "甲站" ? ok({ titles: 3, episodes: 12, plays: "stream", why: "" }) : bad("网站要先通过人机验证")),
   tvSetRule: (name: string, off: boolean) => (settings.set("rules", JSON.stringify(JSON.parse(settings.get("rules")!).map((r: { name: string }) => (r.name === name ? { ...r, off } : r)))), ok(null)),
@@ -186,3 +225,10 @@ const fake: Record<string, (...a: any[]) => unknown> = {
 };
 
 useEngine(fake as unknown as EngineLike);
+
+let cut = false;
+/** No platform is reached. */
+export const cutOff = () => (cut = true);
+
+/** As on a computer the app was never on. */
+export const forgetAnswers = () => settings.delete("ui_places_asked");

@@ -12,6 +12,8 @@ export const loadAhead = signal(true);
 export const playFirst = signal(true);
 /** A short video plays again at its end, not the next one. */
 export const loopOne = signal(false);
+/** Short videos and dramas show the picture alone, their controls put away. */
+export const cleanView = signal(false);
 /** What is watched, heard and read is remembered. */
 export const keepHistory = signal(true);
 
@@ -140,6 +142,7 @@ const SWITCHES: [string, Signal<boolean>][] = [
   ["load_ahead", loadAhead],
   ["play_first", playFirst],
   ["loop_one", loopOne],
+  ["clean_view", cleanView],
   ["keep_history", keepHistory],
   ["rail_hides", railHides],
   ["danmaku_top", danmakuTop],
@@ -246,13 +249,16 @@ function readHiddenModules(): string[] {
   }
 }
 export const hiddenModules = signal<string[]>([]);
+export function setHiddenModules(ids: string[]) {
+  hiddenModules.set(ids);
+  save(HIDDEN_MODULES_KEY, JSON.stringify(ids));
+}
 export const isModuleVisible = (id: string) => id === "home" || id === "settings" || !hiddenModules().includes(id);
 export function toggleModuleVisible(id: string) {
   if (id === "home" || id === "settings") return;
   const cur = untracked(hiddenModules);
   const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
-  hiddenModules.set(next);
-  save(HIDDEN_MODULES_KEY, JSON.stringify(next));
+  setHiddenModules(next);
 }
 
 /** The keys of the player's look and of danmaku, to be reset on their own. */

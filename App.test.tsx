@@ -3,6 +3,7 @@ import { layDanmaku, wantedOnly } from "./src/utils/danmaku";
 import { wheelTurns } from "./src/utils/wheel";
 import { bytes, clock, count, cover } from "./src/utils/format";
 import { alsoNamed, matches, partOf, seasonOf } from "./src/utils/match";
+import { phoneRect } from "./src/stores/app";
 
 const start = () => open("./test/FakeApp.tsx", { width: 1240, height: 800 });
 type App = Awaited<ReturnType<typeof start>>;
@@ -138,7 +139,7 @@ test("a video: channel, player, episodes, favorite, download, history", async ()
   await has(app, "一条回复");
   await app.press("相关");
   await has(app, "相关50");
-  await app.press("收藏 >> nth=1");
+  await app.press("收藏");
   await app.press("返回");
   await app.press("收藏");
   await has(app, "作者2");
@@ -163,14 +164,14 @@ test("after the last open episode a drama asks to sign in, and goes on once that
   await has(app, "后面还有 78 集");
   await app.press("第 2 集");
   await app.press("收起");
-  await app.wheel("id:flow", { y: 60 });
+  await app.wheel("id:flow", { y: 160 });
   await has(app, "没有登录时，红果短剧只开放前 2 集。");
   // Back to the episode, and there again.
   await app.wait(700);
-  await app.wheel("id:flow", { y: -60 });
+  await app.wheel("id:flow", { y: -160 });
   await app.waitUntil(() => app.count("看下一部") === 0);
   await app.wait(700);
-  await app.wheel("id:flow", { y: 60 });
+  await app.wheel("id:flow", { y: 160 });
   await has(app, "看下一部");
   await app.wait(700);
   await app.press("登录看全集");
@@ -338,9 +339,38 @@ test("an upright stage: like, panels, escape, then the list", async () => {
   expect(app.count("id:stage")).toBe(0);
   await app.press("直接播放");
   await plays(app, 1);
-  // Another platform is one press away.
-  await app.press("哔哩哔哩 >> nth=1");
+  // The rail waits at the edge while it plays: another platform is one press away.
+  await app.hover("显示侧栏");
+  await app.waitUntil(() => app.layout("id:rail-edge")!.width === 72);
+  await app.press("id:rail >> 哔哩哔哩");
   await app.waitUntil(() => app.count("id:stage") === 0);
+});
+
+test("cleared, the picture stands alone from one video to the next until its controls are asked for", async () => {
+  const app = await onMac();
+  await app.press("抖音");
+  await plays(app, 1);
+  await app.press("id:stage >> 清屏");
+  await app.waitUntil(() => app.count("id:clean-bar") === 1);
+  for (const gone of ["收藏", "评论", "清屏", "封面列表", "手机窗口"]) expect(app.count(`id:stage >> ${gone}`)).toBe(0);
+  expect(app.texts().includes("@作者1")).toBe(false);
+  // It is still swiped and paused as before.
+  await app.keyboard.press("down");
+  await app.wait(900);
+  await app.press("暂停画面");
+  await app.waitUntil(() => app.count("播放画面") === 1);
+  await app.keyboard.press("h");
+  await plays(app, 2);
+  expect(app.count("id:clean-bar")).toBe(0);
+  await app.keyboard.press("h");
+  await app.waitUntil(() => app.count("id:clean-bar") === 1);
+  // Closed and opened again it is as it was left.
+  await app.press("id:stage >> 返回");
+  await app.waitUntil(() => app.count("id:stage") === 0);
+  await app.press("抖音");
+  await app.waitUntil(() => app.count("id:clean-bar") === 1);
+  await app.press("显示控件");
+  await app.waitUntil(() => app.count("id:stage >> 清屏") === 1);
 });
 
 test("held it plays twice as fast, dragged sideways it moves in time", async () => {
@@ -370,6 +400,11 @@ test("in a narrow window the panel comes up over the stage", async () => {
   // What is open stays so from one video to the next.
   await app.press("手机窗口");
   await app.waitUntil(() => app.count("恢复窗口") === 1);
+  // The way back stands clear of the window's buttons and is easy to hit.
+  const back = app.layout("id:stage >> 返回")!;
+  const lights = app.layout("id:lights-zone")!;
+  expect(back.x).toBeGreaterThanOrEqual(lights.x + lights.width);
+  expect(back.width).toBeGreaterThanOrEqual(40);
   await app.press("评论");
   await app.keyboard.press("down");
   await app.wait(900);
@@ -379,13 +414,61 @@ test("in a narrow window the panel comes up over the stage", async () => {
   expect(app.count("恢复窗口")).toBe(1);
 });
 
+test("a short video is laid on its side as large as a phone, not full screen", async () => {
+  const app = await onMac();
+  await app.press("抖音");
+  await plays(app, 1);
+  const main = app.window("main");
+  const size = () => main.state()!.bounds.size;
+  const before = size();
+  await app.keyboard.press("f");
+  await app.waitUntil(() => app.count("id:lying-bottom") === 1 && size().width <= 860);
+  expect(main.state()!.mode).toBe("normal");
+  expect(size().width).toBeGreaterThan(size().height);
+  // Nothing of the upright stage stays over it, and the rail is away.
+  for (const gone of ["id:rail-edge", "手机窗口", "横屏观看"]) expect(app.count(gone)).toBe(0);
+  await app.press("id:lying-top >> 评论");
+  await has(app, "第一条评论");
+  // One layer after another: the panel, the side, the player.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.count("id:panel") === 0);
+  expect(app.count("id:lying-bottom")).toBe(1);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.count("id:lying-bottom") === 0 && size().width === before.width);
+  await plays(app, 1);
+  // From upright it goes back to upright.
+  await app.press("手机窗口");
+  await app.waitUntil(() => size().width < size().height);
+  await app.keyboard.press("f");
+  await app.waitUntil(() => size().width > size().height);
+  await app.press("恢复竖屏");
+  await app.waitUntil(() => size().width < size().height && app.count("恢复窗口") === 1);
+});
+
+test("a phone's screen stays within the display, upright and on its side", () => {
+  const area = { origin: { x: 0, y: 30 }, size: { width: 1440, height: 800 } };
+  const upright = phoneRect({ origin: { x: 1300, y: 300 }, size: { width: 900, height: 600 } }, "upright", false, area);
+  expect(upright.size).toEqual({ width: 360, height: 640 });
+  expect(upright.origin).toEqual({ x: 1080, y: 190 });
+  const lying = phoneRect(upright, "lying", true, area);
+  expect(lying.size).toEqual({ width: 640, height: 360 });
+  expect(lying.origin.x).toBe(800);
+  // Turned back it is as large as it was.
+  expect(phoneRect(lying, "upright", true, area).size).toEqual(upright.size);
+});
+
 test("one swipe turns once, its momentum does not", () => {
   const turn = wheelTurns();
   let at = 0;
   const swipe = (speeds: number[]) => speeds.map((y) => turn({ x: 0, y, notches: false, at: (at += 16) })).filter(Boolean);
-  expect(swipe([4, 14, 30, 60, 50, 40, 30, 20, 12, 8, 5, 3, 2, 1])).toEqual([1]);
+  /** What a touchpad goes on to send after the fingers left. */
+  const momentum = (from: number, events: number) => Array.from({ length: events }, (_, i) => Math.max(1, Math.round(from * 0.88 ** i)));
+  expect(swipe([4, 14, 30, 60, ...momentum(50, 30)])).toEqual([1]);
   // Another before the first came to rest.
   expect(swipe([20, 40, 30, 12, 4])).toEqual([1]);
+  at += 400;
+  // It turns while the fingers still speed up: the rest of the same swipe does not turn again.
+  expect(swipe([6, 10, 16, 24, 40, 70, 110, 150, 150, 140, ...momentum(130, 45)])).toEqual([1]);
   at += 400;
   expect(swipe([-10, -40, -20, -5])).toEqual([-1]);
   at += 400;
@@ -559,6 +642,7 @@ test("a source that breaks hands over to the next", async () => {
   const app = await start();
   await app.press("id:rail >> 追番");
   await app.press("视频3");
+  await app.press("展开 1 个不可用源");
   await has(app, "你所在的地区看不了");
   await has(app, "動畫瘋");
   await has(app, "限台湾");
@@ -601,7 +685,7 @@ test("the source is changed while it plays", async () => {
   await app.waitUntil(() => app.texts().filter((t) => t.startsWith("可以播放")).length > 1);
   await app.press("开始看");
   await app.press("片源");
-  await app.press("人人视频 >> nth=1");
+  await app.press("人人视频");
   await has(app, "第1话 名字");
   await app.keyboard.press("escape");
   // Picked while it played, so it is used from now on.
@@ -644,11 +728,16 @@ test("anime sources in the settings: sites, a choice of what an address holds, a
   await app.waitUntil(() => app.count("已添加") === 0);
 });
 
-test("a dropped link leads to where sources are chosen, and a list of one's own brings its sites", async () => {
+test("a dropped link leads to where sources are chosen", async () => {
   const app = await onMac();
   await app.dropFiles("id:window", ["https://example.com/规则"]);
   await has(app, "找到 3 个");
-  await app.press("取消");
+});
+
+test("a list of one's own brings its licensed sites with it", async () => {
+  const app = await onMac();
+  await app.press("id:rail >> 设置");
+  await app.press("动漫片源");
   await app.type("片源地址", JSON.stringify({ fluxplay: "sources", rules: [], sites: ["wetv", "tubi"] }));
   await app.press("查找");
   await has(app, "2 个正版网站会一起添加");
@@ -692,7 +781,9 @@ test("the user's own media server: a wrong password, then its titles", async () 
   await app.type("片源地址", "http://192.168.1.10:8096");
   await app.type("用户名", "我");
   await app.type("密码", "错");
-  await has(app, "•");
+  // It is hidden: only then can it be shown.
+  await app.waitUntil(() => app.count("显示密码") === 1);
+  expect(app.texts().includes("错")).toBe(false);
   await app.press("连接");
   await has(app, "用户名或密码不对");
   await app.type("密码", "对");
@@ -712,6 +803,64 @@ test("podcasts go on where they were left, by addresses", async () => {
   await has(app, "播客");
   await app.press("喜马拉雅");
   await has(app, "一张专辑");
+});
+
+test("comics and books of this computer are opened where they were left", async () => {
+  const app = await open("./test/FakeApp.tsx", { width: 1240, height: 800, platform: "macos" });
+  await app.dropFiles("id:window", ["file:///comics/%E6%B5%B7%E8%B4%BC.cbz"]);
+  await has(app, "第 1 / 4 页");
+  await app.press("翻页");
+  await app.press("← 下一页");
+  // Manga is read from right to left.
+  await app.keyboard.press("left");
+  await has(app, "第 3 / 4 页");
+  await app.press("退出漫画");
+  await app.waitUntil(() => app.count("退出漫画") === 0);
+  await app.dropFiles("id:window", ["file:///books/%E4%B9%A6.epub"]);
+  await has(app, "书 · 第1节");
+  await app.press("下一章");
+  await has(app, "第2节的正文");
+  await app.press("历史");
+  await has(app, "第 2 / 3 章");
+  await has(app, "第 3 / 4 页");
+  await app.press("海贼");
+  await has(app, "从第 3 页继续");
+  await app.press("← 下一页");
+  await app.press("退出漫画");
+  await has(app, "已看完");
+  await app.press("书");
+  await has(app, "书 · 第2节");
+  await app.dropFiles("id:window", ["file:///comics/bad.zip"]);
+  await has(app, "这不是能打开的漫画");
+});
+
+test("a platform the network does not let through is told of in plain words", async () => {
+  const app = await open("./test/CutApp.tsx", { width: 1240, height: 800 });
+  // One that is reached from everywhere says what went wrong.
+  await has(app, "error sending request");
+  expect(app.count("代理设置")).toBe(0);
+  await app.press("YouTube");
+  await has(app, "连不上 YouTube");
+  await has(app, "其他平台不受影响");
+  expect(app.texts().some((t) => t.includes("error sending request"))).toBe(false);
+  await app.press("首页");
+  await has(app, "连不上 YouTube，国内网络一般不能直接访问");
+  await app.press("YouTube");
+  await has(app, "连不上 YouTube");
+  await app.press("代理设置");
+  await has(app, "留空表示不使用");
+});
+
+test("the first start asks which platforms the rail holds", async () => {
+  const app = await open("./test/NewApp.tsx", { width: 1240, height: 800 });
+  await has(app, "平时常看哪些？");
+  await app.press("常用：哔哩哔哩");
+  await app.press("常用：追番");
+  await app.press("就用这 2 个");
+  await app.waitUntil(() => app.count("平时常看哪些？") === 0);
+  await app.waitUntil(() => app.count("抖音") === 0);
+  expect(app.count("追番")).toBeGreaterThan(0);
+  expect(app.count("本地视频")).toBeGreaterThan(0);
 });
 
 test("local videos: dropped files, their sounds and subtitles, folders", async () => {
@@ -763,4 +912,74 @@ test("the home page: goes on, searches everywhere at once, and leads to a platfo
   await app.waitUntil(() => app.count("id:shelf-bilibili") === 1);
   await app.press("回到首页");
   await has(app, "想看点什么");
+});
+
+test("the command palette: typed into at once, moved through with the arrows, and the player hears none of it", async () => {
+  const app = await onMac();
+  await app.press("哔哩哔哩");
+  await app.press("视频2");
+  await app.waitUntil(() => app.count("id:controls") === 1);
+  const paused = () => app.count("id:controls >> 播放");
+  await app.keyboard.press("mod+k");
+  await app.waitUntil(() => app.count("id:palette") === 1);
+  const list = app.layout("id:palette-list")!;
+  expect(list.height > 200).toBe(true);
+  const before = paused();
+  for (const key of ["m", "space", "f"]) await app.keyboard.press(key);
+  expect(app.value("命令面板搜索")).toBe("m f");
+  expect([paused(), app.count("取消静音")]).toEqual([before, 0]);
+  await app.clear("命令面板搜索");
+  await app.type("命令面板搜索", "代理");
+  await has(app, "海外代理");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.count("id:palette") === 0);
+  expect(app.count("id:controls")).toBe(1);
+  // Down, then return: the second of what is found.
+  await app.keyboard.press("mod+k");
+  await app.type("命令面板搜索", "收藏");
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.submit("命令面板搜索");
+  await app.waitUntil(() => app.count("id:palette") === 0);
+});
+
+test("a setting is found by its name and by what people call it", async () => {
+  const app = await start();
+  await app.press("设置");
+  await app.type("搜索设置", "老板键");
+  await app.press("办公隐私：伪装成工作界面");
+  await has(app, "立即伪装");
+  expect(app.value("搜索设置")).toBe("");
+});
+
+test("casting asks which device", async () => {
+  const app = await onMac();
+  await app.press("哔哩哔哩");
+  await app.press("视频2");
+  await app.waitUntil(() => app.count("id:controls") === 1);
+  await app.hover("id:controls");
+  await app.press("id:controls >> 更多");
+  await app.press("投屏到电视");
+  await has(app, "书房投影");
+  expect(app.count("正在 客厅电视 上播放")).toBe(0);
+  await app.press("投到 书房投影");
+  await has(app, "正在 书房投影 上播放");
+});
+
+test("in the smallest window the settings stay in reach and no two controls lie on each other", async () => {
+  const app = await open("./test/FakeApp.tsx", { width: 900, height: 600, platform: "macos" });
+  const rail = app.layout("id:rail")!;
+  const settings = app.layout("id:rail >> 设置")!;
+  expect(settings.y + settings.height <= rail.y + rail.height && rail.y + rail.height <= 600).toBe(true);
+  expect(settings.clipped).toBe(false);
+  await app.press("id:rail >> 哔哩哔哩");
+  await app.press("视频2");
+  await app.waitUntil(() => app.count("id:controls") === 1);
+  await app.keyboard.press("x");
+  await app.hover("id:controls");
+  await app.wait(400);
+  const bar = app.layout("id:controls")!;
+  const [previous, next, more] = ["上一个", "下一个", "更多"].map((n) => app.layout(`id:controls >> ${n}`)!);
+  const mute = app.layout("id:controls >> 静音")!;
+  expect(mute.x + mute.width <= previous!.x && next!.x + next!.width <= more!.x && more!.x + more!.width <= bar.x + bar.width).toBe(true);
 });

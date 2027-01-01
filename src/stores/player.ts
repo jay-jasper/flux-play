@@ -13,14 +13,14 @@ import {
   type SkipSegment,
   type Subtitle,
 } from "../bridge/engine";
-import { scrobbleEpisode } from "./tracker";
 import { injectPersonalNotesForCurrent } from "./entertainment";
 import { signIn, signedIn, SIGN_INS } from "./accounts";
 import { say, save, saved } from "./app";
 import { listsAuthors, type Author } from "./browse";
 import { download, isFavorite, lastSeen, record, toggleFavorite } from "./library";
+import { asksForBt, dropOpening, isBt, isTorrent, untilReady, withBt } from "./bt";
 import { createPager, type Pager } from "./pager";
-import { autoNext, byPlatform, holdRate, loadAhead, loopOne, resume, skipStep, usualQualityOf } from "./prefs";
+import { autoNext, byPlatform, cleanView, holdRate, loadAhead, loopOne, resume, setSwitch, skipStep, usualQualityOf } from "./prefs";
 import { onSilence, takeSound } from "./sound";
 
 /** Platforms whose videos have danmaku. */
@@ -183,6 +183,8 @@ export interface Companion {
   /** For a video without danmaku of its own. */
   danmaku: (it: MediaItem, episode: string) => Promise<DanmakuItem[]>;
   watched: (it: MediaItem, episode: string, at: number, total: number) => void;
+  /** The titles of the anime this is, the original first, and which episode of its season; `null` for anything else. */
+  anime?: (it: MediaItem, episode: string) => { names: string[]; n: number } | null;
 }
 let companion: Companion | null = null;
 export const setCompanion = (c: Companion) => void (companion = c);
@@ -263,7 +265,8 @@ function setBuffering(on: boolean) {
 /** Asks for a new address where nothing came of the first one: whether it did. */
 function tryAgain(): boolean {
   const p = untracked(playable);
-  if (again || !p || p.page || untracked(ready)) return false;
+  // A torrent only takes its time: opened anew it would take longer.
+  if (again || !p || p.page || isBt(p) || untracked(ready)) return false;
   again = true;
   void load(untracked(episodeId), resumeAt);
   return true;
@@ -299,9 +302,10 @@ export const chrome = computed(
 
 /** Finds the next video's stream and loads its start, once for each video that plays. */
 function warmNext() {
-  if (warmedFor === run || !untracked(loadAhead)) return;
-  warmedFor = run;
+  // Until its episodes are known, what comes next is not.
+  if (warmedFor === run || !untracked(loadAhead) || !untracked(known) || isBt(untracked(playable))) return;
   const to = untracked(() => neighbour(1));
+  if (to) warmedFor = run;
   if (to && "gate" in to) return;
   const it = to && "at" in to ? untracked(lineUp)[to.at] : untracked(item);
   if (!to || !it) return;
@@ -309,7 +313,8 @@ function warmNext() {
   const key = keyOf(it.platform, it.id, episode);
   if (isWarm(key)) return;
   dropWarm();
-  const stream = api.resolve(it.platform, it.id, episode, wantedQuality(it.platform));
+  if (isTorrent(episode)) return;
+  const stream = (it.platform === "mytv" ? api.resolveAhead : api.resolve)(it.platform, it.id, episode, wantedQuality(it.platform));
   warm = { key, found: Date.now(), stream };
   stream.then((p) => api.warm(p.session_id), () => undefined);
 }
@@ -386,7 +391,8 @@ function show(list: MediaItem[], at: number, options: OpenOptions = {}) {
   shape.set(0);
   const seen = lastSeen(next.platform, next.id);
   // The sounds of another file are others.
-  if (untracked(item)?.platform !== next.platform || (next.platform === "local" && untracked(item)?.id !== next.id)) quality.set("");
+  if (forced || untracked(item)?.platform !== next.platform || (next.platform === "local" && untracked(item)?.id !== next.id)) quality.set("");
+  forced = false;
   if (untracked(item)?.platform !== next.platform) {
     takeOwn(next.platform);
     if (KEEPS_QUALITY.has(next.platform) && untracked(byPlatform)) quality.set(owns()[next.platform]?.quality ?? "");
@@ -436,15 +442,25 @@ async function load(episode: string, from: number) {
   resumeAt = from;
   void loadDanmaku(it, episode, mine);
   try {
+    // One found ahead has its start already.
+    const ahead = isWarm(keyOf(it.platform, it.id, episode));
     const p = await findStream(it.platform, it.id, episode);
     if (mine !== run) return api.release(p.session_id);
-    if (p.session_id) api.warm(p.session_id);
+    if (isBt(p)) {
+      // The system's player would give up long before a torrent has its start.
+      await untilReady(p.session_id, from).catch((e) => {
+        if (mine === run) api.release(p.session_id);
+        throw e;
+      });
+      if (mine !== run) return;
+    }
+    if (p.session_id && !ahead) api.warm(p.session_id);
     playable.set(p);
     void loadSubtitle();
-    warmNext();
   } catch (e) {
     if (mine !== run) return;
     setBuffering(false);
+    if (asksForBt(message(e))) return withBt(() => mine === run && retry(), () => mine === run && giveUp("没有同意用 BT 播放"));
     giveUp(message(e));
   }
 }
@@ -455,6 +471,7 @@ async function loadDanmaku(it: MediaItem, episode: string, mine: number) {
     if (all.length === 0 && companion) all = await companion.danmaku(it, episode);
     if (mine !== run) return;
     danmaku.set(all);
+    injectPersonalNotesForCurrent();
     borrowed.set(all.length > 0);
     if (!untracked(hasDanmaku)) side.update((s) => (s === "danmaku" ? null : s));
   } catch {
@@ -702,8 +719,6 @@ async function loadAbout(it: MediaItem) {
       episodeId.set(first);
       if (it.platform === "hongguo") void loadDanmaku(it, first, run);
     }
-    // Now that the episode list is known, pre-warm the next episode immediately.
-    warmNext();
     side.update((s) => (s && s !== "more" && s !== "danmaku" ? "episodes" : s));
   } else {
     side.update((s) => (s === "episodes" ? "comments" : s));
@@ -713,6 +728,7 @@ async function loadAbout(it: MediaItem) {
 function release() {
   const old = untracked(playable);
   playable.set(null);
+  dropOpening();
   if (old) api.release(old.session_id);
 }
 
@@ -749,6 +765,16 @@ export function closeVideo() {
   video = null;
 }
 
+/** What plays goes on at the same place from another stream of it, as one found in its page. */
+export function playInstead(p: Playable) {
+  const now = untracked(playable);
+  if (!now) return api.release(p.session_id);
+  resumeAt = untracked(position);
+  ready.set(false);
+  setBuffering(true);
+  playable.set({ ...now, session_id: p.session_id, url: p.url, page: false });
+}
+
 export function onBuffer(on: boolean) {
   setBuffering(on);
 }
@@ -777,17 +803,18 @@ export function onLoad(seconds: number, width = 0, height = 0) {
   resumeAt = 0;
   savePosition();
   injectPersonalNotesForCurrent();
-  // Fetch AniSkip OP/ED intervals for this episode
+  // Where the opening and the ending of an anime are. Other videos are not asked about: some anime
+  // has a like title, and its times would skip what the user wants to see.
   skipSegments.set([]);
   skippedOnce = new Set();
   const it = untracked(item);
-  const ep = untracked(episodes).find((e) => e.id === untracked(episodeId));
-  const epNum = ep?.index || 1;
-  if (it && it.title) {
+  const show = it && companion?.anime?.(it, untracked(episodeId));
+  const key = untracked(playingKey);
+  if (show?.names[0]) {
     void api
-      .fetchSkipTimes(it.title, epNum)
+      .fetchSkipTimes(show.names[0], show.n)
       .then((segs) => {
-        if (untracked(item)?.id === it.id) skipSegments.set(segs);
+        if (untracked(playingKey) === key) skipSegments.set(segs);
       })
       .catch(() => {});
   }
@@ -811,15 +838,8 @@ export function onProgress(at: number, total: number | null) {
       return;
     }
   }
-  // Cross-platform tracker auto-scrobble at >=85%
-  const dur = total && Number.isFinite(total) ? total : untracked(duration);
-  if (dur > 60 && at / dur >= 0.85) {
-    const it = untracked(item);
-    const ep = untracked(episodes).find((e) => e.id === untracked(episodeId));
-    if (it) void scrobbleEpisode(it.title, ep?.index || 1);
-  }
   if (watcher?.progress(at, untracked(duration))) return;
-  // Short ones are left sooner.
+  // Not before this one runs: it would take from what this one starts with. Short ones are left sooner.
   if (at > (untracked(flows) ? 1 : 3) && !untracked(buffering)) warmNext();
   if (total && Number.isFinite(total)) duration.set(total);
   if (Math.abs(at - savedAt) >= 10) savePosition();
@@ -840,9 +860,32 @@ export function onError(text: string) {
     void load(untracked(episodeId), at);
     return;
   }
-  if (tryAgain()) return;
-  giveUp(text === "resource unavailable" ? "网站没有给出这个视频，可以过一会儿重试" : text || "视频播放失败");
+  if (tryAgain() || ownPlayer()) return;
+  giveUp(text === "resource unavailable" ? `网站没有给出这个视频${refusal()}，可以过一会儿重试` : text || "视频播放失败");
 }
+
+/** What the site answered instead, in brackets. */
+function refusal(): string {
+  try {
+    const why = api.refused(untracked(playable)?.session_id ?? "");
+    return why ? `（${why}）` : "";
+  } catch {
+    return "";
+  }
+}
+
+/** 红果's file does not come: its own page has a player with streams of its own. */
+function ownPlayer(): boolean {
+  const p = untracked(playable);
+  if (untracked(ready) || p?.page || untracked(quality) === WEB_PLAYER || !p?.qualities.some((q) => q.id === WEB_PLAYER)) return false;
+  forced = true;
+  setQuality(WEB_PLAYER, true);
+  return true;
+}
+/** The quality that is a site's own page. */
+const WEB_PLAYER = "web";
+/** It was turned to without being asked for: the next one begins as usual. */
+let forced = false;
 
 export function onEnd() {
   position.set(duration());
@@ -985,6 +1028,16 @@ export const tall = computed(() => {
 export const playing = computed(() => item() !== null);
 /** They can be swiped now. */
 export const flows = computed(() => tall() && !wholePage() && !pip());
+/** The picture stands alone: all that lies over it is put away. */
+export const clean = computed(() => cleanView() && flows());
+
+export function toggleClean() {
+  if (!untracked(flows)) return;
+  const on = !untracked(cleanView);
+  setSwitch(cleanView, on);
+  if (on) side.set(null);
+  flash(on ? "已清屏，按 H 或动一下鼠标找回控件" : "控件已恢复", on ? 2600 : 900);
+}
 
 /** What a video shows of itself before it plays. */
 export interface Beside {

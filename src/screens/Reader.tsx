@@ -1,10 +1,9 @@
 import { List, Scroll, Text, View, cleanup, signal, untracked } from "nsh";
 import { Button } from "nsh/base";
-import { api } from "../bridge/engine";
-import { say } from "../stores/app";
 import { isFavorite, toggleFavorite } from "../stores/library";
 import { signIn, signedIn } from "../stores/accounts";
 import * as reader from "../stores/reader";
+import { speak, stopVoice } from "../stores/voice";
 import { aurora, glass, lit, unlit } from "../ui/glass";
 import { EDGE, GUTTER, LIGHTS, IconButton, Loading, Notice, TextButton } from "../ui/kit";
 
@@ -48,44 +47,38 @@ function Chapters() {
 
 const dramaOn = signal(false);
 const speakingIdx = signal(-1);
-let dramaTimer: ReturnType<typeof setTimeout> | undefined;
 
 function stopDrama() {
+  if (!untracked(dramaOn)) return;
   dramaOn.set(false);
   speakingIdx.set(-1);
-  if (dramaTimer) {
-    clearTimeout(dramaTimer);
-    dramaTimer = undefined;
-  }
+  stopVoice();
 }
 
-function speakNextParagraph(idx: number) {
-  if (!untracked(dramaOn)) return;
-  const c = untracked(reader.content);
-  if (!c || idx >= c.paragraphs.length) {
-    reader.stepChapter(1);
-    dramaTimer = setTimeout(() => speakNextParagraph(0), 2200);
-    return;
+/** Reads on, a paragraph after the other and a chapter after the other, until it is stopped or falls silent for something else. */
+async function readOn(from: number) {
+  dramaOn.set(true);
+  for (let i = from; untracked(dramaOn); i++) {
+    const text = untracked(reader.content)?.paragraphs;
+    if (!text) break;
+    if (i >= text.length) {
+      const list = untracked(reader.chapters);
+      const next = list[list.findIndex((c) => c.id === untracked(reader.chapterId)) + 1];
+      if (!next) break;
+      speakingIdx.set(-1);
+      await reader.openChapter(next.id);
+      if (untracked(reader.readerError)) break;
+      i = -1;
+      continue;
+    }
+    speakingIdx.set(i);
+    if (!(await speak(text[i]!, "zh"))) break;
   }
-  const line = c.paragraphs[idx]!.trim();
-  if (!line) return speakNextParagraph(idx + 1);
-  speakingIdx.set(idx);
-  const isDialogue = /^[“「『"]/.test(line) || line.includes("说道") || line.includes("问道");
-  api.nativeTtsSpeak(line, isDialogue ? "zh" : "");
-  const estMs = Math.max(1800, Math.min(12000, line.length * 220));
-  dramaTimer = setTimeout(() => speakNextParagraph(idx + 1), estMs);
+  dramaOn.set(false);
+  speakingIdx.set(-1);
 }
 
-function toggleDrama() {
-  if (untracked(dramaOn)) {
-    stopDrama();
-    say("已停止有声广播剧朗读");
-  } else {
-    dramaOn.set(true);
-    say("🎭 已开启有声广播剧模式（自动区分旁白与对话朗读并翻页）");
-    speakNextParagraph(Math.max(0, untracked(speakingIdx)));
-  }
-}
+const toggleDrama = () => (untracked(dramaOn) ? stopDrama() : void readOn(Math.max(0, untracked(speakingIdx))));
 
 function Page() {
   const c = () => reader.content()!;
@@ -143,7 +136,7 @@ export function Reader() {
         >
           {reader.book()?.title ?? ""}
         </Text>
-        <TextButton kind={dramaOn() ? "primary" : undefined} label={dramaOn() ? "⏹ 停止广播剧" : "🎭 有声广播剧"} onPress={toggleDrama} />
+        <TextButton kind={dramaOn() ? "primary" : undefined} label={dramaOn() ? "停止朗读" : "朗读"} onPress={toggleDrama} />
         <TextButton label="A−" onPress={() => reader.resizeText(-1)} />
         <Text class="text-[13px] text-muted-foreground text-center" style={{ width: 28 }}>
           {String(reader.fontSize())}

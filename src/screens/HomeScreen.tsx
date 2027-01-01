@@ -2,6 +2,7 @@ import { Scroll, Text, View, computed, effect, untracked, windowSize } from "nsh
 import { Button } from "nsh/base";
 import { api } from "../bridge/engine";
 import { PLATFORM_NAMES } from "../stores/app";
+import { openProxy, unreached } from "../stores/reach";
 import { searchOn } from "../stores/feeds";
 import { askSources, foundShelves, homeKind, homeShelves, homeWords, pageOnly, type Kind, type Shelf } from "../stores/home";
 import { loadHistory } from "../stores/library";
@@ -68,8 +69,9 @@ function Line(p: { of: Shelf }) {
             </View>
           ) : (
             <>
-              <Text class="text-[13px] text-foreground opacity-75 line-clamp-1" style={{ flexShrink: 1 }}>{s.error()}</Text>
+              <Text class="text-[13px] text-foreground opacity-75 line-clamp-1" style={{ flexShrink: 1 }}>{unreached(s.error(), s.key)?.short ?? s.error()}</Text>
               <TextButton label="重试" onPress={s.reload} />
+              {unreached(s.error(), s.key) ? <TextButton label="代理设置" onPress={openProxy} /> : null}
             </>
           )}
         </View>

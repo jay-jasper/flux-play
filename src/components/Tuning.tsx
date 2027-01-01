@@ -290,7 +290,6 @@ export function PictureTuning() {
           <Slide title="亮度" of={tools.brightness} min={0.5} max={1.6} step={0.05} shown={percent} onChange={(v) => tools.brightness.set(v)} />
           <Slide title="放大" of={tools.zoom} min={1} max={3} step={0.05} shown={percent} onChange={(v) => tools.zoom.set(v)} />
           <View class="flex-row flex-wrap" style={{ gap: 8 }}>
-            <Chip title="Anime4K 超分锐化" on={tools.anime4k()} onPress={() => { tools.anime4k.update((v) => !v); player.flash(tools.anime4k() ? "已开启 Anime4K 超分锐化" : "已关闭超分锐化", 1200); }} />
             <Chip title="左右翻转" on={tools.mirrored()} onPress={() => tools.mirrored.update((m) => !m)} />
             <TextButton icon="refresh" label="旋转" onPress={() => tools.turns.update((t) => (t + 1) % 4)} />
             <TextButton label="还原画面" disabled={!tools.pictureChanged()} onPress={tools.resetPicture} />
@@ -306,12 +305,8 @@ function PlayTuning() {
   const noteText = signal("");
   return (
     <View style={{ gap: 20 }}>
-      <Part title="倍速与听感增强">
+      <Part title="倍速">
         <Tabs items={RATES} value={String(player.rate())} onChange={(v) => player.setRate(Number(v))} />
-        <View class="flex-row flex-wrap" style={{ gap: 8, marginTop: 8 }}>
-          <Chip title="人声增强" on={tools.voiceBoost()} onPress={() => { tools.voiceBoost.update((v) => !v); player.flash(tools.voiceBoost() ? "已开启人声清晰增强" : "已关闭人声增强", 1200); }} />
-          <Chip title="播客智能跳静音" on={tools.silenceSkip()} onPress={() => { tools.silenceSkip.update((v) => !v); player.flash(tools.silenceSkip() ? "已开启智能跳过空白静音" : "已关闭跳过静音", 1200); }} />
-        </View>
       </Part>
       <SkipTuning />
       <Part title="反复看一段">
@@ -330,17 +325,17 @@ function PlayTuning() {
             <TextButton label="导 10s MP4" disabled={player.exportingClip()} onPress={() => void player.exportCurrentClip("mp4", 10)} />
           </View>
           <View class="flex-row flex-wrap items-center" style={{ gap: 8, marginTop: 8 }}>
-            <TextButton label={`收录台词帧 (${ent.stripMarks().length}/6)`} onPress={ent.addStripMark} />
-            <TextButton kind="primary" label={ent.stitching() ? "拼接中…" : "拼电影台词长图"} disabled={ent.stitching() || ent.stripMarks().length < 2} onPress={() => void ent.exportSubtitleStrip()} />
+            <TextButton label={`收录这个画面 ${ent.stripMarks().length}/6`} onPress={ent.addStripMark} />
+            <TextButton kind="primary" label={ent.stitching() ? "正在拼接" : "拼成长图"} disabled={ent.stitching() || ent.stripMarks().length < 2} onPress={() => void ent.exportSubtitleStrip()} />
             {ent.stripMarks().length > 0 ? <TextButton label="清空帧" onPress={ent.clearStripMarks} /> : null}
           </View>
         </Part>
       )}
-      <Part title="AI 陪看搭子 & 防剧透护盾">
+      <Part title="AI 陪看和防剧透">
         <View style={{ gap: 8 }}>
           <Tabs items={ent.BUDDY_PERSONAS.map((b) => ({ value: b.value, title: b.title }))} value={ent.buddyPersona()} onChange={(v) => { ent.buddyPersona.set(v as ent.BuddyPersona); player.flash(v === "off" ? "已关闭 AI 陪看搭子" : `AI 陪看搭子已上线：${ent.BUDDY_PERSONAS.find((x) => x.value === v)?.title}`, 1400); }} />
           <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-            <Chip title={ent.spoilerShield() ? "🛡️ 防剧透弹幕护盾：开" : "🛡️ 防剧透弹幕护盾：关"} on={ent.spoilerShield()} onPress={ent.toggleSpoilerShield} />
+            <Chip title="屏蔽含剧透词的弹幕" on={ent.spoilerShield()} onPress={ent.toggleSpoilerShield} />
           </View>
           <View class="flex-row items-center" style={{ gap: 6 }}>
             <Input
@@ -369,7 +364,7 @@ function PlayTuning() {
         <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
           <Chip title={player.autoSkipIntro() ? "自动跳过 OP/ED：开" : "自动跳过 OP/ED：关"} on={player.autoSkipIntro()} onPress={player.toggleAutoSkipIntro} />
           <Text class="text-[12px] text-muted-foreground">
-            {player.skipSegments().length > 0 ? `已识别 ${player.skipSegments().length} 段` : "自动探测中"}
+            {player.skipSegments().length > 0 ? `这一集找到 ${player.skipSegments().length} 段` : "从「追番」打开的番剧才会查找"}
           </Text>
         </View>
       </Part>

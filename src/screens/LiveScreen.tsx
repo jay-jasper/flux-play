@@ -1,8 +1,9 @@
 import { Text, Video, View, effect, signal, untracked } from "nsh";
 import { Button } from "nsh/base";
-import { api, message, type LiveCategory, type LiveRoom } from "../bridge/engine";
-import { go, say } from "../stores/app";
+import { api, type LiveCategory, type LiveRoom } from "../bridge/engine";
+import { go } from "../stores/app";
 import { LIVE_NAMES, openRoom, roomKey } from "../stores/live";
+import { addRoomToWall, removeFromWall, toggleWall, wallHeard, wallMode, wallPaused, wallSlots } from "../stores/wall";
 import { askFilters, anyPicked, chosenIn, groupsIn } from "../stores/filters";
 import { numbered, pagers } from "../stores/pager";
 import { FilterButton } from "../ui/filters";
@@ -33,24 +34,6 @@ async function loadCategories(live: string) {
     categories.update((all) => ({ ...all, [live]: list }));
   } catch {
     // The rooms of every category still show; coming back asks again.
-  }
-}
-
-const wallMode = signal(false);
-const wallSlots = signal<{ room: LiveRoom; url: string }[]>([]);
-const wallAudio = signal(0);
-
-async function addRoomToWall(room: LiveRoom) {
-  const cur = untracked(wallSlots);
-  if (cur.some((s) => roomKey(s.room) === roomKey(room))) return say("该直播间已在四宫格中");
-  if (cur.length >= 4) return say("四宫格已满 4 路，请先移除一路");
-  try {
-    const p = await api.liveResolve(room.sub_platform, room.room_id);
-    if (!p.url || p.page) return say("该直播间暂不支持直接四宫格同屏");
-    wallSlots.set([...cur, { room, url: p.url }]);
-    say(`已加入四宫格：${room.streamer || room.title}`);
-  } catch (e) {
-    say(`拉流失败：${message(e)}`);
   }
 }
 
@@ -94,14 +77,15 @@ export function LiveScreen() {
       {wallMode() && wallSlots().length > 0 ? (
         <View style={{ paddingTop: underHeader(), paddingHorizontal: 16, gap: 8 }}>
           <View class="flex-row items-center justify-between">
-            <Text class="text-[13px] font-semibold text-foreground">多路直播四宫格（点击画面切换声音焦点）</Text>
+            <Text class="text-[13px] font-semibold text-foreground">四宫格（点名字听那一路）</Text>
             <View class="flex-row" style={{ gap: 8 }}>
+              <TextButton label={wallPaused() ? "继续播放" : "全部暂停"} onPress={toggleWall} />
               <TextButton label="清空四宫格" onPress={() => wallSlots.set([])} />
               <TextButton label="收起" onPress={() => wallMode.set(false)} />
             </View>
           </View>
           <View class="flex-row flex-wrap" style={{ gap: 8 }}>
-            {wallSlots().map((slot, idx) => (
+            {wallSlots().map((slot) => (
               <View
                 style={{
                   ...glass("panel"),
@@ -109,21 +93,21 @@ export function LiveScreen() {
                   height: 220,
                   borderRadius: 16,
                   overflow: "hidden",
-                  borderWidth: wallAudio() === idx ? 2 : 1,
-                  borderColor: wallAudio() === idx ? "#38bdf8" : "rgba(255,255,255,0.1)",
+                  borderWidth: wallHeard() === roomKey(slot.room) ? 2 : 1,
+                  borderColor: wallHeard() === roomKey(slot.room) ? "#38bdf8" : "rgba(255,255,255,0.1)",
                 }}
               >
                 <Video
                   src={slot.url}
-                  paused={false}
-                  muted={wallAudio() !== idx}
+                  paused={wallPaused()}
+                  muted={wallHeard() !== roomKey(slot.room)}
                   style={{ width: "100%", height: "100%", objectFit: "contain" }}
                 />
                 <View class="flex-row items-center justify-between" style={{ position: "absolute", left: 8, right: 8, bottom: 8, backgroundColor: "rgba(3,6,12,0.72)", borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4 }}>
-                  <Button onPress={() => wallAudio.set(idx)}>
-                    <Text class="text-[12px] text-foreground line-clamp-1">{`${wallAudio() === idx ? "🔊 " : "🔇 "}${slot.room.streamer || slot.room.title}`}</Text>
+                  <Button onPress={() => wallHeard.set(roomKey(slot.room))}>
+                    <Text class="text-[12px] text-foreground line-clamp-1">{`${wallHeard() === roomKey(slot.room) ? "正在听 · " : ""}${slot.room.streamer || slot.room.title}`}</Text>
                   </Button>
-                  <Button onPress={() => wallSlots.update((all) => all.filter((_, i) => i !== idx))}>
+                  <Button onPress={() => removeFromWall(slot.room)}>
                     <Text class="text-[12px] text-destructive">移除</Text>
                   </Button>
                 </View>
